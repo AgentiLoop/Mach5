@@ -461,6 +461,160 @@ final class VideoDecoderTests: XCTestCase {
     }
 
     #if arch(arm64)
+    func testFullResolutionBrowserVideoPictures() throws {
+        let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let build = project.appendingPathComponent("X51/Build/Arm64")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("browser-video-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func start(_ program: URL, _ arguments: [String]) throws -> String {
+            let process = Process(), pipe = Pipe()
+            process.executableURL = program; process.arguments = arguments
+            process.currentDirectoryURL = folder
+            process.standardOutput = pipe; process.standardError = pipe
+            try process.run()
+            let limit = DispatchWorkItem { process.terminate() }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 120, execute: limit)
+            let bytes = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit(); limit.cancel()
+            let output = String(decoding: bytes, as: UTF8.self).replacingOccurrences(of: "\r", with: "")
+            XCTAssertEqual(process.terminationStatus, 0, output)
+            return output
+        }
+        let program = folder.appendingPathComponent("Mach5"), root = folder.appendingPathComponent("Root")
+        try FileManager.default.copyItem(at: Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("Mach5"), to: program)
+        _ = try start(URL(fileURLWithPath: "/usr/bin/codesign"), ["--force", "--sign", "-", "--entitlements", project.appendingPathComponent("Mach5.entitlements").path, program.path])
+        try FileManager.default.copyItem(at: build.appendingPathComponent("Root"), to: root)
+        let webpage = root.appendingPathComponent("System/Programs/webpage")
+        try FileManager.default.removeItem(at: webpage)
+        try FileManager.default.copyItem(at: build.appendingPathComponent("Programs/webpage"), to: webpage)
+        let home = root.appendingPathComponent("Home")
+        // Exercise the production webpage process through the same picture protocol as Browser.c.
+        // Only the test reads pixels. This excludes the window server and physical scanout.
+        let source = #"""
+        #include <stdio.h>
+        #include <stdlib.h>
+        #include <string.h>
+        #include <unistd.h>
+        #include <signal.h>
+        #include <sys/wait.h>
+        #include "X51.h"
+        #define CHECK(x) do { if (!(x)) { printf("browser picture failed at %d\n", __LINE__); exit(1); } } while (0)
+        static void sendMessage(int channel, struct X51WebMessage *message) {
+            CHECK(write(channel, message, sizeof *message) == sizeof *message);
+        }
+        int main(int count, char **arguments) {
+            CHECK(count == 4);
+            int width = atoi(arguments[2]), height = atoi(arguments[3]);
+            uint32_t share;
+            unsigned char *pixels = x51CreateShare(width * height * 4, X51ShareVideo, &share);
+            CHECK(pixels);
+            char port[40]; snprintf(port, sizeof port, "video-pictures-%d", (int)getpid());
+            int published = x51PublishPort(port); CHECK(published >= 0);
+            int child = fork(); CHECK(child >= 0);
+            if (!child) {
+                close(published);
+                char *args[] = { "webpage", port, NULL };
+                execve("/System/Programs/webpage", args, environ); _exit(1);
+            }
+            struct X51PollEntry entry = { published, X51_POLL_READ, 0 };
+            CHECK(x51Poll(&entry, 1, 5000) > 0);
+            int channel = x51AcceptPort(published, 0); CHECK(channel >= 0); close(published);
+            struct X51WebMessage message = { .kind = X51WebSetSize, .width = width, .height = height, .value = 1 };
+            sendMessage(channel, &message);
+            memset(&message, 0, sizeof message); message.kind = X51WebGo;
+            message.textLength = strlen(arguments[1]); memcpy(message.text, arguments[1], message.textLength);
+            sendMessage(channel, &message);
+            uint32_t begin = x51Milliseconds(), first = 0, last = 0, longest = 0, requested = 0, latency = 0;
+            int changes = 0, pictures = 0, previous = -1, ended = 0, pending = 0, ready = 0;
+            while (x51Milliseconds() - begin < 20000 && !ended) {
+                entry = (struct X51PollEntry){ channel, X51_POLL_READ, 0 };
+                if (x51Poll(&entry, 1, 100) <= 0) continue;
+                CHECK(read(channel, &message, sizeof message) == sizeof message);
+                if (message.kind == X51WebTitle) {
+                    CHECK(message.textLength < sizeof message.text);
+                    message.text[message.textLength] = 0;
+                    CHECK(strcmp(message.text, "failed"));
+                    if (!strcmp(message.text, "ended")) ended = 1;
+                }
+                if (message.kind == X51WebPictureReady) ready = 1;
+                if (message.kind == X51WebPictureTaken) {
+                    CHECK(pending && message.share == share); pending = 0;
+                    uint32_t now = x51Milliseconds(), took = now - requested;
+                    if (took > latency) latency = took;
+                    pictures++;
+                    unsigned char *center = pixels + ((height / 2) * width + width / 2) * 4;
+                    int shade = center[1] < 60 ? 0 : center[1] > 170 && center[1] < 230 ? 1 : -1;
+                    if (shade >= 0 && shade != previous) {
+                        CHECK(center[0] == 255 && abs(center[1] - center[2]) < 4 && abs(center[1] - center[3]) < 4);
+                        int places[] = { width + 1, width * 2 - 2, (height - 2) * width + 1, (height - 1) * width - 2 };
+                        for (int i = 0; i < 4; i++) CHECK(abs(pixels[places[i] * 4 + 1] - center[1]) < 4);
+                        if (!changes) first = now;
+                        else if (now - last > longest) longest = now - last;
+                        changes++; last = now; previous = shade;
+                    }
+                }
+                if (ready && !pending && !ended) {
+                    message = (struct X51WebMessage){ .kind = X51WebTakePicture, .width = width, .height = height,
+                        .share = share, .bytesPerRow = width * 4 };
+                    sendMessage(channel, &message); pending = 1; ready = 0; requested = x51Milliseconds();
+                }
+            }
+            close(channel); kill(child, SIGTERM); waitpid(child, NULL, 0); x51UnmapShare(pixels);
+            printf("BROWSER_PICTURES %dx%d pictures=%d changes=%d span_ms=%u longest_ms=%u request_max_ms=%u ended=%d\n",
+                width, height, pictures, changes, last - first, longest, latency, ended);
+            CHECK(ended && changes >= 2 && last > first);
+            return 0;
+        }
+        """#
+        let sourceURL = folder.appendingPathComponent("pictures.c")
+        try source.write(to: sourceURL, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try start(build.appendingPathComponent("cc"), ["-I", project.appendingPathComponent("X51/Shared").path,
+            "-o", home.appendingPathComponent("pictures").path, sourceURL.path]), "")
+        for (width, height, rate): (Int, Int, Int32) in [(1920, 1080, 60), (3840, 2160, 30)] {
+            let input = try samples(count: Int(rate) * 3, width: width, height: height, rate: rate)
+            let format = try XCTUnwrap(CMSampleBufferGetFormatDescription(input[0]))
+            let writer = try AVAssetWriter(outputURL: home.appendingPathComponent("\(height).mp4"), fileType: .mp4)
+            let track = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: format)
+            writer.add(track); XCTAssertTrue(writer.startWriting()); writer.startSession(atSourceTime: .zero)
+            for sample in input {
+                let deadline = Date().addingTimeInterval(10)
+                while !track.isReadyForMoreMediaData && writer.status == .writing && Date() < deadline { Thread.sleep(forTimeInterval: 0.001) }
+                XCTAssertTrue(track.isReadyForMoreMediaData)
+                XCTAssertTrue(track.append(sample), String(describing: writer.error))
+            }
+            track.markAsFinished()
+            let finished = expectation(description: "full-resolution silent MP4")
+            writer.finishWriting { finished.fulfill() }
+            XCTAssertEqual(XCTWaiter.wait(for: [finished], timeout: 10), .completed)
+            XCTAssertEqual(writer.status, .completed, String(describing: writer.error))
+            let html = """
+            <html><head><title>playing</title><style>html,body{margin:0;overflow:hidden}video{display:block;width:\(width)px;height:\(height)px}</style></head><body><video id="film" src="\(height).mp4"></video><script>
+            const film = document.getElementById('film');
+            film.addEventListener('error', () => { document.title = 'failed'; });
+            film.addEventListener('ended', () => { document.title = film.videoWidth === \(width) && film.videoHeight === \(height) ? 'ended' : 'failed'; });
+            film.play().catch(() => { document.title = 'failed'; });
+            </script></body></html>
+            """
+            try html.write(to: home.appendingPathComponent("\(height).html"), atomically: true, encoding: .utf8)
+        }
+        let server = try WebServer { path, _, send in
+            let name = String(path.dropFirst())
+            guard ["1080.html", "2160.html", "1080.mp4", "2160.mp4"].contains(name),
+                  let body = try? Data(contentsOf: home.appendingPathComponent(name)) else {
+                send(WebServer.head("404 Not Found", "Content-Length: 0", "Connection: close")); return
+            }
+            send(WebServer.head("200 OK", "Content-Type: \(name.hasSuffix(".mp4") ? "video/mp4" : "text/html; charset=utf-8")", "Content-Length: \(body.count)", "Connection: close") + body)
+        }
+        let address = "http://10.0.51.1:\(server.port)", disk = folder.appendingPathComponent("X51.img")
+        _ = try start(program, ["create-volume", "--from", root.path, "--image", disk.path])
+        let output = try start(program, ["run", "--rom", build.appendingPathComponent("BootROM.bin").path, "--disk", disk.path,
+            "--seconds", "60", "--type", "cd /Home; ./pictures \(address)/1080.html 1920 1080; echo pictures-1080 $?; ./pictures \(address)/2160.html 3840 2160; echo pictures-2160 $?; shutdown\\n", "--processors", "1"])
+        print(output)
+        XCTAssertFalse(output.contains("panic") || output.contains("browser picture failed"), output)
+        for height in [1080, 2160] { XCTAssertTrue(output.contains("\npictures-\(height) 0\n"), output) }
+    }
+
     func testVideoFromAnArm64Guest() throws {
         let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let build = project.appendingPathComponent("X51/Build/Arm64")
