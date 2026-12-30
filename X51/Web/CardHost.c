@@ -8,8 +8,12 @@
 
 CardHost facet;
 uint32_t facetAim;
-static int facetFile;
+static int facetFile = -1;
 static uint32_t facetShare;
+
+int presentationFacet(void) {
+    return cardHost == &facet && facet.memory && !facet.isDirect ? facetFile : -1;
+}
 
 static int openFacet(void) {
     facetFile = open("/dev/facet", O_RDWR | O_CLOEXEC);
