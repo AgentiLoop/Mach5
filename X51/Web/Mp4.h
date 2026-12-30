@@ -408,4 +408,116 @@ static inline uint32_t mp4VideoPacket(const Mp4Video *video, uint32_t index, voi
     memcpy(out + MEDIA_VIDEO_FRAME_BYTES, video->bytes + sample->offset, sample->size);
     return size;
 }
+// Incremental input owns one initialization and at most one moof/mdat pair. Zero-initialize
+// before use. A ready fragment remains borrowed from this object until releaseMp4StreamFragment.
+// Explicit box sizes only; unknown top-level boxes and changes of initialization are rejected.
+#define MP4_STREAM_LIMIT (32u << 20)
+typedef struct {
+    uint8_t *bytes;
+    size_t length, capacity, boxStart, target;
+    Mp4Video *initialization, *fragment;
+    int failed, finished;
+} Mp4Stream;
+static inline void closeMp4Stream(Mp4Stream *stream) {
+    closeMp4Video(stream->fragment); closeMp4Video(stream->initialization);
+    free(stream->bytes); memset(stream, 0, sizeof *stream);
+}
+static inline void releaseMp4StreamFragment(Mp4Stream *stream) {
+    if (!stream->fragment) return;
+    stream->initialization->continuation = stream->fragment->continuation;
+    closeMp4Video(stream->fragment); stream->fragment = NULL;
+    stream->length = stream->boxStart = stream->target = 0;
+}
+// Returns -1 on terminal failure, 0 for more input, 1 for a ready fragment. Reports the exact
+// consumed prefix, including on failure. While ready, consumes nothing: the caller must retain
+// the unconsumed suffix and release the fragment only after submitting all its packets.
+static inline int appendMp4Stream(Mp4Stream *stream, const void *bytes, size_t length, size_t *consumed) {
+    *consumed = 0;
+    if (stream->failed) return -1;
+    if (stream->fragment) return 1;
+    if ((!bytes && length) || (stream->finished && length)) goto bad;
+    const uint8_t *input = bytes;
+    while (*consumed < length) {
+        size_t available = stream->length - stream->boxStart;
+        size_t header = 8, wanted;
+        if (available >= 8 && mp4Word(stream->bytes + stream->boxStart) == 1) header = 16;
+        if (available < header) wanted = stream->boxStart + header;
+        else {
+            if (!stream->target) {
+                const uint8_t *box = stream->bytes + stream->boxStart;
+                uint64_t size = header == 16 ? mp4Wide(box + 8) : mp4Word(box);
+                if (size < header || size > MP4_STREAM_LIMIT - stream->boxStart) goto bad;
+                uint32_t kind = mp4Word(box + 4);
+                if (stream->boxStart) {
+                    if (kind != MP4_TYPE('m','d','a','t')) goto bad;
+                } else if (kind == MP4_TYPE('m','o','o','v')) {
+                    if (stream->initialization) goto bad;
+                } else if (kind == MP4_TYPE('m','o','o','f')) {
+                    if (!stream->initialization) goto bad;
+                } else if (kind != MP4_TYPE('f','t','y','p') && kind != MP4_TYPE('s','t','y','p') &&
+                           kind != MP4_TYPE('s','i','d','x') && kind != MP4_TYPE('f','r','e','e') && kind != MP4_TYPE('s','k','i','p')) goto bad;
+                stream->target = stream->boxStart + (size_t)size;
+            }
+            wanted = stream->target;
+        }
+        if (wanted > MP4_STREAM_LIMIT) goto bad;
+        if (wanted > stream->capacity) {
+            size_t capacity = stream->capacity ? stream->capacity : 4096;
+            while (capacity < wanted) capacity *= 2;
+            uint8_t *grown = realloc(stream->bytes, capacity);
+            if (!grown) goto bad;
+            stream->bytes = grown; stream->capacity = capacity;
+        }
+        size_t take = wanted - stream->length;
+        if (take > length - *consumed) take = length - *consumed;
+        memcpy(stream->bytes + stream->length, input + *consumed, take);
+        stream->length += take; *consumed += take;
+        // Inspect a completed header even if it is the last byte supplied in this call.
+        if (!stream->target && stream->length == wanted) {
+            available = stream->length - stream->boxStart;
+            const uint8_t *box = stream->bytes + stream->boxStart;
+            header = mp4Word(box) == 1 ? 16 : 8;
+            if (available < header) continue;
+            uint64_t size = header == 16 ? mp4Wide(box + 8) : mp4Word(box);
+            if (size < header || size > MP4_STREAM_LIMIT - stream->boxStart) goto bad;
+            // The next turn validates the kind and computes the body target. For empty boxes
+            // there may be no next input byte, so process them here too.
+            if (size != header) continue;
+            stream->target = stream->length;
+        }
+        if (!stream->target || stream->length != stream->target) continue;
+        uint32_t kind = mp4Word(stream->bytes + stream->boxStart + 4);
+        if (stream->boxStart) {
+            if (kind != MP4_TYPE('m','d','a','t')) goto bad;
+            stream->fragment = openMp4Fragment(stream->initialization, stream->bytes, stream->length);
+            if (!stream->fragment) goto bad;
+            return 1;
+        }
+        if (kind == MP4_TYPE('m','o','o','v')) {
+            if (stream->initialization) goto bad;
+            stream->initialization = openMp4Initialization(stream->bytes, stream->length);
+            if (!stream->initialization) goto bad;
+        } else if (kind == MP4_TYPE('m','o','o','f')) {
+            if (!stream->initialization) goto bad;
+            stream->boxStart = stream->length; stream->target = 0;
+            continue;
+        } else if (kind != MP4_TYPE('f','t','y','p') && kind != MP4_TYPE('s','t','y','p') &&
+                   kind != MP4_TYPE('s','i','d','x') && kind != MP4_TYPE('f','r','e','e') && kind != MP4_TYPE('s','k','i','p')) goto bad;
+        stream->length = stream->target = 0;
+    }
+    return 0;
+bad:
+    stream->failed = 1;
+    return -1;
+}
+// 1: clean end, 0: release pending fragment first, -1: truncated/empty/failed stream.
+static inline int finishMp4Stream(Mp4Stream *stream) {
+    if (stream->failed) return -1;
+    if (stream->fragment) return 0;
+    if (stream->length || !stream->initialization || !stream->initialization->continuation.started) {
+        stream->failed = 1; return -1;
+    }
+    stream->finished = 1;
+    return 1;
+}
 #endif
