@@ -411,11 +411,16 @@ static void runChannel(Ps2 *machine, int number, uint32_t budget) {
             if (way == 2 && (channel->count - 1) % ((machine->dmaSkip >> 16 & 0xFF) ? machine->dmaSkip >> 16 & 0xFF : 1) == 0) channel->place += (machine->dmaSkip & 0xFF) * 16;
             break;
         }
-        default: ps2Unknown(machine, 0x1000B000); done = some; break;       // the picture decoder's
+        default: { // the picture decoder's
+            int isDone;
+            done = number == FromPictures ? ipuTake(&machine->ipu, memory, some, &isDone) : ipuPut(&machine->ipu, memory, some, &isDone);
+            if (isDone) ps2Interrupt(machine, 8);
+            break;
+        }
         }
         channel->place += done * 16; channel->count -= done; budget -= done ? done : budget;
         if (number == FromScratch && drainOf(machine) >= 0) channel->place = machine->dmaRing | (channel->place & machine->dmaRingSize);
-        if ((machine->dmaControl >> 4 & 3) == (uint32_t)(number == FromSide ? 1 : number == FromScratch ? 2 : 4)) machine->dmaStall = channel->place;
+        if ((machine->dmaControl >> 4 & 3) == (uint32_t)(number == FromSide ? 1 : number == FromScratch ? 2 : number == FromPictures ? 3 : 4)) machine->dmaStall = channel->place;
         if (!done) return;
         if (!channel->count && channel->isEnding) { finish(machine, number); return; }
     }

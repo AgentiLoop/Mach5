@@ -15,6 +15,7 @@ typedef struct Ee {
     struct { uint32_t mask, high, low[2]; } pages[48];
     int isSlot;                         // the instruction at pc is behind a jump
     int hasNews;                        // an interrupt may be due
+    uint64_t notBefore;                 // and it is not taken before then
     uint64_t cycles, until;             // until: eeRun goes back then; who makes it less wants to be looked at now
     const char *stopped;                // why it cannot go on
     uint32_t stoppedAt;

@@ -19,7 +19,7 @@ void eeReset(Ee *cpu) {
     cpu->pc = 0xBFC00000u; cpu->next = cpu->pc + 4;
     cpu->sa = cpu->accumulator = 0; cpu->floatControl = 0x01000001;
     cpu->cop0[Status] = 0x70400004; cpu->cop0[Revision] = 0x2E20; cpu->cop0[Config] = 0x440; cpu->cop0[Random] = 47;
-    cpu->isSlot = cpu->hasNews = 0; cpu->cycles = 0; cpu->stopped = NULL;
+    cpu->isSlot = cpu->hasNews = 0; cpu->cycles = cpu->notBefore = 0; cpu->stopped = NULL;
 }
 
 static void stop(Ee *cpu, uint32_t at, const char *why) { if (!cpu->stopped) { cpu->stopped = why; cpu->stoppedAt = at; } }
@@ -42,6 +42,7 @@ void eeInterrupt(Ee *cpu, int line, int isOn) {
 }
 static void lookForInterrupt(Ee *cpu) {
     uint32_t status = cpu->cop0[Status];
+    if (cpu->cycles < cpu->notBefore) return;
     cpu->hasNews = 0;
     if ((status & (IsOn | AreOn)) == (IsOn | AreOn) && !(status & (InException | InError)) && cpu->cop0[Cause] & status & 0x8C00) except(cpu, 0, cpu->pc, cpu->isSlot);
 }

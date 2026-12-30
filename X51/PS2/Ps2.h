@@ -7,6 +7,7 @@
 #include "Ee.h"
 #include "Gs.h"
 #include "Iop.h"
+#include "Ipu.h"
 #include "Spu2.h"
 
 #define PS2_RAM (32u << 20)
@@ -58,7 +59,7 @@ typedef struct Ps2 {
     int gifActive, isGifMasked;         // gifActive: the path whose packet is not over, 1 to 3
     uint32_t gifMode, gifControl;
     Vif vif[2];
-    uint8_t imageRest[16];
+    Ipu ipu;
 
     // Between both halves.
     uint32_t mainMessage, sideMessage, mainFlags, sideFlags, sifControl;

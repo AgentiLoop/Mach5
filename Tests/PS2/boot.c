@@ -27,6 +27,7 @@ int main(int count, char **arguments) {
     uint8_t *kept = settings ? readFile(settings, &size) : NULL;
     if (kept && size == PS2_SETTINGS) memcpy(machine->settings, kept, size);
     if (getenv("PS2_ELF")) { uint8_t *program = readFile(getenv("PS2_ELF"), &size); if (!program || !ps2SetProgram(machine, program, size, problem, sizeof problem)) { fprintf(stderr, "no program\n"); return 1; } }
+    if (getenv("PS2_DISC")) { machine->disc = ps2DiscOpen(getenv("PS2_DISC"), problem, sizeof problem); machine->startsDisc = 1; if (!machine->disc) { fprintf(stderr, "%s\n", problem); return 1; } }
     rasterOpen(&machine->gs);
     ps2Reset(machine);
     clock_t before = clock();

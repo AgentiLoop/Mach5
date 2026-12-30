@@ -181,10 +181,10 @@ static void talk(Ps2 *machine) { // all orders one after the other
         if (from + size > sizeof machine->sio.in || machine->sio.outCount + room > sizeof machine->sio.out) break;
         const uint8_t *in = machine->sio.in + from;
         uint8_t *out = machine->sio.out + machine->sio.outCount;
-        if (port < 2 && size && in[0] == 1 && machine->pads[port].isThere) answerPad(machine, (int)port, in, size, out); else { isMissing = 1; memset(out, 0xFF, answered < room ? answered : room); }
+        if (port < 2 && size && in[0] == 1 && machine->pads[port].isThere) answerPad(machine, (int)port, in, size, out); else { isMissing |= 1u << port; memset(out, 0xFF, answered < room ? answered : room); }
         from += machine->sio.chunk ? machine->sio.chunk : size; machine->sio.outCount += room;
     }
-    machine->sio.answers[0] = isMissing ? 0x1D100 : 0x1100; machine->sio.answers[1] = 0xF; machine->sio.answers[2] = 0;
+    machine->sio.answers[0] = 0x1100 | (isMissing & 3) << 16 | (isMissing ? 0xC000 : 0); machine->sio.answers[1] = 0xF; machine->sio.answers[2] = 0;     // from bit 16 on: at which port nobody has answered
     machine->sio.inCount = machine->sio.chunk = 0;
     machine->sio.state |= 1;
     sideInterrupt(machine, 17);
@@ -206,7 +206,7 @@ static void writeSio(Ps2 *machine, uint32_t place, uint32_t value) {
     if (place < 0x40) machine->sio.orders[place >> 2] = value;
     else if (place < 0x60) machine->sio.ways[(place - 0x40) >> 2] = value;
     else if (place == 0x60) { if (machine->sio.inCount < sizeof machine->sio.in) machine->sio.in[machine->sio.inCount++] = (uint8_t)value; }
-    else if (place == 0x68) { machine->sio.control = value & ~1u; if (value & 0xC) machine->sio.inCount = machine->sio.outCount = machine->sio.outAt = machine->sio.chunk = 0; if (value & 1) talk(machine); }
+    else if (place == 0x68) { machine->sio.control = value & ~0xDu; if (value & 0xC) machine->sio.inCount = machine->sio.outCount = machine->sio.outAt = machine->sio.chunk = 0; if (value & 1) talk(machine); }
     else if (place == 0x80) machine->sio.state &= ~value;
 }
 
@@ -245,6 +245,13 @@ static uint32_t readSide(Ps2 *machine, uint32_t address) { // a word, but where 
     case 0x1F801574: return machine->sideDmaStatus[1];
     case 0x1F801578: return machine->sideDmaOn;
     case 0x1F801814: return 0x1FFFFFFF;
+    }
+    if (address >= 0x1F801600 && address < 0x1F801660) switch (address & 0xFF) { // USB, an OHCI: two sockets with nothing in them
+        case 0x00: return 0x10;
+        case 0x08: case 0x0C: case 0x50: case 0x54: case 0x58: return 0;
+        case 0x14: return machine->sideRegisters[0x610 >> 2];
+        case 0x3C: return (uint32_t)(machine->iop.cycles / (PS2_CLOCK / 8 / 1000)) & 0xFFFF;
+        case 0x48: return 0x02000202;
     }
     if (address >= 0x1F801000 && address < 0x1F803000) return address == 0x1F801450 ? machine->sideRegisters[(address - 0x1F801000) >> 2] & ~8u : machine->sideRegisters[(address - 0x1F801000) >> 2];
     return 0;           // nothing is plugged in, and nothing at the FireWire
@@ -290,6 +297,11 @@ static void writeSide(Ps2 *machine, uint32_t address, uint32_t value) {
     case 0x1F801570: machine->sideDmaPriority[1] = value; return;
     case 0x1F801574: machine->sideDmaStatus[1] = (value & 0xFFFFFF) | (machine->sideDmaStatus[1] & ~value & 0x7F000000); lookAtDma(machine); return;
     case 0x1F801578: machine->sideDmaOn = value; return;
+    }
+    if (address == 0x1F801610 || address == 0x1F801614) { // which interrupts are wanted, and no longer
+        uint32_t *wanted = &machine->sideRegisters[0x610 >> 2];
+        *wanted = address == 0x1F801610 ? *wanted | value : *wanted & ~value;
+        return;
     }
     if (address >= 0x1F801000 && address < 0x1F803000) machine->sideRegisters[(address - 0x1F801000) >> 2] = value;
 }

@@ -61,7 +61,7 @@ static void writeTimer(Ps2 *machine, uint32_t address, uint32_t value) {
 
 static uint32_t readWord(Ps2 *machine, uint32_t address) {
     if (address < 0x10002000) return readTimer(machine, address);
-    if (address < 0x10003000) return 0;                          // the picture decoder: never busy, nothing in it
+    if (address < 0x10003000) return (uint32_t)ipuRead(&machine->ipu, address);
     if (address < 0x10003800) switch (address) {
         case 0x10003010: return machine->gifMode;
         case 0x10003020: return (machine->gifMode & 1) | (uint32_t)machine->isGifMasked << 1 | (machine->gifMode & 4) | (machine->gifActive ? 1u << 9 | (uint32_t)machine->gifActive << 10 : 0) | (uint32_t)(machine->gs.bus & 1) << 12 | (machine->dma[2].control & 0x100 && machine->isGifMasked ? 16u << 24 : 0);
@@ -95,7 +95,7 @@ static uint32_t readWord(Ps2 *machine, uint32_t address) {
 }
 static void writeWord(Ps2 *machine, uint32_t address, uint32_t value) {
     if (address < 0x10002000) { writeTimer(machine, address, value); return; }
-    if (address < 0x10003000) { ps2Unknown(machine, address); return; }
+    if (address < 0x10003000) { if (ipuWrite(&machine->ipu, address, value)) ps2Interrupt(machine, 8); return; }
     if (address < 0x10003800) {
         if (address == 0x10003000) { machine->gifControl = value & 8; if (value & 1) { memset(machine->gif, 0, sizeof machine->gif); machine->gifActive = 0; } }
         else if (address == 0x10003010) machine->gifMode = value & 5;
@@ -139,7 +139,8 @@ static Quad readBoard(void *board, uint32_t address, int size) {
     uint8_t *place = otherPlace(machine, address);
     if (place) { memcpy(&value, place, (size_t)size); return value; }
     if (address >= 0x10000000 && address < 0x10010000) {
-        if (address >= 0x10004000 && address < 0x10008000) { if ((address & 0xF000) == 0x5000 && machine->gs.bus & 1) gsDownload(&machine->gs, value.b, 16); return value; }
+        if (address >= 0x10004000 && address < 0x10008000) { if ((address & 0xF000) == 0x5000 && machine->gs.bus & 1) gsDownload(&machine->gs, value.b, 16); else if ((address & 0xF010) == 0x7000) { int isDone; ipuTake(&machine->ipu, value.b, 1, &isDone); if (isDone) ps2Interrupt(machine, 8); } return value; }
+        if (address >= 0x10002000 && address < 0x10003000 && size == 8) { value.d[0] = ipuRead(&machine->ipu, address); return value; }
         value.w[0] = readWord(machine, address & ~3u);
         if (size < 4) value.w[0] >>= (address & 3) * 8;
     } else if (address >= 0x12000000 && address < 0x12002000) value.d[0] = gsReadControl(&machine->gs, address & 0x1FF0) >> (address & 7) * 8;
@@ -154,7 +155,7 @@ static void writeBoard(void *board, uint32_t address, const Quad *value, int siz
     if (place) { memcpy(place, value, (size_t)size); return; }
     if (address >= 0x10000000 && address < 0x10010000) {
         if (address >= 0x10004000 && address < 0x10008000 && size == 16) {
-            if (address < 0x10006000) ps2Vif(machine, address >> 12 & 1, value->w, 4); else if (address < 0x10007000) ps2Gif(machine, 3, value->b, 1);
+            if (address < 0x10006000) ps2Vif(machine, address >> 12 & 1, value->w, 4); else if (address < 0x10007000) ps2Gif(machine, 3, value->b, 1); else { int isDone; ipuPut(&machine->ipu, value->b, 1, &isDone); if (isDone) ps2Interrupt(machine, 8); }
             return;
         }
         if (size < 4) { // a part of a register; none of those that change with every write is written so
@@ -276,6 +277,7 @@ void ps2Reset(Ps2 *machine) {
     memset(machine->dma, 0, sizeof machine->dma); memset(machine->timers, 0, sizeof machine->timers); machine->timersAt = 0;
     machine->memorySetup = machine->memoryAnswer = machine->memoryDevices = 0;
     memset(machine->gif, 0, sizeof machine->gif); memset(machine->vif, 0, sizeof machine->vif);
+    ipuReset(&machine->ipu);
     machine->gifActive = machine->isGifMasked = 0; machine->gifMode = machine->gifControl = 0;
     machine->mainMessage = machine->sideMessage = machine->mainFlags = machine->sideFlags = machine->sifControl = 0;
     memset(machine->sif, 0, sizeof machine->sif);
@@ -305,6 +307,8 @@ void ps2RunField(Ps2 *machine) {
             machine->isOddField ^= 1;
             machine->gs.status = (machine->gs.status & ~0x2000ull) | (uint64_t)machine->isOddField << 13 | 8;
             if (!(machine->gs.mask >> 11 & 1)) ps2Interrupt(machine, 0);
+            // Programs wait for this one in a loop although it also interrupts them: they have to see it before that takes it away.
+            machine->ee.notBefore = machine->ee.cycles + 32 * EE_CYCLES;
             ps2Interrupt(machine, 2); sideInterrupt(machine, 0);
             if (machine->gs.drawer.show) machine->gs.drawer.show(&machine->gs, machine->gs.drawer.context);
         }

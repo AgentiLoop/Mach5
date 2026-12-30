@@ -1,7 +1,5 @@
 #include <math.h>
 #include <string.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include "raster.h"
 
 #define BITS(value, first, count) ((uint32_t)((value) >> (first)) & (uint32_t)((1ull << (count)) - 1))
@@ -94,7 +92,6 @@ static void draw(Gs *gs, void *context, int corners, const GsVertex *v, int isRe
     const GsContext *now = gsNow(gs);
     int left = (int)BITS(now->scissor, 0, 11), right = (int)BITS(now->scissor, 16, 11), top = (int)BITS(now->scissor, 32, 11), bottom = (int)BITS(now->scissor, 48, 11);
     Values one[3], at;
-    if (getenv("RT") && gs->drawn > (uint32_t)atoi(getenv("RT"))) printf("D n%d r%d prim %llx tex0 %llx clamp %llx alpha %llx test %llx frame %llx z %llx  (%.1f %.1f %u uv %.1f %.1f st %f %f %f c%02x%02x%02x%02x) (%.1f %.1f uv %.1f %.1f)\n", corners, isRectangle, gsMode(gs), now->tex0, now->clamp, now->alpha, now->test, now->frame, now->depth, v[0].x, v[0].y, v[0].z, v[0].u, v[0].v, v[0].s,v[0].t,v[0].q, v[0].color[0], v[0].color[1], v[0].color[2], v[0].color[3], v[1].x,v[1].y,v[1].u,v[1].v);
     if (gsMode(gs) >> 4 & 1) readTexture(gs, now);
     for (int n = 0; n < corners; n++) valuesOf(gs, &v[n], &v[corners - 1], &one[n]);
     double *to = (double *)&at;
