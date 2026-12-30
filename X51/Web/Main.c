@@ -91,7 +91,7 @@ static void sendOne(void) {
 
 // MARK: Orders to the programs that fetch, and what comes of them
 
-typedef struct { int pipe; Answer answer; size_t answerCount; Buffer cookies, headers, bytes; SheetSource *sheet; Image *image; ScriptFile *file; Request *request; Scripts *owner; int isDone, isNewest, hasHeaders; uint32_t portion; int portionCount; } Load;    // portion: how much of the one that is coming is still to come, or as much of its length as is known
+typedef struct { int pipe; Answer answer; size_t answerCount; Buffer cookies, headers, bytes; SheetSource *sheet; Image *image; ScriptFile *file; Request *request; Scripts *owner; Document *document; int isDone, isNewest, hasHeaders; uint32_t portion; int portionCount; } Load;    // portion: how much of the one that is coming is still to come, or as much of its length as is known
 static Load loads[TOGETHER + 1];    // pipe 0: not in use. The last is for what a script waits for
 static int together = TOGETHER;     // how many of them are used
 
@@ -193,6 +193,7 @@ static void endLoad(Load *load) {
     freeBuffer(&load->bytes);
     freeBuffer(&load->cookies);
     freeBuffer(&load->headers);
+    if (load->sheet && load->sheet->isLoading) { load->sheet->isLoading = 0; load->sheet->isLost = 1; }
     if (load->file && load->file->state == FileLoading) load->file->state = FileWanted;
     if (load->request) load->request->isStarted = 0;
     if (load->image && load->image->state == ImageLoading) load->image->state = ImageWanted;    // perhaps later
@@ -679,7 +680,7 @@ static void finishPicture(Load *load) {
 }
 
 // Fetches the sheets a document still needs. 1: they are all here.
-static int fetchSheets(Document *wanting, const char *pageAddress) {
+static int fetchSheets(Document *wanting, const char *pageAddress, Scripts *owner) {
     char address[ADDRESS_LIMIT];
     int count = 0;
     for (SheetSource *sheet = wanting->sheets; sheet; sheet = sheet->next) {
@@ -690,17 +691,20 @@ static int fetchSheets(Document *wanting, const char *pageAddress) {
         // A page that came safely takes nothing that did not.
         int isWeb = strncmp(address, "https://", 8) == 0 || (strncmp(address, "http://", 7) == 0 && strncmp(pageAddress, "https:", 6) != 0);
         if (!isWeb && !(strncmp(address, "file:", 5) == 0 && strncmp(pageAddress, "file:", 5) == 0)) continue;
-        if (!startLoad(&(Wish){ .address = address, .from = pageAddress, .sheet = sheet })) return 0;       // when one of the others is here
+        Load *load = startLoad(&(Wish){ .address = address, .from = pageAddress, .sheet = sheet });
+        if (!load) return 0;       // when one of the others is here
+        load->document = wanting;
+        load->owner = owner;
         sheet->address = copyToPool(&wanting->pool, address, strlen(address));
         sheet->isLoading = 1;
         if (sheet->link) sheet->reference = attributeOf(sheet->link, "href");
         sheet->tries++;
     }
-    for (int index = 0; index < TOGETHER; index++) if (loads[index].pipe && loads[index].sheet) return 0;
+    for (int index = 0; index < TOGETHER; index++) if (loads[index].pipe && loads[index].sheet && loads[index].document == wanting) return 0;
     return 1;
 }
 
-static void fetchForArriving(void) { if (fetchSheets(arriving, arrivingAddress) && !reader) showArriving(); }
+static void fetchForArriving(void) { if (fetchSheets(arriving, arrivingAddress, NULL) && !reader) showArriving(); }
 
 // MARK: A page while it comes
 
@@ -784,7 +788,7 @@ static void endPage(const char *bytes, size_t length) { // the last of it
 }
 
 static void completeWhenHere(void) {
-    if (!isPartial || reader || arriving || !fetchSheets(document, history[visit].address)) return;
+    if (!isPartial || reader || arriving || !fetchSheets(document, history[visit].address, scripts)) return;
     makeRoom();
     shownTime = x51Milliseconds();
     completePage();
@@ -794,7 +798,7 @@ static void completeWhenHere(void) {
 static int goOnArriving(void) {
     int left = -1, count = 0, most = together > SCRIPT_LOADS + 1 ? together - SCRIPT_LOADS : 1;
     if (arriving) {
-        if (fetchSheets(arriving, arrivingAddress)) {
+        if (fetchSheets(arriving, arrivingAddress, NULL)) {
             if (!reader) { showArriving(); return 0; }
             if (browser >= 0 && hasBegun(reader)) {
                 left = (int)(readTime + EARLY_PAUSE - x51Milliseconds());
@@ -802,7 +806,7 @@ static int goOnArriving(void) {
             }
         }
     } else if (isPartial) {
-        if (reader) fetchSheets(document, history[visit].address); else completeWhenHere();
+        if (reader) fetchSheets(document, history[visit].address, scripts); else completeWhenHere();
     }
     for (int index = 0; index < TOGETHER; index++) count += loads[index].pipe && loads[index].file;
     for (ScriptFile *file = early; file && count < most; file = file->next) if (file->state == FileWanted) {
@@ -1025,6 +1029,25 @@ static void endRequests(void) {
     while (requests) dropRequest(requests);
 }
 
+static void finishSheet(Load *load) {
+    SheetSource *sheet = load->sheet;
+    Document *owner = load->document;
+    Scripts *runtime = load->owner;
+    sheet->isLoading = 0;
+    sheet->isLost = load->answer.status == -X51ErrorConnectionLost;
+    if (load->answer.status == 200) {
+        sheet->text = copyToPool(&owner->pool, load->bytes.bytes ? load->bytes.bytes : "", load->bytes.length);
+        if (load->answer.address[0]) sheet->address = copyToPool(&owner->pool, load->answer.address, strlen(load->answer.address));
+        findImports(owner, sheet);
+        owner->hasOtherSheets = 1;
+        owner->wantsLayout = 1;
+    }
+    endLoad(load);
+    if (owner == arriving) return;
+    if (owner == document && isPartial) { if (!layoutTime) layoutTime = x51Milliseconds() | 1; return; }
+    if (sheet->link) tellScripts(runtime, (Node *)sheet->link, sheet->text ? "load" : "error", &plainEvent);
+}
+
 // All of it is here, or as much as there will be.
 static void finishLoad(Load *load) {
     char kind[128], *charset;
@@ -1041,20 +1064,9 @@ static void finishLoad(Load *load) {
     if (load->file) { finishFile(load); return; }
     if (load->request) { finishRequest(load); return; }
     if (load->sheet) {
-        SheetSource *sheet = load->sheet;
-        Document *owner = arriving ? arriving : document;
-        sheet->isLoading = 0;
-        sheet->isLost = status == -X51ErrorConnectionLost;
-        if (status == 200) {
-            sheet->text = copyToPool(&owner->pool, load->bytes.bytes ? load->bytes.bytes : "", load->bytes.length);
-            if (load->answer.address[0]) sheet->address = copyToPool(&owner->pool, load->answer.address, strlen(load->answer.address));
-            findImports(owner, sheet);
-        }
-        endLoad(load);
-        if (arriving) { fetchForArriving(); return; }
-        if (sheet->text) { document->hasOtherSheets = 1; document->wantsLayout = 1; }  // one that a script has put in, or that came late in the page
-        if (isPartial) { if (!layoutTime) layoutTime = x51Milliseconds() | 1; return; }
-        if (sheet->link) tell((Node *)sheet->link, sheet->text ? "load" : "error");
+        Document *owner = load->document;
+        finishSheet(load);
+        if (owner == arriving) fetchForArriving();
         return;
     }
     charset = kindOfPage(load, kind);
@@ -2205,7 +2217,7 @@ static void doWanted(void) {
 // Starts what scripts wait for, as far as there is room.
 static void fetchForScripts(void) {
     if (!scripts) return;
-    if (!arriving) fetchSheets(document, history[visit].address);
+    if (!arriving) fetchSheets(document, history[visit].address, scripts);
     for (ScriptFile *file = scriptFiles(scripts); file; file = file->next) if (file->state == FileWanted) {
         Load *load = startLoad(&(Wish){ .address = file->address, .from = history[visit].address, .file = file });
         if (!load) return;
