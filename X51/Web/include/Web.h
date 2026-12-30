@@ -915,6 +915,18 @@ typedef struct {
     void (*pullFetchingIn)(Scripts *owner, int number);
     char *(*fetchNowFrom)(const char *from, const char *address, size_t *length, int isOpen);
     void (*endFetchingIn)(Scripts *owner);                // detach requests and file loads before the runtime is freed
+    // Document-aware UI hosts take precedence, so child callbacks cannot act on the parent page.
+    const Page *(*layOutIn)(Document *document);
+    void (*viewIn)(Document *document, double *width, double *height, double *scroll, int *scale);
+    void (*scrollIn)(Document *document, double place);
+    void (*leadToIn)(Document *document, const char *address, int isInstead);
+    void (*moveIn)(Document *document, int steps);
+    void (*visitIn)(Document *document, const char *address, int isInstead);
+    int (*visitCountIn)(Document *document);
+    void (*focusIn)(Document *document, Node *node);
+    const Node *(*focusedIn)(Document *document);
+    void (*sendIn)(Document *document, Node *form, Node *button);
+    void (*clickIn)(Document *document, Node *node);
 } ScriptHost;
 
 typedef struct { double x, y; int button, clicks, modifiers; const char *key, *code, *text; double down; Node *other; } ScriptEvent;
