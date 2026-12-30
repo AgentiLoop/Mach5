@@ -15,6 +15,7 @@ typedef struct {
     double position, duration;
     uint32_t width, height, texture;
     int ready, paused, ended, error;
+    size_t inputPending;                // mailbox bytes not yet consumed by the parser
 } VideoWorkerState;
 typedef struct {
     pthread_mutex_t mutex;
@@ -310,6 +311,7 @@ static inline int finishVideoWorkerInput(VideoWorker *worker) {
 static inline VideoWorkerState pollVideoWorker(VideoWorker *worker) {
     pthread_mutex_lock(&worker->mutex);
     VideoWorkerState state = worker->state;
+    state.inputPending = worker->streaming ? worker->length - worker->offset : 0;
     pthread_mutex_unlock(&worker->mutex);
     return state;
 }
@@ -319,6 +321,7 @@ static inline VideoWorkerState pollVideoWorker(VideoWorker *worker) {
 static inline VideoWorkerState takeVideoWorkerFrame(VideoWorker *worker, uint32_t nextTexture) {
     pthread_mutex_lock(&worker->mutex);
     VideoWorkerState state = worker->state;
+    state.inputPending = worker->streaming ? worker->length - worker->offset : 0;
     if (worker->presentation >= 0 && worker->leased && nextTexture && nextTexture != state.texture) {
         worker->ownedTexture = 0;
         worker->destination = nextTexture;
