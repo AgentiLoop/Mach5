@@ -509,7 +509,15 @@ final class VideoDecoderTests: DesktopTestCase {
     #if arch(arm64)
     /// Samples the guest framebuffer after the real browser and window server; not physical scanout.
     func testFullResolutionVideoThroughDesktop() throws {
-        guard Self.buildFolder.lastPathComponent == "Arm64" else { throw XCTSkip("run with Tests/arm64.sh VideoDecoderTests/testFullResolutionVideoThroughDesktop") }
+        try fullResolutionVideoThroughDesktop(slowMediaTimer: false)
+    }
+
+    func testVideoPresentationDoesNotWaitForScriptTimers() throws {
+        try fullResolutionVideoThroughDesktop(slowMediaTimer: true)
+    }
+
+    private func fullResolutionVideoThroughDesktop(slowMediaTimer: Bool) throws {
+        guard Self.buildFolder.lastPathComponent == "Arm64" else { throw XCTSkip("run with Tests/arm64.sh VideoDecoderTests") }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("desktop-video-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -543,8 +551,16 @@ final class VideoDecoderTests: DesktopTestCase {
             let html = """
             <html><head><title>ready</title><style>html,body{margin:0;overflow:hidden}video{display:block;width:\(width)px;height:\(height)px}</style></head><body><video id="film" src="film.mp4"></video><script>
             const film = document.getElementById('film');
+            let delayedMediaTimers = 0;
+            if (\(slowMediaTimer ? "true" : "false")) {
+                const originalTimeout = window.setTimeout;
+                window.setTimeout = (call, delay, ...args) => {
+                    if (delay === 16) { delay = 250; delayedMediaTimers++; }
+                    return originalTimeout(call, delay, ...args);
+                };
+            }
             film.addEventListener('error', () => { document.title = 'failed'; });
-            film.addEventListener('ended', () => { document.title = film.videoWidth === \(width) && film.videoHeight === \(height) ? 'ended' : 'failed'; });
+            film.addEventListener('ended', () => { document.title = film.videoWidth === \(width) && film.videoHeight === \(height) && (\(slowMediaTimer ? "false" : "true") || delayedMediaTimers > 0) ? 'ended' : 'failed'; });
             film.addEventListener('click', () => { film.play().catch(() => { document.title = 'failed'; }); });
             </script></body></html>
             """
@@ -633,7 +649,11 @@ final class VideoDecoderTests: DesktopTestCase {
             XCTAssertEqual(wall, 6, accuracy: 0.5, "the paced guest must keep up")
             XCTAssertEqual(last.wall - first.wall, Double(last.id - first.id) / Double(rate), accuracy: 0.2)
             let gaps = zip(frames, frames.dropFirst()).map { $1.wall - $0.wall }
-            print("DESKTOP_VIDEO \(width)x\(height) target=\(rate) unique=\(frames.count) unobserved=\(Int(rate) * 3 - frames.count) repeated_samples=\(repeats) invalid_samples=\(invalid) span_s=\(last.wall - first.wall) gap_max_s=\(gaps.max() ?? 0) wall_s=\(wall) copy_s=\(copySeconds)")
+            if slowMediaTimer {
+                XCTAssertGreaterThanOrEqual(frames.count, Int(rate) * 3 * 9 / 10, "frame pickup must not follow the 250 ms script timer")
+                XCTAssertLessThan(gaps.max() ?? 0, 0.1, "native presentation must continue between media-status polls")
+            }
+            print("DESKTOP_VIDEO \(width)x\(height) slow_timer=\(slowMediaTimer) target=\(rate) unique=\(frames.count) unobserved=\(Int(rate) * 3 - frames.count) repeated_samples=\(repeats) invalid_samples=\(invalid) span_s=\(last.wall - first.wall) gap_max_s=\(gaps.max() ?? 0) wall_s=\(wall) copy_s=\(copySeconds)")
             print("DESKTOP_IDS \(height) " + frames.map { "\($0.id):\($0.wall):\($0.guest)" }.joined(separator: " "))
             computer.discardProcessor()
             if let disk { try FileManager.default.removeItem(at: disk); self.disk = nil }
