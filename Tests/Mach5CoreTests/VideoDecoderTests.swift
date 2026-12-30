@@ -1141,6 +1141,11 @@ final class VideoDecoderTests: DesktopTestCase {
         XCTAssertEqual(output.components(separatedBy: "mp4: bounds, malformed input, configuration, samples, timestamps OK").count, 3, output)
 
 
+
+        let startupPublications = output.components(separatedBy: "guest startup publication: exact first frame, repeated play, delayed pickup, single transfer OK").count - 1
+        XCTAssertEqual(startupPublications, 4, output)
+        print("STARTUP_PUBLICATION completed_runs=\(startupPublications) exact_first_frame=0 repeated_play_calls=32")
+
 let longStreamRuns = output.components(separatedBy: "guest long stream: 96 fragments, 288 exact pictures, stable buffers, bounded queues, starvation, cleanup OK").count - 1
         XCTAssertEqual(longStreamRuns, 2, output)
         print("LONG_STREAM completed_codec_runs=\(longStreamRuns) fragments_per_run=96 exact_pictures_per_run=288")
