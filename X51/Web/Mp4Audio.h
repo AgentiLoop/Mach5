@@ -47,16 +47,21 @@ static inline int mp4AudioConfiguration(Mp4Audio *audio, Mp4Box box) {
         !mp4AudioDescriptor(&stream, 6, &sync) || stream.length || sync.length != 1 || sync.bytes[0] != 2) return 0;
     // LC, 1024 samples per packet, indexed frequency, mono/stereo. The optional extension
     // explicitly says that SBR is absent. Other object types and channel layouts fail closed.
-    if (configuration.length != 2 && configuration.length != 5) return 0;
+    // Normalize bounded zero padding without accepting other extensions.
+    size_t configurationBytes = configuration.length;
+    if (configurationBytes < 2 || configurationBytes > 16) return 0;
+    if (configurationBytes != 5 || configuration.bytes[2] != 0x56 || configuration.bytes[3] != 0xe5 || configuration.bytes[4]) {
+        for (size_t i = 2; i < configurationBytes; i++) if (configuration.bytes[i]) return 0;
+        configurationBytes = 2;
+    }
     unsigned bits = mp4Short(configuration.bytes), frequency = (bits >> 7) & 15;
     static const uint32_t rates[] = { 96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350 };
     if ((bits >> 11) != 2 || frequency >= sizeof rates / sizeof *rates || (bits & 7)) return 0;
     unsigned channels = (bits >> 3) & 15;
     if (channels != 1 && channels != 2) return 0;
-    if (configuration.length == 5 && (configuration.bytes[2] != 0x56 || configuration.bytes[3] != 0xe5 || configuration.bytes[4])) return 0;
     audio->sampleRate = rates[frequency]; audio->channels = channels;
-    audio->configurationBytes = (uint32_t)configuration.length;
-    memcpy(audio->configuration, configuration.bytes, configuration.length);
+    audio->configurationBytes = (uint32_t)configurationBytes;
+    memcpy(audio->configuration, configuration.bytes, configurationBytes);
     return 1;
 }
 
