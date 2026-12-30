@@ -2572,8 +2572,9 @@ static int serveFrameScripts(void) {
         int next = runScripts(frame->scripts);
         if (next >= 0 && (pause < 0 || next < pause)) pause = next;
         if (frame->wantsNavigation) { pause = 0; continue; }
+        if (frame->document->hasMovedSheets) renewSheets(frame->document);
         if (!frame->isComplete && areScriptsDone(frame->scripts)) {
-            int pending = 0;
+            int pending = !arriving && !fetchSheets(frame->document, frame->address, frame->scripts);
             for (int index = 0; index < TOGETHER; index++)
                 pending |= loads[index].pipe && loads[index].document == frame->document && (loads[index].sheet || loads[index].image || loads[index].file);
             for (Image *image = frame->document->images; image; image = image->next)

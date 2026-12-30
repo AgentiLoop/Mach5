@@ -78,7 +78,13 @@ int main(void) {
         deliver(pending(), "application/javascript",
             "addEventListener('message',e=>{if(e.source===parent && e.origin==='https://parent.test')document.getElementById('child').setAttribute('data-ack',e.data)});"
             "addEventListener('load',()=>parent.postMessage('ready','https://parent.test'));"
-            "document.getElementById('child').setAttribute('data-ran','yes');");
+            "document.getElementById('child').setAttribute('data-ran','yes');"
+            "let sheet=document.createElement('link');sheet.rel='stylesheet';sheet.href='https://child.test/late.css';document.head.appendChild(sheet);");
+        settle();
+        assert(!frames->isComplete);
+        fetchForScripts();
+        assert(pending() && pending()->sheet && pending()->document == frames->document);
+        deliver(pending(), "text/css", "body{background:blue}");
         settle();
         assert(frames->scripts == runtime && frames->isComplete);
         Node *child = nodeWithIdentity(frames->document, "child");
@@ -109,7 +115,7 @@ int main(void) {
     endScripts(scripts); scripts = NULL;
     freeDocument(document); document = NULL;
     fclose(transport);
-    assert(sent == 12);
+    assert(sent == 15);
     puts("native frame runtime: real child scripts, stylesheet/script scheduling, load message round trip, replacement and pending-fetch teardown passed");
     return 0;
 }

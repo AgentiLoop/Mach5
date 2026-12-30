@@ -144,6 +144,7 @@ int sendWish(int pipe, const Wish *wish, int isAgain) {
     wishesSent++;
     return 1;
 }
+void renewSheets(Document *owner) { abort(); } // Dynamic sheet discovery is exercised by frame-runtime.c.
 void serveWishes(void) { abort(); }
 void findImports(Document *owner, SheetSource *sheet) {
     assert(owner == expectedDocument && sheet->text);
