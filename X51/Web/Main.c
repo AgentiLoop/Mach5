@@ -2139,6 +2139,7 @@ static int videoForPage(Document *owner, Node *node, enum ScriptVideoOperation o
         *job = (VideoJob){ .node = node, .image = image, .worker = worker };
     }
     if (!job || owner != document) return 0;
+    if (isfinite(state->gain)) volumeVideoWorker(job->worker, state->gain);
     size_t consumed = 0;
     if (operation == ScriptVideoAppend && appendVideoWorker(job->worker, bytes, length, &consumed) < 0) return 0;
     if (operation == ScriptVideoFinish && !finishVideoWorkerInput(job->worker)) return 0;
@@ -2242,7 +2243,7 @@ static int serveScripts(void) {
     // on native event-loop turns, with the same backpressure and texture retirement as scripts.
     int videoPause = -1;
     for (int index = 0; index < VIDEO_JOBS; index++) if (videoJobs[index].worker) {
-        ScriptVideoState state = { 0 };
+        ScriptVideoState state = { .gain = NAN };
         if (videoForPage(document, videoJobs[index].node, ScriptVideoPoll, NULL, 0, &state) &&
             !state.paused && !state.ended && !state.error && !document->holdsFrames && !latePicture)
             videoPause = 4;
@@ -2409,6 +2410,7 @@ static int printPage(const char *address, int columns) {
     navigate(address, GoingOn, 0, "", NULL);
     run(20000);
     if (!document) return 1;
+
     for (int index = 0; index < page.count; index++) {
         const Item *item = &page.items[index];
         if ((item->kind != ItemText && item->kind != ItemField) || item->style->isHidden) continue;
