@@ -1,0 +1,115 @@
+// Native frame loading and resource scheduling with real QuickJS runtimes, without network or media.
+#include <assert.h>
+extern char **environ;
+#define main webpageMain
+#include "../X51/Web/Main.c"
+#undef main
+
+static uint32_t now = 42;
+static int sent;
+int originLength(const char *address) { const char *host = strstr(address, "://"), *end = host ? strchr(host + 3, '/') : NULL; return (int)(end ? end - address : (ptrdiff_t)strlen(address)); }
+uint32_t x51Milliseconds(void) { return now; }
+int x51SystemInformation(struct X51SystemInformation *info) { memset(info, 0, sizeof *info); info->freeMemoryBytes = 1u << 30; return 0; }
+int sendWish(int pipe, const Wish *wish, int isAgain) {
+    assert(wish->address && wish->from);
+    if (wish->file || wish->sheet || wish->image || wish->request) assert(strcmp(wish->from, "https://child.test/frame") == 0);
+    else assert(strcmp(wish->from, "https://parent.test/page") == 0);
+    sent++;
+    return 1;
+}
+void serveWishes(void) { abort(); }
+void takeCookies(char *text) { assert(!text || !text[0]); }
+static int wantedByHost(void) { return 0; }
+static void viewForHost(double *wide, double *high, double *place, int *times) { *wide = 640; *high = 360; *place = 0; *times = 1; }
+static void emptyStore(Buffer *text) { (void)text; }
+static void report(const char *text) { fprintf(stderr, "Unexpected script report: %s\n", text); abort(); }
+static void settle(void) {
+    for (int turn = 0; turn < 20; turn++) { runScripts(scripts); serveFrameScripts(); }
+}
+static Load *pending(void) {
+    for (int index = 0; index < together; index++) if (loads[index].pipe) return &loads[index];
+    return NULL;
+}
+static void deliver(Load *load, const char *kind, const char *text) {
+    assert(load);
+    load->isDone = 1;
+    load->answer.status = 200;
+    strcpy(load->answer.kind, kind);
+    addToBuffer(&load->bytes, text, strlen(text));
+    if (load->frame) finishFrame(load);
+    else if (load->sheet) finishSheet(load);
+    else if (load->file) finishFile(load);
+    else assert(0);
+}
+int main(void) {
+    const char *html = "<html><body><p id='status'></p><iframe id='player' src='https://child.test/frame'></iframe>"
+        "<script>addEventListener('message',e=>{if(e.origin==='https://child.test' && e.source===document.getElementById('player').contentWindow){"
+        "document.getElementById('status').setAttribute('data-message',e.data);e.source.postMessage('ack',e.origin)}});</script></body></html>";
+    document = readDocument(html, strlen(html), "utf-8");
+    assert(document);
+    document->address = copyToPool(&document->pool, "https://parent.test/page", 24);
+    visit = 0;
+    strcpy(history[visit].address, document->address);
+    frameHost = (ScriptHost){ .memory = 48u << 20, .patience = 5000, .milliseconds = x51Milliseconds,
+        .isUnwanted = wantedByHost, .view = viewForHost, .readStore = emptyStore, .cookies = emptyStore,
+        .note = report, .fetchIn = addRequest, .stopFetchingIn = stopRequest, .pullFetchingIn = pullRequest, .endFetchingIn = endFetchingIn };
+    scripts = startScripts(document, history[visit].address, &frameHost);
+    assert(scripts);
+    runScripts(scripts);
+    FILE *transport = tmpfile();
+    assert(transport);
+    together = 1;
+    fetchers[0] = (Fetcher){ .process = 1, .orders = fileno(transport), .answers = fileno(transport) };
+    for (int cycle = 0; cycle < 3; cycle++) {
+        fetchFrames();
+        assert(frames && frames->state == FrameLoading && !frames->scripts);
+        deliver(pending(), "text/html", "<html><head><link rel='stylesheet' href='https://child.test/style.css'></head><body>"
+            "<p id='child'></p><script src='https://child.test/player.js'></script></body></html>");
+        fetchFrames();
+        Scripts *runtime = frames->scripts;
+        assert(runtime && runtime != scripts);
+        settle();
+        assert(!frames->isComplete);
+        fetchForScripts();
+        assert(pending() && pending()->sheet && pending()->document == frames->document && pending()->owner == runtime);
+        deliver(pending(), "text/css", "body{color:red}");
+        fetchForScripts();
+        assert(pending() && pending()->file && pending()->document == frames->document && pending()->owner == runtime);
+        deliver(pending(), "application/javascript",
+            "addEventListener('message',e=>{if(e.source===parent && e.origin==='https://parent.test')document.getElementById('child').setAttribute('data-ack',e.data)});"
+            "addEventListener('load',()=>parent.postMessage('ready','https://parent.test'));"
+            "document.getElementById('child').setAttribute('data-ran','yes');");
+        settle();
+        assert(frames->scripts == runtime && frames->isComplete);
+        Node *child = nodeWithIdentity(frames->document, "child");
+        assert(child && strcmp(attributeOf(child, "data-ran"), "yes") == 0);
+        assert(strcmp(attributeOf(child, "data-ack"), "ack") == 0);
+        assert(strcmp(attributeOf(nodeWithIdentity(document, "status"), "data-message"), "ready") == 0);
+        runLink(runtime, "fetch('https://child.test/pending').catch(()=>{});");
+        assert(requests && requests->owner == runtime);
+        fetchForScripts();
+        assert(pending() && pending()->request && requests->isStarted);
+        // The fixture has no worker process to kill. Production teardown still cancels the real request and load.
+        memset(fetchers, 0, sizeof fetchers);
+        if (cycle < 2) {
+            strcpy(frames->navigation.address, "https://child.test/frame");
+            frames->wantsNavigation = 1;
+            // Keep the only slot occupied until teardown, then let the replacement wait for a later turn.
+            together = 0;
+            fetchFrames();
+            assert(!requests && !pending() && !frames->document && !frames->scripts);
+            together = 1;
+            fetchers[0] = (Fetcher){ .process = 1, .orders = fileno(transport), .answers = fileno(transport) };
+        } else {
+            runLink(scripts, "document.getElementById('player').remove();");
+            fetchFrames();
+            assert(!frames && !requests && !pending());
+        }
+    }
+    endScripts(scripts); scripts = NULL;
+    freeDocument(document); document = NULL;
+    fclose(transport);
+    assert(sent == 12);
+    puts("native frame runtime: real child scripts, stylesheet/script scheduling, load message round trip, replacement and pending-fetch teardown passed");
+    return 0;
+}
