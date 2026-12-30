@@ -155,7 +155,7 @@ def watch_page(guide, duration):
 <p><a href="/media/''' + slug + '''.mp4">Open MP4 directly</a> · <a href="/media/''' + slug + '''.vtt">English captions</a> · <a href="/media/''' + slug + '''.txt">Plain-text transcript</a></p>
 <p class="quiet">Illustrated slides, not a recording of a live installation. Narration is also printed in the video. Sources are pinned to repository snapshot ''' + REVISION[:7] + '''; requirements may change. Playback inside X51 has not been verified.</p>
 <section><h2>Transcript, steps & sources</h2>''' + ''.join(transcript) + '''</section>
-<footer><a href="/">Back to all guides</a></footer></main>
+<footer>Created and invented by Todd Bruss: the Mach5 fantasy computer and Mac VM, X51 OS, Facet and Facet3D.<br><a href="/">Back to all guides</a></footer></main>
 <script>
 (function(){var v=document.getElementById('video'),s=document.getElementById('status');
 function play(){try{var p=v.play();if(p&&p.catch)p.catch(function(e){s.textContent='Could not play: '+e.message;});}catch(e){s.textContent='Could not play: '+e.message;}}

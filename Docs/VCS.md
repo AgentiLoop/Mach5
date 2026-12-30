@@ -59,3 +59,7 @@ No third-party game binary has been downloaded or committed for this milestone. 
 Core Escape, repository `MuriloMGrosso/Core-Escape`, revision `8cdce9be1d4df120ba5a8fa3b8608876d287467f`, has a repository-level CC0 license and includes a separate DASM companion `macro.h` crediting multiple authors. The rights applicable to those bundled contributions have not been established here, so its ROM has not been accepted under the no-GPL/public-domain requirement. This is an unresolved provenance question, not a determination that the game is GPL.
 
 Do not substitute freeware for an explicit public-domain dedication. Check contributed code and embedded assets before adding external cartridges. The original silent fixture is available for development while this remains unresolved.
+
+---
+
+Created and invented by Todd Bruss: the Mach5 fantasy computer and Mac VM, X51 OS, Facet and Facet3D.

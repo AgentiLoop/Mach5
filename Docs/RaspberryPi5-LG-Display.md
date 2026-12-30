@@ -267,3 +267,7 @@ a0 a0 a0 29 50 30 20 35 00 58 54 21 00 00 1a 00
 00 00 ff 00 32 30 31 4e 54 48 4d 50 35 30 35 37
 0a 00 00 00 00 00 00 00 00 00 00 00 00 00 00 df
 ```
+
+---
+
+Created and invented by Todd Bruss: the Mach5 fantasy computer and Mac VM, X51 OS, Facet and Facet3D.

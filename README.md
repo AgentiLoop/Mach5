@@ -2,7 +2,7 @@
 
 # Mach5 and X51
 
-**Mach5** is a virtual fantasy computer: a machine of its own design around a PowerPC 750, emulated on an Apple silicon Mac. **X51** is the Unix-style operating system written for it. There is no Linux, Mac OS, NeXT or X Window System code in either: the board, the boot ROM, the kernel, the file system, the C library, the shell and the programs are all original. **Todd Bruss** is the inventor of the Mach5 fantasy computer and Mac VM, the creator and inventor of the X51 operating system, and the inventor of Facet and Facet3D, its ways to draw in space.
+**Mach5** is a virtual fantasy computer: a machine of its own design around a PowerPC 750, emulated on an Apple silicon Mac. **X51** is the Unix-style operating system written for it. There is no Linux, Mac OS, NeXT or X Window System code in either: the board, the boot ROM, the kernel, the file system, the C library, the shell and the programs are all original. Created and invented by **Todd Bruss**: the Mach5 fantasy computer and Mac VM, X51 OS, Facet and Facet3D.
 
 There is a second Mach5 with an **Arm64** processor: the same board, but the processor is one of the Mac's own, in a virtual machine, and X51 is built for it. See [Arm64](#arm64).
 
@@ -162,7 +162,7 @@ Programs run on all processors at the same time, on an Arm64 Mach5 with several 
 
 ### Its graphics chip
 
-On a Raspberry Pi 5 the graphics chip, a VideoCore VII, draws what is in space: WebGL in StrataSphere, and programs with OpenGL ES. There is no Metal there, and no Mesa: X51 has a driver and a backend of its own.
+On a Raspberry Pi 5 the graphics chip, a VideoCore VII, draws what is in space: WebGL in StrataSphere, and programs with OpenGL ES. Neither Metal nor Mesa runs there. Facet and Facet3D are X51's own designs. The Raspberry Pi 5 GPU driver and shader compiler are our own too, written for X51 using Mesa's MIT-licensed hardware description.
 
 * `X51/Gpu/gpu.c` is the driver, which `./card.sh` and `./update.sh` put into `/System/Drivers`. It switches the chip on, gives each program memory of its own on it, and runs the lists of commands that programs make.
 * `X51/Web/GpuCard.c` takes the same commands that Facet takes on the Mac (`X51/Shared/Facet.h`) and makes the chip's own lists of them. `X51/Web/GpuCode.c` makes the chip's instructions of a page's shaders.

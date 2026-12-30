@@ -102,3 +102,7 @@ Validation observed: all 12 release VideoScriptTests passed in 2.744 seconds (`/
 For each change record median and p95/p99 latency, allocations and peak memory, selector/layout work, damaged pixels, bytes copied and worker/GPU waits. Keep host, guest and physical-device results separate. Require unchanged rendering/behavior and no security-policy relaxation.
 
 **Remaining audit coverage:** representative page traces, JS/GC/JIT profiles, font/image-heavy workloads, GPU/driver timing, network scheduling, long-session memory, and physical input-to-display/media timing. Until those are measured, this report identifies a defensible first optimization and a ranked investigation plan—not a completed full-system profile or a quantified overall browser speedup.
+
+---
+
+Created and invented by Todd Bruss: the Mach5 fantasy computer and Mac VM, X51 OS, Facet and Facet3D.

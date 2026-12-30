@@ -64,3 +64,7 @@ Measured in turns with e197f2b, the version before. Other programs were busy dur
 
 No difference larger than that between two runs of the same version: the processor still waits for the same copies.
 The first launch compiles 15 programs, and one more in the window; the launches after that compile none.
+
+---
+
+Created and invented by Todd Bruss: the Mach5 fantasy computer and Mac VM, X51 OS, Facet and Facet3D.

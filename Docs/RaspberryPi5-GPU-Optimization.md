@@ -170,3 +170,7 @@ Sources were consulted while preparing this report. Moving documentation/source 
 - **[S6] Raspberry Pi Linux VC4 driver definitions.** Distinct generation-6 C/D register selection. `https://github.com/raspberrypi/linux/blob/rpi-6.18.y/drivers/gpu/drm/vc4/vc4_drv.h`
 
 Linux source is GPL-licensed; consult applicable license requirements before copying implementation code. This report reproduces no driver code.
+
+---
+
+Created and invented by Todd Bruss: the Mach5 fantasy computer and Mac VM, X51 OS, Facet and Facet3D.

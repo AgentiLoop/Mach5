@@ -138,3 +138,7 @@ These sources establish mechanisms and design examples, not measured speedups fo
 - **[S6] Apple, Encoding indirect command buffers on the CPU:** reuse of repeated commands. `https://developer.apple.com/documentation/metal/encoding-indirect-command-buffers-on-the-cpu`
 - **[S7] Apple, Resource synchronization:** resource hazards and synchronization requirements. `https://developer.apple.com/documentation/metal/resource-synchronization`
 - **[S8] Clang 18.1.4 User's Manual:** profile-guided optimization and compiler options. `https://releases.llvm.org/18.1.4/tools/clang/docs/UsersManual.html`
+
+---
+
+Created and invented by Todd Bruss: the Mach5 fantasy computer and Mac VM, X51 OS, Facet and Facet3D.

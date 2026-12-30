@@ -160,3 +160,7 @@ The native functionality above is implemented and tested. **Pixel-exact parity w
 - Trackpad behavior is covered by synthetic pointer-event regression tests; physical trackpad feel has not been manually verified.
 
 Passing these tests establishes the listed native behaviors and display checks, not complete visual or emulator parity.
+
+---
+
+Created and invented by Todd Bruss: the Mach5 fantasy computer and Mac VM, X51 OS, Facet and Facet3D.

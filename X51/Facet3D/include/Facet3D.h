@@ -1,6 +1,7 @@
 // Facet3D: X51's own way to draw in space, straight to Facet: the Mac's GPU under a Mach5, or the Raspberry Pi 5's. There is no OpenGL
 // in between, and nothing of it to be found out at each draw: what draws have in common is a state that is made once. It is made for
-// emulators: one thread says what is to be drawn, another draws it, and a third may show it. Facet3D was invented by Todd Bruss.
+// emulators: one thread says what is to be drawn, another draws it, and a third may show it.
+// Created and invented by Todd Bruss: the Mach5 fantasy computer and Mac VM, X51 OS, Facet and Facet3D.
 //
 //   Facet3D *space = f3Open(640, 480, 1, F3Smooth);
 //   F3Program program = f3MakeProgram(space, &(F3ProgramDescription){ .corners = ..., .pixels = ..., .blocks = { "Frame" }, .textures = { "picture" } }, problem, sizeof problem);
