@@ -73,6 +73,17 @@ static void effects(void) {
         seen("behind one", 375, 150, 255, 255, 255); seen("before one", 475, 150, 255, 255, 255); seen("one that has no shadow", 170, 250, 255, 255, 255); seen("transparent above the shadow", 550, 150, (r + 257) / 2, g / 2, r / 2); seen("transparent beside it", 570, 150, 255, 127, 127); seen("behind everything", 170, 320, 64, 64, 64);
     }
 
+    // Half the light on what is more than white, which is halved before it ends there; on a texture that covers the color, which is as light as before; and on fog, which is, too.
+    set(0x5F8074, 0x180); set(0x5F80B0, 0x0000FF); set(0x5F80B8, 0x8008);
+    pvrOptions(chip, PvrShadows | PvrFog);
+    polygon(OPAQUE | 0x80 | 8 | 4, DEPTH, 2u << 22 | 1u << 6, 7u << 27);
+    for (int part = 0; part < 2; part++) for (int index = 0; index < 4; index++) corner(index == 3, 100 + (float)part * 100 + (index & 2 ? 100.0f : 0), index & 1 ? 200 : 100, 0.5f, 0, 0, 0xFFC08040, part ? 0x00800000 : 0x00200000);
+    polygon(OPAQUE | 0x80 | 8, DEPTH, 2u << 22, 7u << 27); square(300, 100, 400, 200, 0.5f, 0xFF000000);
+    polygon(OPAQUE | 0x80, DEPTH, 0, 0); square(400, 100, 500, 200, 0.5f, 0xFFFF0000); endList();
+    volume(1, 50, 550, 0.9f, 0.1f); endList();
+    finish(); seen("half of the sum", 150, 150, 112, 64, 32); seen("half of more than white", 250, 150, 160, 64, 32); seen("a texture alone", 350, 150, 255, 255, 255); seen("fog in the shadow", 450, 150, 64, 0, 128);
+    set(0x5F80B8, 0);
+
     // A texture of bumps, twisted, all of them steep by 45 degrees and to 90: light from there, from the other side, and from above. Mixed with alpha.
     for (uint32_t index = 0; index < 64; index++) machine->cpu.bus.write(machine, 0xA4140000 + index * 2, 0x8040, 2);
     pvrOptions(chip, PvrBumps);

@@ -47,6 +47,7 @@ typedef struct Dreamcast {
     uint32_t cardChanges;               // counted, for whoever keeps it in a file
     uint8_t *list;                      // what the tile accelerator was told, 32 bytes each
     uint32_t listBytes, listKind, corner;       // listKind: + 1, 0 none; corner: how many bytes the next corner has
+    uint32_t volumesAt, volumesEnd;     // where in `list` the volumes for what is solid are
     int isHalf;                         // the second half of 64 bytes comes next
     uint8_t *flash;                     // 128 KB: the settings; it stays from one program to the next
     Disc *disc;                         // NULL: there is none. It belongs to whoever put it in

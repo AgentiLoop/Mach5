@@ -183,9 +183,10 @@ static void tellAccelerator(Dreamcast *machine, const uint32_t words[8]) {
     if (machine->isHalf) { machine->isHalf = 0; return; }
     if (kind == 0) {
         if (machine->listKind) willHappen(machine, ends[machine->listKind - 1], 500);
+        if (machine->listKind == 2) machine->volumesEnd = machine->listBytes;
         machine->listKind = 0;
     } else if (kind == 4 || kind == 5) {
-        if (!machine->listKind) { uint32_t list = what >> 24 & 7; machine->listKind = (list > 4 ? 0 : list) + 1; }
+        if (!machine->listKind) { uint32_t list = what >> 24 & 7; machine->listKind = (list > 4 ? 0 : list) + 1; if (list == 1 && !machine->volumesEnd) machine->volumesAt = machine->listBytes - 32; }
         int isVolume = machine->listKind == 2 || machine->listKind == 4, isTextured = what >> 3 & 1, colors = what >> 4 & 3, isDouble = what >> 6 & 1;
         machine->corner = kind == 5 || isVolume || (isTextured && (colors == 1 || isDouble)) ? 64 : 32;
         machine->isHalf = kind == 4 && !isVolume && colors == 2 && (isDouble || (isTextured && what >> 2 & 1));
@@ -309,7 +310,7 @@ static void writeGraphics(Dreamcast *machine, uint32_t address, uint32_t value) 
     if (address <= 0x5F8004 || address == 0x5F810C) return;
     if (address >= 0x5F9000 || address == 0x5F8108) if (GRAPHICS(address) != value) machine->paletteMark = ++machine->writes;
     GRAPHICS(address) = value;
-    if (address == 0x5F8144 && value >> 31) { machine->listBytes = machine->listKind = 0; machine->isHalf = 0; GRAPHICS(address) = 0; }
+    if (address == 0x5F8144 && value >> 31) { machine->listBytes = machine->listKind = machine->volumesAt = machine->volumesEnd = 0; machine->isHalf = 0; GRAPHICS(address) = 0; }
     if (address == 0x5F8148) { machine->film.base = value & 0x7FFFF8; machine->film.count = 0; }
     if (address == 0x5F8014) {
         if (machine->draw) machine->draw(machine, machine->context);
