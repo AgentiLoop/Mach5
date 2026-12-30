@@ -135,8 +135,8 @@ static inline int openStreamingVideoPlayer(VideoPlayer *player, int descriptor, 
 // Worker-thread only, serialized with step/close. -1: terminal failure, 0: more bytes needed,
 // 1: fragment ready or backpressured. Retain the unconsumed suffix; no caller bytes are borrowed.
 // One fragment is retained until its frames have been presented, with the last texture kept
-// visible during input starvation. Drain flushes decoder output at each fragment boundary,
-// but the decoder session stays open for the next fragment.
+// visible during input starvation. Drain flushes delayed output when Take needs it after the
+// fragment's final submission; the decoder session stays open for the next fragment.
 static inline int appendVideoPlayer(VideoPlayer *player, const void *bytes, size_t length, size_t *consumed) {
     *consumed = 0;
     if (!player || !player->streaming || player->failed || player->inputEnded) return -1;
