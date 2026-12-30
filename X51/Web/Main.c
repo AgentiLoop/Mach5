@@ -91,7 +91,7 @@ static void sendOne(void) {
 
 // MARK: Orders to the programs that fetch, and what comes of them
 
-typedef struct { int pipe; Answer answer; size_t answerCount; Buffer cookies, headers, bytes; SheetSource *sheet; Image *image; ScriptFile *file; Request *request; int isDone, isNewest, hasHeaders; uint32_t portion; int portionCount; } Load;    // portion: how much of the one that is coming is still to come, or as much of its length as is known
+typedef struct { int pipe; Answer answer; size_t answerCount; Buffer cookies, headers, bytes; SheetSource *sheet; Image *image; ScriptFile *file; Request *request; Scripts *owner; int isDone, isNewest, hasHeaders; uint32_t portion; int portionCount; } Load;    // portion: how much of the one that is coming is still to come, or as much of its length as is known
 static Load loads[TOGETHER + 1];    // pipe 0: not in use. The last is for what a script waits for
 static int together = TOGETHER;     // how many of them are used
 
@@ -973,12 +973,14 @@ static void dropRequest(Request *request) {
     free(request->method);
     free(request->address);
     free(request->headers);
+    free(request->from);
     freeBuffer(&request->body);
     free(request);
 }
 
 static void finishRequest(Load *load) {
     Request *request = load->request;
+    Scripts *owner = request->owner;
     Load done = *load;
     int number = request->number, isStreaming = request->isStreaming;
     memset(&load->bytes, 0, sizeof load->bytes);
@@ -987,14 +989,15 @@ static void finishRequest(Load *load) {
     addToBuffer(&done.headers, "", 0);
     endLoad(load);
     dropRequest(request);
-    if (isStreaming) streamAnswerScripts(scripts, number, done.answer.status < 0 || !done.isDone ? ScriptFetchError : ScriptFetchEnd, done.answer.status, done.answer.address, done.headers.bytes, NULL, 0);
-    else answerScripts(scripts, number, done.answer.status, done.answer.address, done.headers.bytes, done.bytes.bytes, done.bytes.length);
+    if (isStreaming) streamAnswerScripts(owner, number, done.answer.status < 0 || !done.isDone ? ScriptFetchError : ScriptFetchEnd, done.answer.status, done.answer.address, done.headers.bytes, NULL, 0);
+    else answerScripts(owner, number, done.answer.status, done.answer.address, done.headers.bytes, done.bytes.bytes, done.bytes.length);
     freeBuffer(&done.bytes);
     freeBuffer(&done.headers);
 }
 
 // Detach callback data first: draining promises can cancel this request or all of them.
 static void streamRequest(Load *load) {
+    Scripts *owner = load->request->owner;
     int number = load->request->number, status = load->answer.status;
     char address[ADDRESS_LIMIT];
     strlcpy(address, load->answer.address, sizeof address);
@@ -1006,13 +1009,13 @@ static void streamRequest(Load *load) {
         memset(&load->headers, 0, sizeof load->headers);
         addToBuffer(&headers, "", 0);
         load->hasHeaders = 1;
-        streamAnswerScripts(scripts, number, ScriptFetchHeaders, status, address, headers.bytes, NULL, 0);
+        streamAnswerScripts(owner, number, ScriptFetchHeaders, status, address, headers.bytes, NULL, 0);
         freeBuffer(&headers);
     } else if (load->hasHeaders && load->bytes.length && load->request->wantsPart) {
         Buffer bytes = load->bytes;
         memset(&load->bytes, 0, sizeof load->bytes);
         load->request->wantsPart = 0;
-        streamAnswerScripts(scripts, number, ScriptFetchPart, status, address, "", bytes.bytes, bytes.length);
+        streamAnswerScripts(owner, number, ScriptFetchPart, status, address, "", bytes.bytes, bytes.length);
         freeBuffer(&bytes);
     }
 }
@@ -1859,33 +1862,41 @@ static void move(int steps) { wanted.what = WantMove; wanted.steps = steps; }
 static void visitAs(const char *address, int isInstead) { going = isInstead ? GoingOver : GoingOn; addVisit(address, 1); tellVisit(); }
 static int countVisits(void) { return visitCount; }
 
-static void addRequest(const ScriptRequest *asked) {
+static void addRequest(Scripts *owner, const char *from, const ScriptRequest *asked) {
     Request *request = calloc(1, sizeof *request), **place = &requests;
     if (!request) exit(1);
-    *request = (Request){ .number = asked->number, .method = strdup(asked->method), .address = strdup(asked->address), .headers = strdup(asked->headers), .hasBody = asked->body != NULL, .isOpen = asked->isOpen, .isSimple = asked->isSimple, .sendsCookies = asked->sendsCookies, .isStreaming = asked->isStreaming };
+    *request = (Request){ .number = asked->number, .method = strdup(asked->method), .address = strdup(asked->address), .headers = strdup(asked->headers), .hasBody = asked->body != NULL, .isOpen = asked->isOpen, .isSimple = asked->isSimple, .sendsCookies = asked->sendsCookies, .isStreaming = asked->isStreaming, .owner = owner, .from = strdup(from) };
     addToBuffer(&request->body, asked->body ? asked->body : "", asked->bodyLength);
     while (*place) place = &(*place)->next;
     *place = request;
 }
-static void stopRequest(int number) {
+static void stopRequest(Scripts *owner, int number) {
     Request *request = requests;
-    while (request && request->number != number) request = request->next;
+    while (request && (request->owner != owner || request->number != number)) request = request->next;
     for (int index = 0; index < TOGETHER; index++) if (request && loads[index].request == request) endLoad(&loads[index]);
     if (request) dropRequest(request);
 }
 
-static void pullRequest(int number) {
-    for (Request *request = requests; request; request = request->next) if (request->number == number && request->isStreaming) { request->wantsPart = 1; return; }
+static void pullRequest(Scripts *owner, int number) {
+    for (Request *request = requests; request; request = request->next) if (request->owner == owner && request->number == number && request->isStreaming) { request->wantsPart = 1; return; }
+}
+
+static void endFetchingIn(Scripts *owner) {
+    for (int index = 0; index <= TOGETHER; index++) if (loads[index].owner == owner || (loads[index].request && loads[index].request->owner == owner)) endLoad(&loads[index]);
+    for (Request *request = requests, *next; request; request = next) {
+        next = request->next;
+        if (request->owner == owner) dropRequest(request);
+    }
 }
 
 // For what a script cannot go on without. The page stands still meanwhile, though not for a user who leaves it.
-static char *fetchNow(const char *address, size_t *length, int isOpen) {
+static char *fetchNow(const char *from, const char *address, size_t *length, int isOpen) {
     static char none[] = "", get[] = "GET";
     Request request = { .method = get, .headers = none, .isSimple = 1 };
     Load *load = &loads[TOGETHER];
     ScriptFile file = { 0 };
     char *text = NULL;
-    if (load->pipe || !startLoadIn(load, &(Wish){ .address = address, .from = history[visit].address, .file = isOpen ? &file : NULL, .request = isOpen ? NULL : &request })) return NULL;
+    if (load->pipe || !startLoadIn(load, &(Wish){ .address = address, .from = from, .file = isOpen ? &file : NULL, .request = isOpen ? NULL : &request })) return NULL;
     for (;;) {
         struct X51PollEntry entry = { load->pipe, X51_POLL_READ, 0 };
         int ready = x51Poll(&entry, 1, 100);
@@ -2161,7 +2172,7 @@ static void beginScripts(void) {
     struct X51SystemInformation system;
     ScriptHost host = {
         .machine = machineForScripts(), .memory = 48u << 20, .patience = 60000, .milliseconds = x51Milliseconds, .isUnwanted = isUnwanted, .layOut = pageNow, .view = giveView, .scroll = scrollTo, .leadTo = lead, .move = move,
-        .visit = visitAs, .visitCount = countVisits, .fetch = addRequest, .stopFetching = stopRequest, .pullFetching = pullRequest, .fetchNow = fetchNow, .cookiesAt = giveCookiesAt, .takeCookieAt = takeScriptCookieAt, .readStoreAt = readStoreAt, .writeStoreAt = keepStoreAt, .say = sayAloud, .ask = askUser,
+        .visit = visitAs, .visitCount = countVisits, .fetchIn = addRequest, .stopFetchingIn = stopRequest, .pullFetchingIn = pullRequest, .fetchNowFrom = fetchNow, .endFetchingIn = endFetchingIn, .cookiesAt = giveCookiesAt, .takeCookieAt = takeScriptCookieAt, .readStoreAt = readStoreAt, .writeStoreAt = keepStoreAt, .say = sayAloud, .ask = askUser,
         .focus = focusOn, .focused = focusedNode, .send = sendFor, .note = notePage, .click = clickFor, .randomBytes = randomFor, .referrer = arrivingFrom, .playSound = playSound, .keep = keepOnShelf, .recall = takeFromShelf, .keptKey = keyForScripts(), .isSlow = together < TOGETHER, .files = early
     };
     if (hasCard() && presentationFacet() >= 0) host.video = videoForPage;
@@ -2194,9 +2205,13 @@ static void doWanted(void) {
 static void fetchForScripts(void) {
     if (!scripts) return;
     if (!arriving) fetchSheets(document, history[visit].address);
-    for (ScriptFile *file = scriptFiles(scripts); file; file = file->next) if (file->state == FileWanted && !startLoad(&(Wish){ .address = file->address, .from = history[visit].address, .file = file })) return;
+    for (ScriptFile *file = scriptFiles(scripts); file; file = file->next) if (file->state == FileWanted) {
+        Load *load = startLoad(&(Wish){ .address = file->address, .from = history[visit].address, .file = file });
+        if (!load) return;
+        load->owner = scripts;
+    }
     int count = 0;
-    for (Request *request = requests; request && count < REQUEST_LIMIT; request = request->next, count++) if (!request->isStarted && !startLoad(&(Wish){ .address = request->address, .from = history[visit].address, .request = request })) return;
+    for (Request *request = requests; request && count < REQUEST_LIMIT; request = request->next, count++) if (!request->isStarted && !startLoad(&(Wish){ .address = request->address, .from = request->from, .request = request })) return;
 }
 
 static int arePicturesDone(void) {
