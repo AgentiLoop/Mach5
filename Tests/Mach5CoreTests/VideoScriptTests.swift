@@ -141,6 +141,13 @@ final class VideoScriptTests: XCTestCase {
         var cancelled: [Int32] = []
         var operations: [ScriptVideoOperation] = []
         var opened: [[UInt8]] = []
+        var appended: [[UInt8]] = []
+        var accepted: [UInt8] = []
+        var appendLimit = 65536
+        var invalidConsumption = false
+        var failsAppend = false
+        var failsFinish = false
+        var finishedInputs: [[UInt8]] = []
         var jobs = Set<UnsafeMutablePointer<Node>>()
         var closes = 0
         var failsOpen = false
@@ -176,14 +183,32 @@ final class VideoScriptTests: XCTestCase {
                         host.jobs.remove(node); host.closes += 1
                         return 1
                     }
-                    if operation == ScriptVideoOpen {
-                        host.opened.append(Array(UnsafeBufferPointer(start: bytes, count: length)))
+                    if operation == ScriptVideoOpen || operation == ScriptVideoOpenStream {
+                        if operation == ScriptVideoOpen { host.opened.append(Array(UnsafeBufferPointer(start: bytes, count: length))) }
+                        else { XCTAssertNil(bytes); XCTAssertEqual(length, 0); host.accepted = [] }
                         host.jobs.insert(node)
                         if host.failsOpen { return 0 }
+                    }
+                    var consumed = 0
+                    if operation == ScriptVideoAppend {
+                        XCTAssertTrue(host.jobs.contains(node))
+                        let part = Array(UnsafeBufferPointer(start: bytes, count: length))
+                        host.appended.append(part)
+                        if host.failsAppend { return 0 }
+                        consumed = min(length, host.appendLimit)
+                        host.accepted.append(contentsOf: part.prefix(consumed))
+                        if host.invalidConsumption { consumed = length + 1 }
+                    }
+                    if operation == ScriptVideoFinish {
+                        XCTAssertTrue(host.jobs.contains(node))
+                        XCTAssertNil(bytes); XCTAssertEqual(length, 0)
+                        if host.failsFinish { return 0 }
+                        host.finishedInputs.append(host.accepted)
                     }
                     if operation == ScriptVideoPlay { host.state.paused = 0 }
                     if operation == ScriptVideoPause { host.state.paused = 1 }
                     state!.pointee = host.state
+                    state!.pointee.consumed = consumed
                     return 1
                 }
             }
@@ -312,5 +337,118 @@ final class VideoScriptTests: XCTestCase {
         host.finish()
         XCTAssertTrue(host.jobs.isEmpty)
         XCTAssertEqual(host.closes, closes + 1)
+    }
+    // Routing boxes only; the guest integration test supplies valid encoded H.264/HEVC.
+    private func fragmentedInput(_ payload: Int = 24) -> [UInt8] {
+        [0, 0, 0, 8, 109, 111, 111, 118, 0, 0, 0, 8, 109, 111, 111, 102] +
+            (0..<payload).map { UInt8(truncatingIfNeeded: $0) }
+    }
+
+    func testFragmentInputRetriesExactSuffixAndFinishesOnce() {
+        let host = Host(), bytes = fragmentedInput(140000)
+        host.appendLimit = 0
+        host.run("v.play().catch(e => results.push(e.name))")
+        host.answer(0, bytes: bytes)
+        host.pump()
+        XCTAssertEqual(host.operations.filter { $0 == ScriptVideoOpenStream }.count, 1)
+        XCTAssertTrue(host.opened.isEmpty)
+        XCTAssertGreaterThan(host.appended.count, 1)
+        XCTAssertTrue(host.appended.allSatisfy { $0 == Array(bytes.prefix(65536)) })
+        XCTAssertTrue(host.accepted.isEmpty)
+        XCTAssertTrue(host.finishedInputs.isEmpty)
+        let retried = host.appended.count
+        host.appendLimit = 10000
+        for _ in 0..<8 { host.pump() }
+        XCTAssertEqual(host.accepted, bytes)
+        XCTAssertEqual(host.finishedInputs, [bytes])
+        var offset = 0
+        for part in host.appended.dropFirst(retried) {
+            XCTAssertLessThanOrEqual(part.count, 65536)
+            XCTAssertEqual(part, Array(bytes[offset..<min(bytes.count, offset + 65536)]))
+            offset += min(part.count, 10000)
+        }
+        XCTAssertEqual(offset, bytes.count)
+        host.pump()
+        XCTAssertEqual(host.finishedInputs.count, 1)
+        host.finish()
+        XCTAssertTrue(host.jobs.isEmpty)
+    }
+
+    func testFragmentInputPauseReplacementAndTeardown() {
+        let host = Host(), bytes = fragmentedInput()
+        host.appendLimit = 0; host.state.ready = 3
+        host.run("v.play().catch(e => results.push(e.name))")
+        host.answer(0, bytes: bytes)
+        host.pump()
+        host.run("v.pause()")
+        let writes = host.appended.count
+        host.pump()
+        XCTAssertEqual(host.appended.count, writes)
+        host.appendLimit = 65536
+        host.run("v.play().catch(() => {})")
+        host.pump()
+        XCTAssertEqual(host.finishedInputs, [bytes])
+        host.appendLimit = 0
+        host.run("v.src = '/next.mp4'; v.play().catch(() => {})")
+        host.answer(1, bytes: bytes)
+        host.pump()
+        host.run("v.src = '/replacement.mp4'; v.play().catch(() => {})")
+        let stoppedWrites = host.appended.count
+        host.answer(2, bytes: [4, 5, 6])
+        host.pump()
+        XCTAssertEqual(host.appended.count, stoppedWrites)
+        XCTAssertEqual(host.opened, [[4, 5, 6]])
+        XCTAssertEqual(host.finishedInputs.count, 1)
+        host.run("v.src = '/last.mp4'; v.play().catch(() => {})")
+        host.answer(3, bytes: bytes)
+        host.pump()
+        XCTAssertEqual(host.jobs.count, 1)
+        host.finish()
+        XCTAssertTrue(host.jobs.isEmpty)
+    }
+
+    func testFragmentInputFailureAndInvalidConsumptionClose() {
+        let host = Host(), bytes = fragmentedInput()
+        host.invalidConsumption = true
+        host.run("v.play().catch(e => results.push(e.name))")
+        host.answer(0, bytes: bytes)
+        host.pump()
+        host.run("check(v.error.code === 3 && results.join() === 'NotSupportedError')")
+        XCTAssertTrue(host.jobs.isEmpty)
+        XCTAssertTrue(host.finishedInputs.isEmpty)
+        host.invalidConsumption = false; host.failsAppend = true
+        host.run("v.load(); v.play().catch(() => {})")
+        host.answer(1, bytes: bytes)
+        host.pump()
+        XCTAssertTrue(host.jobs.isEmpty)
+        host.failsAppend = false; host.failsFinish = true
+        host.run("v.load(); v.play().catch(() => {})")
+        host.answer(2, bytes: bytes)
+        host.pump()
+        XCTAssertTrue(host.jobs.isEmpty)
+        host.run("check(v.error.code === 3 && v.paused)")
+        XCTAssertTrue(host.finishedInputs.isEmpty)
+    }
+
+    func testFragmentDetectionSkipsPayloadAndChecksBoxBounds() {
+        let host = Host()
+        let ordinary: [[UInt8]] = [
+            [0, 0, 0, 16, 102, 114, 101, 101, 0, 0, 0, 8, 109, 111, 111, 102],
+            [0, 0, 0, 32, 109, 111, 111, 102],
+            [0, 0, 0, 1, 109, 111, 111, 102],
+            [0, 0, 0, 8, 109, 100, 97, 116] + fragmentedInput()
+        ]
+        for (index, bytes) in ordinary.enumerated() {
+            host.run("v.load()")
+            host.answer(index, bytes: bytes)
+            host.pump()
+        }
+        XCTAssertEqual(host.opened, ordinary)
+        XCTAssertFalse(host.operations.contains(ScriptVideoOpenStream))
+        let extended: [UInt8] = [0, 0, 0, 1, 102, 114, 101, 101, 0, 0, 0, 0, 0, 0, 0, 16] + fragmentedInput()
+        host.run("v.load()")
+        host.answer(ordinary.count, bytes: extended)
+        host.pump()
+        XCTAssertEqual(host.finishedInputs, [extended])
     }
 }
