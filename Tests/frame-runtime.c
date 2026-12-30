@@ -41,6 +41,70 @@ static void deliver(Load *load, const char *kind, const char *text) {
     else if (load->file) finishFile(load);
     else assert(0);
 }
+static uint32_t picturePixel(const Picture *picture, int x, int y) {
+    const unsigned char *pixel = (const unsigned char *)picture->pixels + y * picture->bytesPerRow + x * 4;
+    return (uint32_t)pixel[0] << 24 | (uint32_t)pixel[1] << 16 | (uint32_t)pixel[2] << 8 | pixel[3];
+}
+static void checkPresentation(Scripts *runtime) {
+    Node *player = frames->node;
+    Image *image = player->image;
+    runLink(scripts, "document.body.style.cssText='margin:0;background:#ffffff';document.getElementById('player').style.cssText='display:block;width:120px;height:80px;border:4px solid #ff0000;padding:6px;margin:20px';");
+    runLink(runtime, "document.body.style.cssText='margin:0;background:#123456;height:400px';");
+    settle();
+    paintFrames();
+    assert(frames->width == 120 && frames->height == 80);
+    assert(image->bitmap.width == 300 && image->bitmap.height == 150);
+    assert(image->bitmap.columns == 120 && image->bitmap.rows == 80);
+    assert(image->bitmap.pixels && image->bitmap.pixels[20 * 120 + 20] == 0xff123456);
+    const Item *item = frameItem(frames);
+    assert(item && item->x == 30 && item->y == 30);
+    Picture picture = { calloc((size_t)width * height, 4), width * 4, width, height, 1 };
+    assert(picture.pixels);
+    paintPage(&page, scroll, &picture);
+    assert(picturePixel(&picture, 50, 50) == 0xff123456);
+    assert(picturePixel(&picture, 21, 21) == 0xffff0000);
+    assert(picturePixel(&picture, 27, 27) == 0xffffffff);
+    assert(picturePixel(&picture, 160, 50) == 0xffffffff);
+    runLink(runtime, "document.body.style.background='#654321';");
+    isStale = isAnnounced = 0;
+    settle();
+    assert(isStale);
+    paintFrames();
+    paintPage(&page, scroll, &picture);
+    assert(picturePixel(&picture, 50, 50) == 0xff654321);
+    runLink(runtime, "let tile=document.createElement('div');tile.style.cssText='position:absolute;left:0;top:100px;width:120px;height:40px;background:#abcdef';document.body.appendChild(tile);");
+    settle();
+    isStale = isAnnounced = 0;
+    scrollIn(frames->document, 100);
+    assert(frames->scroll == 100 && isStale);
+    paintFrames();
+    assert(image->bitmap.pixels[20 * 120 + 20] == 0xffabcdef);
+    runLink(scripts, "document.getElementById('player').style.width='160px';");
+    scale = 2;
+    settle();
+    paintFrames();
+    assert(frames->width == 160 && frames->height == 80);
+    assert(image->bitmap.columns == 320 && image->bitmap.rows == 160);
+    assert(image->bitmap.width == 300 && image->bitmap.height == 150);
+    assert(image->bitmap.pixels[40 * 320 + 40] == 0xffabcdef);
+    scale = 1;
+    runLink(scripts, "document.getElementById('player').style.cssText='display:block;width:120px;height:80px;margin-left:-60px';");
+    settle();
+    paintFrames();
+    paintPage(&page, scroll, &picture);
+    int clippedY = (int)frameItem(frames)->y + 20;
+    assert(picturePixel(&picture, 20, clippedY) == 0xffabcdef);
+    assert(picturePixel(&picture, 80, clippedY) == 0xffffffff);
+    runLink(scripts, "document.getElementById('player').style.cssText='display:block;width:5000px;height:5000px';");
+    settle();
+    paintFrames();
+    assert(!image->bitmap.pixels && !image->shown);
+    runLink(scripts, "document.getElementById('player').style.cssText='display:block;width:120px;height:80px';");
+    settle();
+    paintFrames();
+    assert(image->bitmap.pixels);
+    free(picture.pixels);
+}
 int main(void) {
     const char *html = "<html><body><p id='status'></p><iframe id='player' src='https://child.test/frame'></iframe>"
         "<script>addEventListener('message',e=>{if(e.origin==='https://child.test' && e.source===document.getElementById('player').contentWindow){"
@@ -102,6 +166,7 @@ int main(void) {
         assert(child && strcmp(attributeOf(child, "data-ran"), "yes") == 0);
         assert(strcmp(attributeOf(child, "data-ack"), "ack") == 0);
         assert(strcmp(attributeOf(nodeWithIdentity(document, "status"), "data-message"), "ready") == 0);
+        checkPresentation(runtime);
         runLink(runtime, "fetch('https://child.test/pending').catch(()=>{});");
         assert(requests && requests->owner == runtime);
         fetchForScripts();
@@ -122,11 +187,13 @@ int main(void) {
             fetchFrames();
             assert(!frames && !requests && !pending());
         }
+        assert(!player->image->bitmap.pixels && !player->image->shown);
     }
     endScripts(scripts); scripts = NULL;
+    freePage(&page);
     freeDocument(document); document = NULL;
     fclose(transport);
     assert(sent == 15);
-    puts("native frame runtime: real child scripts, stylesheet/script scheduling, load message round trip, replacement and pending-fetch teardown passed");
+    puts("native frame runtime: real child scripts, resource scheduling, layout, pixel updates, clipping, scroll, resize, bounded surfaces and teardown passed");
     return 0;
 }
