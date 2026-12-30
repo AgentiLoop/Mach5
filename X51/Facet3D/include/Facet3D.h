@@ -43,6 +43,16 @@ int f3Resize(Facet3D *space, int width, int height, int scale);        // 0: the
 void f3HandOver(Facet3D *space);
 // The newest picture that is finished, or NULL if there never was one; waits: all that were handed over have to be. It stays as it is until the next f3Show.
 const Surface *f3Show(Facet3D *space, int waits);
+// `finished` is called by the thread that draws after each picture; it should only wake somebody up. NULL: nobody.
+void f3Tell(Facet3D *space, void (*finished)(void *context), void *context);
+
+// Pictures straight into the surfaces that a window shows, so that nobody has to copy them. A surface that was given belongs to `space`, until f3Take
+// gives it back with a picture in its middle, the oldest one that is finished; what is around that is not touched. While none is free the
+// oldest finished one is drawn over, or else the picture is one for f3Show.
+#define F3_GIVEN 8
+int f3Give(Facet3D *space, const Surface *surface);         // 0: there are too many
+int f3Take(Facet3D *space, Surface *surface);               // 0: none is finished
+int f3TakeBack(Facet3D *space, Surface surfaces[F3_GIVEN]);     // all of them, and how many; from then on pictures are for f3Show again, which has none before the next one
 typedef struct { uint32_t pictures, draws, merged, failed; uint64_t drawingMicroseconds; } F3Report;     // since f3Open; merged: draws that were done together with the one before; failed: runs of which something was not done, and draws without a state or a block that their program has
 F3Report f3Report(Facet3D *space);
 

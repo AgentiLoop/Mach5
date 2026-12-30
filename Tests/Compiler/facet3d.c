@@ -3,12 +3,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <X51.h>
 #include "Facet3D.h"
 
 #define SIDE 200                    // more than one tile of some GPUs
 static Facet3D *space;
 static const Surface *shown;
 
+static void countOne(void *count) { ++*(int *)count; }
 static int near(int one, int other) { return one - other <= 2 && other - one <= 2; }
 static void isSo(const char *name, long got, long wanted) { if (got != wanted) printf("DIFF %s is %ld, not %ld\n", name, got, wanted); }
 static void seen(const char *name, int x, int y, int red, int green, int blue) { // y from the top, as a surface has it
@@ -290,6 +292,28 @@ int main(void) {
     isSo("another size", f3Resize(space, 60, 30, 2), 1); isSo("one that is too large", f3Resize(space, 9000, 10, 1), 0);
     drawSquare(flat, 0, 0, 1, 1, 0, 0x00FF00FF, &usual, 0);
     finish(); isSo("as large as that", shown->width * 100 + shown->scale, 6002); seen("drawn there", 100, 10, 0, 255, 0); seen("and not", 20, 50, 0, 0, 0);
+    // Into surfaces of somebody else, larger than the picture, whose edges stay: 60 x 30 points in 100 x 50, at 2 pixels to a point. The oldest comes first;
+    // where none is free the oldest that is finished is drawn over, and where none is there at all the picture is one for f3Show.
+    Surface lent[3], got, back[F3_GIVEN];
+    static int told;
+    f3Tell(space, countOne, &told);
+    for (int index = 0; index < 3; index++) { lent[index] = createSurfaceAt(100, 50, 4, 2); memset(lent[index].memory, 0xFF, (size_t)lent[index].bytesPerRow * 100); }
+    isSo("nothing to take", f3Take(space, &got), 0);
+    isSo("given", f3Give(space, &lent[0]) + f3Give(space, &lent[1]), 2);
+    for (int turn = 1; turn < 4; turn++) { f3Target(space, &(F3Target){ .clears = F3ClearColor | F3ClearDepth, .depth = 1, .clearColor = { (float)turn / 255 * 40, 0, 0, 1 } }); drawSquare(flat, 0, 0, 1, 1, 0, 0x00FF00FF, &usual, 0); f3HandOver(space); }
+    f3Show(space, 1); x51Sleep(50); isSo("told of each", told, 3);
+    for (int turn = 2; turn < 4; turn++) {
+        isSo("one that was given", f3Take(space, &got), 1); shown = &got;
+        seen("the older first", 45, 75, turn * 40, 0, 0); seen("its first corner", 40, 20, turn * 40, 0, 0); seen("its last corner", 159, 79, turn * 40, 0, 0); seen("what is drawn in it", 120, 30, 0, 255, 0);
+        seen("left of it", 39, 50, 255, 255, 255); seen("right of it", 160, 50, 255, 255, 255); seen("above it", 100, 19, 255, 255, 255); seen("under it", 100, 80, 255, 255, 255);
+    }
+    isSo("no more", f3Take(space, &got), 0);
+    f3Target(space, &(F3Target){ .clears = F3ClearColor, .clearColor = { 0, 0, 1, 1 } }); finish(); seen("nobody's", 60, 30, 0, 0, 255);
+    isSo("given again", f3Give(space, &lent[2]) + f3Give(space, &lent[1]), 2); f3HandOver(space); f3Show(space, 1); x51Sleep(50);
+    isSo("all back", f3TakeBack(space, back), 2); isSo("none is left", f3Take(space, &got), 0);
+    isSo("and none to show", f3Show(space, 0) == NULL, 1);
+    f3Tell(space, NULL, NULL); f3Target(space, &(F3Target){ .clears = F3ClearColor, .clearColor = { 0, 1, 1, 1 } }); finish(); seen("its own again", 60, 30, 0, 255, 255); isSo("nobody is told", told, 5);
+    for (int index = 0; index < 3; index++) releaseSurface(&lent[index]);
     f3ForgetTexture(space, small); f3ForgetTexture(space, small); f3ForgetState(space, deep); f3ForgetProgram(space, looking); f3ForgetBuffer(space, all);
     Facet3D *first = space, *other = f3Open(16, 16, 1, F3Smooth | F3Kept);
     isSo("a second one", other != NULL, 1);

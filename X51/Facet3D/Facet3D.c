@@ -57,6 +57,10 @@ struct Facet3D {
     uint32_t color, depth;          // the picture's own textures
     Surface surfaces[SURFACES];
     int shown, newest;              // of surfaces; -1: none
+    struct { Surface surface; enum { NotGiven, IsFree, IsDrawnIn, IsFinished } state; uint32_t number; } given[F3_GIVEN];      // number: which picture it has
+    int isTakingBack;
+    void (*tell)(void *context);
+    void *context;
     List lists[LISTS], *own;        // own: the one that is said now
     F3Target target;
     int isFresh;                    // nothing was drawn into the picture yet
@@ -217,6 +221,18 @@ static void drawEntry(const List *list, DrawEntry *entry) {
 
 static uint64_t microseconds(void) { struct X51Clock clock; x51ReadUptime(&clock); return (uint64_t)clock.uptimeSeconds * 1000000 + clock.uptimeMicroseconds; }
 
+// Where the picture of now goes: one of those that were given, or -1. Under the lock.
+static int chooseGiven(const Facet3D *space) {
+    int best = -1;
+    for (int index = 0; index < F3_GIVEN && !space->isTakingBack; index++) {
+        const Surface *surface = &space->given[index].surface;
+        if ((space->given[index].state != IsFree && space->given[index].state != IsFinished) || surface->scale != space->scale || surface->width * surface->scale < space->width || surface->height * surface->scale < space->height) continue;
+        if (space->given[index].state == IsFree) return index;
+        if (best < 0 || (int32_t)(space->given[index].number - space->given[best].number) < 0) best = index;
+    }
+    return best;
+}
+
 static void drawList(Work *work) {
     List *list = (List *)(void *)work;
     Facet3D *space = list->space;
@@ -241,32 +257,39 @@ static void drawList(Work *work) {
         }
         at += head->size;
     }
-    int aim = -1;
+    int aim = -1, given = -1;
     if (list->endsPicture) {
         pthread_mutex_lock(&lock);
+        given = chooseGiven(space);
+        if (given >= 0) space->given[given].state = IsDrawnIn;
         for (aim = 0; aim == space->shown || aim == space->newest; aim++) {}
         pthread_mutex_unlock(&lock);
-        const Surface *surface = &space->surfaces[aim];
+        const Surface *surface = given >= 0 ? &space->given[given].surface : &space->surfaces[aim];
         uint32_t width = (uint32_t)space->width, height = (uint32_t)space->height;
         FacetCanvasCommand command = { HEAD(FacetCanvasCommand, FacetShowCanvas), .name = space->color, .isWeakened = 1, .shownWidth = width, .shownHeight = height, .clip = { 0, 0, (int32_t)width, (int32_t)height },
-            .width = width, .height = height, .rowPixels = surface->bytesPerRow / 4, .isAim = 1, .isLast = !(space->options & F3Kept) };
+            .width = width, .height = height, .rowPixels = surface->bytesPerRow / 4, .isAim = 1, .isLast = !(space->options & F3Kept),
+            .place = (uint32_t)((surface->height - (int)height / space->scale) / 2 * space->scale) * surface->bytesPerRow + (uint32_t)((surface->width - (int)width / space->scale) / 2 * space->scale) * 4 };
         makeRoom(sizeof command, 0);
         addToCard(&command, sizeof command);
         facet.aim = surface->memory;
-        facet.aimBytes = (size_t)surface->bytesPerRow * height;
+        facet.aimBytes = (size_t)surface->bytesPerRow * (size_t)(surface->height * surface->scale);
         facetAim = surface->share;
     }
     flushCard();
     facet.aim = NULL;
     list->entries.length = list->blocks.length = list->stream.length = 0;
     pthread_mutex_lock(&lock);
-    if (aim >= 0) { space->newest = aim; space->finished++; space->report.pictures++; }
+    if (given >= 0) { space->given[given].state = IsFinished; space->given[given].number = space->finished; pthread_cond_broadcast(&changed); } else if (aim >= 0) space->newest = aim;
+    if (aim >= 0) { space->finished++; space->report.pictures++; }
+    void (*tell)(void *context) = aim >= 0 ? space->tell : NULL;
+    void *context = space->context;
     space->report.draws += list->draws;
     space->report.merged += list->merged;
     space->report.failed += (uint32_t)hasFailed + list->refused;
     space->report.drawingMicroseconds += microseconds() - start;
     list->draws = list->merged = list->refused = 0;
     pthread_mutex_unlock(&lock);
+    if (tell) tell(context);
 }
 
 // MARK: - Saying
@@ -390,6 +413,44 @@ const Surface *f3Show(Facet3D *space, int waits) {
     return surface;
 }
 
+void f3Tell(Facet3D *space, void (*finished)(void *context), void *context) {
+    pthread_mutex_lock(&lock);
+    space->tell = finished;
+    space->context = context;
+    pthread_mutex_unlock(&lock);
+}
+
+int f3Give(Facet3D *space, const Surface *surface) {
+    int index = 0;
+    pthread_mutex_lock(&lock);
+    while (index < F3_GIVEN && space->given[index].state != NotGiven) index++;
+    if (index < F3_GIVEN) { space->given[index].surface = *surface; space->given[index].state = IsFree; }
+    pthread_mutex_unlock(&lock);
+    return index < F3_GIVEN;
+}
+int f3Take(Facet3D *space, Surface *surface) {
+    int best = -1;
+    pthread_mutex_lock(&lock);
+    for (int index = 0; index < F3_GIVEN; index++) if (space->given[index].state == IsFinished && (best < 0 || (int32_t)(space->given[index].number - space->given[best].number) < 0)) best = index;
+    if (best >= 0) { *surface = space->given[best].surface; space->given[best].state = NotGiven; }
+    pthread_mutex_unlock(&lock);
+    return best >= 0;
+}
+int f3TakeBack(Facet3D *space, Surface surfaces[F3_GIVEN]) {
+    int count = 0;
+    pthread_mutex_lock(&lock);
+    space->isTakingBack = 1;
+    for (int index = 0; index < F3_GIVEN; index++) {
+        while (space->given[index].state == IsDrawnIn) pthread_cond_wait(&changed, &lock);
+        if (space->given[index].state != NotGiven) surfaces[count++] = space->given[index].surface;
+        space->given[index].state = NotGiven;
+    }
+    space->isTakingBack = 0;
+    space->shown = space->newest = -1;
+    pthread_mutex_unlock(&lock);
+    return count;
+}
+
 F3Report f3Report(Facet3D *space) {
     pthread_mutex_lock(&lock);
     F3Report report = space->report;
@@ -496,6 +557,7 @@ void f3Close(Facet3D *space) {
     giveList(space, 0);
     waitForAll(space);
     for (int index = 0; index < SURFACES; index++) if (space->surfaces[index].memory) x51UnmapShare(space->surfaces[index].memory);
+    for (int index = 0; index < F3_GIVEN; index++) if (space->given[index].state != NotGiven) x51UnmapShare(space->given[index].surface.memory);
     for (int index = 0; index < LISTS; index++) { free(space->lists[index].entries.bytes); free(space->lists[index].blocks.bytes); free(space->lists[index].stream.bytes); }
     free(space->sorted.bytes); free(space->late.bytes);
     free(space);

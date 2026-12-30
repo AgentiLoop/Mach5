@@ -3,9 +3,8 @@
 //
 //   cat /dev/speed              megahertz, and the temperature
 //   echo 1500 > /dev/speed      never more than that from now on; `echo auto`: as much as there is
-#include "Driver.h"
+#include "Temperature.h"
 
-#define TAG_TEMPERATURE     0x00030006
 #define TAG_CLOCK           0x00030002
 #define TAG_CLOCK_MOST      0x00030004
 #define TAG_CLOCK_LEAST     0x00030007
@@ -21,10 +20,6 @@ static uint32_t least, most, limit, allowed, isEnding, isRunning;     // allowed
 static uint32_t clockOf(uint32_t tag) { // 0: the firmware does not say
     uint32_t values[2] = { PROCESSOR_CLOCK, 0 };
     return askFirmware(tag, values, 2) < 0 ? 0 : values[1] / 1000000;
-}
-static uint32_t temperature(void) {
-    uint32_t values[2] = { 0, 0 };
-    return askFirmware(TAG_TEMPERATURE, values, 2) < 0 ? 0 : values[1];
 }
 
 static void chooseClock(void) {

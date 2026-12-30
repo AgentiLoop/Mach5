@@ -3,9 +3,8 @@
 //
 //   cat /dev/fan                the temperature, how strongly the fan is driven (of 255) and its turns a minute
 //   echo 255 > /dev/fan         as strongly from now on; `echo auto` goes back to the temperature
-#include "Driver.h"
+#include "Temperature.h"
 
-#define TAG_TEMPERATURE     0x00030006
 #define RP1                 0x1F00000000        // the chip with the pins
 #define CLOCK_CONTROL       (RP1 + 0x18084)     // of its second pulse generator
 #define CLOCK_DIVIDER       (RP1 + 0x18088)
@@ -33,11 +32,6 @@ static const struct { uint32_t from, drive; } steps[] = { { 0, 0 }, { 50000, 75 
 
 static uint32_t drive, step, isEnding, isRunning;
 static int32_t wanted = -1;                     // what somebody said, or -1
-
-static uint32_t temperature(void) { // 0: the firmware does not say
-    uint32_t values[2] = { 0, 0 };
-    return askFirmware(TAG_TEMPERATURE, values, 2) < 0 ? 0 : values[1];
-}
 
 static void driveFan(uint32_t strength) {
     drive = strength > 255 ? 255 : strength;

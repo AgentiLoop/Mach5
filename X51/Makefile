@@ -290,7 +290,7 @@ $(BUILD)/Compiler/Headers: $(wildcard Compiler/include/*.h Facet3D/include/*.h) 
 	@rm -rf $@ && mkdir -p $@
 	cp -R Compiler/include/ Library/include/ Shared/X51System.h Shared/X51Controllers.h Shared/Driver.h Shared/DriverKernel.h Shared/Gpu.h Strata/include/X51Errors.h Archive/*.h Toolkit/*.h Space/include/ Facet3D/include/ $@/
 # Drivers that are loaded when X51 starts, made by its own compiler.
-$(BUILD)/Drivers/%.driver: Drivers/%.c $(BUILD)/cc $(BUILD)/Compiler/Headers
+$(BUILD)/Drivers/%.driver: Drivers/%.c Drivers/Temperature.h $(BUILD)/cc $(BUILD)/Compiler/Headers
 	@mkdir -p $(@D)
 	$(BUILD)/cc -driver -o $@ $<
 $(BUILD)/Compiler/Library: $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS)

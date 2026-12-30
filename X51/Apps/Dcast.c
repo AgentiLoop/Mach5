@@ -5,6 +5,7 @@
 //   Dcast --list-games        all there are; --list-launcher-games those for Game Changer, with their folders and pictures
 //   Dcast --config FILE       plays what Game Changer wrote into FILE; --configure FILE only shows it in the list
 //   Dcast -c FILE FIELDS      runs it without a window or anybody at it; the last picture's checksum, and how long it took
+#include <stdatomic.h>
 #include <dirent.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -53,6 +54,14 @@ static volatile int soundVolume;       // 0 to 10000
 static volatile int isPaused, isLeaving, wantsReset, wantsList, wantsPause, hasFocus;
 static volatile uint32_t heldKeys;      // as buttons of the Dreamcast's controller
 static volatile int heldTriggers;       // 1 left, 2 right
+
+// Where the display can show a window's picture itself, the GPU draws straight into those that the window has in turns: nothing is copied then.
+#define TURNS 4                         // besides the one that the window has now
+static Surface held[TURNS + 1], still;   // held: may still be on the screen, the oldest first; still: the last picture, when that ended
+static int heldCount, isLending;
+static int wakes[2] = { -1, -1 };       // a picture is finished
+static atomic_int isAwake;
+static void pictureFinished(void *nothing) { if (!atomic_exchange(&isAwake, 1)) write(wakes[1], "", 1); }
 
 static uint64_t now(void) { struct X51Clock clock; x51ReadUptime(&clock); return (uint64_t)clock.uptimeSeconds * 1000000 + clock.uptimeMicroseconds; }
 
@@ -315,8 +324,9 @@ static void lookAgain(MenuItem *item) {
 
 // MARK: - Running one
 
-static void fitPicture(void) { // as large as fits, of the shape of a television, or of a wide one
-    if (!chip) return;
+static int pictureWidth, pictureHeight;
+static int fitPicture(void) { // as large as fits, of the shape of a television, or of a wide one. 0: it is another size than before
+    if (!chip) return 0;
     int width = window->width, height = window->height, scale = window->surface.scale ? window->surface.scale : 1, shapeWidth = wideItem->isChecked ? 16 : 4, shapeHeight = wideItem->isChecked ? 9 : 3;
     unsigned effectOptions = 0;
     for (int index = 0; index < 4; index++) if (effectItems[index]->isChecked) effectOptions |= effects[index].option;
@@ -329,6 +339,45 @@ static void fitPicture(void) { // as large as fits, of the shape of a television
         width = 480 * times * shapeWidth / shapeHeight / scale; height = 480 * times / scale;
     } else if (width * shapeHeight > height * shapeWidth) width = height * shapeWidth / shapeHeight; else height = width * shapeHeight / shapeWidth;
     pvrResize(chip, width, height, scale);
+    int isSame = width == pictureWidth && height == pictureHeight;
+    pictureWidth = width; pictureHeight = height;
+    return isSame;
+}
+static void stopLending(void) {
+    if (!isLending) return;
+    Surface back[F3_GIVEN];
+    int count = f3TakeBack(pvrSpace(chip), back);
+    Surface *last = window->needsEverything ? &window->before : &window->surface;
+    releaseSurface(&still);
+    still = *last;
+    *last = (Surface){ 0 };
+    if (!window->needsEverything) window->surface = count ? back[--count] : createSurface(window->width, window->height, 4);        // the one it had may be on the screen
+    while (count) releaseSurface(&back[--count]);
+    while (heldCount) releaseSurface(&held[--heldCount]);
+    window->isDirect = isLending = 0;
+}
+// What the window has now was just drawn, with a picture of this size.
+static void startLending(void) {
+    Surface made[TURNS];
+    int count = 0;
+    while (count < TURNS && (made[count] = createSurfaceAt(window->width, window->height, 4, window->surface.scale)).memory) count++;
+    if (count < TURNS) { while (count) releaseSurface(&made[--count]); return; }
+    for (int index = 0; index < TURNS; index++) fill(&made[index], 0, 0, window->width, window->height, 0xFF000000);
+    finishDrawing();
+    for (int index = 0; index < TURNS; index++) f3Give(pvrSpace(chip), &made[index]);
+    isLending = 1;
+}
+// The one before the last one is on the screen now, or will be next: nobody sees those before it any more.
+static void pictureShown(Window *shown) {
+    if (shown != window || !isLending) return;
+    while (heldCount > 1) { f3Give(pvrSpace(chip), &held[0]); memmove(held, held + 1, (size_t)--heldCount * sizeof held[0]); }
+    redrawWindow(shown);                // another picture may be finished already
+}
+static void hearPicture(int descriptor) {
+    char byte;
+    read(descriptor, &byte, 1);
+    atomic_store(&isAwake, 0);
+    if (machine) redrawWindow(window);
 }
 static void enterScreen(void);
 static void leaveScreen(void);
@@ -336,11 +385,11 @@ static void showList(MenuItem *item) {
     if (!machine) return;
     isLeaving = 1; pthread_join(thread, NULL);
     saveCard();
+    stopLending(); releaseSurface(&still);
     closeMachine();
     isPaused = wantsList = wantsPause = 0; heldKeys = 0; heldTriggers = 0; filePath[0] = 0;
     if (window != home) leaveScreen();
     retitleWindow(home, "Dcast"); rememberWindow(home, "");
-    window->isAnimating = 0;
     showItems();
 }
 static void run(const char *path) {
@@ -351,6 +400,7 @@ static void run(const char *path) {
         showNotice("Dcast cannot run this", problem); showItems(); return;
     }
     isLeaving = isPaused = wantsReset = 0;
+    f3Tell(pvrSpace(chip), pictureFinished, NULL);
     readCard();
     fitPicture();
     if (pthread_create(&thread, NULL, runMachine, NULL)) { closeMachine(); showNotice("Dcast cannot run this", "There is not enough memory."); showItems(); return; }
@@ -586,9 +636,20 @@ static void draw(Window *shown) {
     const Surface *surface = &shown->surface;
     if (shown != window) { fill(surface, 0, 0, shown->width, shown->height, 0xFF000000); return; }
     if (!machine) { drawList(shown); return; }
-    fitPicture();
+    int isSame = fitPicture(), isStill = isPaused || machine->cpu.stopped;
+    if (isLending && isSame && !isStill && !shown->needsEverything && shown->canBeDirect) {
+        Surface next;
+        if (!f3Take(pvrSpace(chip), &next)) { shown->changed = (Rectangle){ 0, 0, 0, 0 }; return; }
+        held[heldCount++] = shown->surface;
+        shown->surface = next;
+        shown->isDirect = 1;
+        return;
+    }
+    stopLending();
     fill(surface, 0, 0, shown->width, shown->height, 0xFF000000);
     const Surface *newest = f3Show(pvrSpace(chip), 0);
+    int isReady = newest && newest->width == pictureWidth && newest->height == pictureHeight && newest->scale == surface->scale;
+    if (newest) releaseSurface(&still); else if (still.memory) newest = &still;
     if (newest) placeSurface(X51DrawCopy, newest, surface, (shown->width - newest->width) / 2, (shown->height - newest->height) / 2);
     char status[128] = "";
     if (machine->cpu.stopped) snprintf(status, sizeof status, "It stopped at %08x: %s", (unsigned)machine->cpu.stoppedAt, machine->cpu.stopped);
@@ -598,18 +659,18 @@ static void draw(Window *shown) {
         int width = textWidth(&boldFont, status), left = (shown->width - width) / 2, middle = shown->height / 2;
         fill(surface, left - 16, middle - 20, width + 32, 40, COLOR_PAPER_RAISED)->cornerRadius = 10;
         drawText(&boldFont, surface, left, middle - boldFont.cellHeight / 2, status, COLOR_INK);
-    }
-    shown->isAnimating = 1;
+    } else if (isReady && shown->canBeDirect && !shown->needsEverything && shown->isOpen) startLending();
 }
 static Button *prepareWindow(Window *made) {
     made->draw = draw; made->keyPressed = keyPressed; made->keyReleased = keyReleased; made->focusChanged = changeFocus;
-    made->pointerEvent = usePointer; made->scrolled = scroll; made->dropped = dropped; made->resized = changeSize;
+    made->pointerEvent = usePointer; made->scrolled = scroll; made->dropped = dropped; made->resized = changeSize; made->shown = pictureShown;
     Button *button = addButton(made, LIST_WIDTH + MARGIN, PLAY_TOP, made->width - LIST_WIDTH - 2 * MARGIN, 36, "Play", play);
     button->drawSign = drawPlayButton;
     return button;
 }
 static void enterScreen(void) {
     if (window != home) return;
+    stopLending();
     struct X51DisplayInformation display = readDisplay();
     window = createWindow(home->title, (int)display.width, (int)display.height, WindowStyleWhole | WindowStyleStays);
     window->isAuxiliary = 1;
@@ -620,6 +681,7 @@ static void enterScreen(void) {
 static void leaveScreen(void) {
     stopRepeating(leaveScreen);
     if (window == home) return;
+    stopLending();
     Window *screen = window;
     window = home; playButton = homeButton;
     closeWindow(screen);
@@ -634,6 +696,8 @@ static void tend(void) { // what the machine's thread has noticed
     hasFocus = window->isFocused;
     soundVolume = !soundItem->isChecked ? 0 : systemSettings.volume * systemSettings.volume;
     if (!machine) { takeControllerKeys(window, KeyEscape); return; }
+    static int hasStopped;
+    if ((machine->cpu.stopped != NULL) != hasStopped) { hasStopped = !hasStopped; redrawWindow(window); }
     if (wantsPause) { wantsPause = 0; pauseProgram(NULL); }
     if (wantsList) showList(NULL);
 }
@@ -758,6 +822,7 @@ int main(int count, char **arguments) {
     addMenuItem(menu, "Quit", 'q', quitProgram);
     showMainMenu(menu);
     lookAgain(NULL);
+    if (pipe(wakes) == 0) watchDescriptor(wakes[0], hearPicture);
     if (wanted) { chooseRow(rowOf(wanted)); if (!configureOnly) run(wanted); }
     int port = x51PublishPort("Dcast");
     if (port >= 0) watchDescriptor(port, hearLauncher);

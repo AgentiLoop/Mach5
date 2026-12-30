@@ -36,6 +36,7 @@ typedef struct {
 } Client;
 
 typedef enum { PhaseOpening, PhaseSteady, PhaseClosing, PhaseLeaving } Phase;    // leaving: for the dock, or hidden with its program
+#define SPARES 4                    // of a window whose pictures take turns, besides the one it has
 typedef struct DeskWindow {
     Client *client;                 // NULL once it is closing
     uint32_t number, serial;        // the program's number; the server's
@@ -46,7 +47,7 @@ typedef struct DeskWindow {
     int isShaded;                   // rolled up into its title
     Surface contents, frame;        // the program's picture; the title and the contents as last shown.
                                     // A bare window has no frame: its contents are shown as they are
-    Surface spares[3];              // the last first: what the contents were before, for a program that lets its pictures take turns
+    Surface spares[SPARES];              // the last first: what the contents were before, for a program that lets its pictures take turns
     int isDirect;                   // the display shows the contents themselves, wherever nothing is above them
     Rectangle owed;                 // the part of the frame that is out of date: it went from the contents straight to the glass
     Phase phase;
@@ -460,7 +461,7 @@ static void drawTitle(DeskWindow *window) {
 // Brings the frame up to date, for whatever shows more than that part.
 static void releaseContents(DeskWindow *window) {
     releaseSurface(&window->contents);
-    for (int index = 0; index < 3; index++) releaseSurface(&window->spares[index]);
+    for (int index = 0; index < SPARES; index++) releaseSurface(&window->spares[index]);
 }
 
 static void payOwed(DeskWindow *window) {
@@ -567,18 +568,18 @@ static int takeChange(DeskWindow *window, const struct WindowMessage *message) {
     int isOther = message->value && message->value != window->contents.share && window->contents.memory;
     if (isOther) {
         int which = 0;
-        while (which < 3 && window->spares[which].share != message->value) which++;
-        Surface next = which < 3 ? window->spares[which] : mapSurface(message->value, window->contents.width, window->contents.height, window->contents.scale);
+        while (which < SPARES && window->spares[which].share != message->value) which++;
+        Surface next = which < SPARES ? window->spares[which] : mapSurface(message->value, window->contents.width, window->contents.height, window->contents.scale);
         if (!next.memory) return -X51ErrorNotFound;
         finishDrawing();
-        if (which == 3) releaseSurface(&window->spares[--which]);       // the oldest
+        if (which == SPARES) releaseSurface(&window->spares[--which]);       // the oldest
         memmove(window->spares + 1, window->spares, (size_t)which * sizeof next);
         window->spares[0] = window->contents;
         window->contents = next;
     }
-    if (message->detail && otherGlass.memory && !isBare(window)) {
+    if (message->detail && otherGlass.memory && (!isBare(window) || isWhole(window))) {
         window->isDirect = hasNewPage = 1;
-        window->owed = (Rectangle){ 0, titleHeight(window), window->width, window->contents.height - MARKS_REACH };
+        if (!isWhole(window)) window->owed = (Rectangle){ 0, titleHeight(window), window->width, window->contents.height - MARKS_REACH };
         return 0;
     }
     if (window->isDirect || isOther) { endDirect(window); return 0; }
@@ -1968,7 +1969,7 @@ static int findParts(int index, Direct *direct) { // 0: it cannot
     direct->parts[0] = whole;
     direct->covers[0] = (Rectangle){ window->x, bottom, MARKS_REACH, MARKS_REACH };     // the round corners, with their marks
     direct->covers[1] = (Rectangle){ window->x + window->width - MARKS_REACH, bottom, MARKS_REACH, MARKS_REACH };
-    direct->coverCount = 2;
+    direct->coverCount = isWhole(window) ? 0 : 2;
     for (int other = index + 1; other < windowCount; other++) {
         DeskWindow *above = windows[other];
         if (above->isHidden || (isBare(above) && !above->contents.memory)) continue;
@@ -1990,8 +1991,7 @@ static void drawCovers(const Direct *direct) {
     for (int cover = 0; cover < direct->coverCount; cover++) {
         Rectangle one = direct->covers[cover];
         setClip((Rectangle){ one.x - window->x, one.y - window->y, one.width, one.height });
-        placeSurface(X51DrawCopy, &window->contents, &window->frame, 0, titleHeight(window));
-        drawMarks(window);
+        if (!isWhole(window)) { placeSurface(X51DrawCopy, &window->contents, &window->frame, 0, titleHeight(window)); drawMarks(window); }
         drawPart(one, -1, 0);
     }
     clearClip();
