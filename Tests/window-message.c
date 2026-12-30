@@ -22,6 +22,48 @@ static void settle(Scripts *scripts) {
     for (int turn = 0; turn < 1000; turn++) if (runScripts(scripts) < 0) return;
     fprintf(stderr, "Message tasks failed to settle\n"); abort();
 }
+static void childStore(Buffer *text) { const char stored[] = "[[\"owner\",\"child\"]]"; addToBuffer(text, stored, sizeof stored - 1); }
+static void childCookies(Buffer *text) { addToBuffer(text, "owner=child", 11); }
+static void testChildScripts(Scripts *parent, const ScriptHost *host) {
+    const char *html = "<html><body><p id='own'>child</p></body></html>";
+    Document *first = readDocument(html, strlen(html), "utf-8"), *second = readDocument(html, strlen(html), "utf-8");
+    Document *nested = readDocument(html, strlen(html), "utf-8");
+    ScriptHost childHost = *host;
+    childHost.readStore = childStore;
+    childHost.cookies = childCookies;
+    Scripts *child = startChildScripts(parent, first, "https://child.test/frame", &childHost);
+    Scripts *sibling = startChildScripts(parent, second, "https://sibling.test/frame", host);
+    Scripts *grandchild = startChildScripts(child, nested, "https://nested.test/frame", host);
+    assert(child && sibling && grandchild);
+    assert(child->runtime != parent->runtime && child->runtime != sibling->runtime);
+    assert(grandchild->runtime != child->runtime);
+    assert(!startChildScripts(child, parent->document, "https://bad.test", host));
+    assert(!startChildScripts(parent, first, "https://bad.test", host));
+    assert(!startChildScripts(sibling, nested, "https://bad.test", host));
+    settle(child); settle(sibling); settle(grandchild);
+    evaluate(parent, "var parentOnly = 1; Object.prototype.parentOnly = 1;");
+    evaluate(child,
+        "if (typeof parentOnly !== 'undefined' || ({}).parentOnly !== undefined) throw Error('shared global or prototype');"
+        "if (location.origin !== 'https://child.test') throw Error('child origin');"
+        "if (document.cookie !== 'owner=child' || localStorage.getItem('owner') !== 'child') throw Error('child host routing');"
+        "document.getElementById('own').textContent = 'changed';"
+        "var received = []; addEventListener('message', e => received.push(e.data)); postMessage('child task', '*');");
+    evaluate(sibling,
+        "if (document.getElementById('own').textContent !== 'child') throw Error('shared document');"
+        "if (document.cookie !== '' || localStorage.getItem('owner') !== null) throw Error('shared host state');");
+    settle(parent);
+    evaluate(child, "if (received.length !== 0) throw Error('parent ran child tasks');");
+    settle(child);
+    evaluate(child, "if (received.length !== 1 || received[0] !== 'child task') throw Error('child task routing');");
+    endScripts(child); // Also ends the grandchild, but neither Document belongs to Scripts.
+    assert(parent->children == sibling && sibling->next == NULL);
+    assert(first->body->script == NULL && nested->body->script == NULL);
+    freeDocument(first); freeDocument(nested);
+    evaluate(sibling, "document.getElementById('own').textContent = 'still alive';");
+    endScripts(parent); // Also ends the remaining sibling.
+    assert(second->body->script == NULL);
+    freeDocument(second);
+}
 int main(void) {
     const char *html = "<html><body></body></html>";
     Document *document = readDocument(html, strlen(html), "utf-8");
@@ -77,7 +119,7 @@ int main(void) {
     evaluate(scripts,
         "check(messages.length === 1 && messages[0].data === 'before navigation', 'recheck target at delivery');"
         "check(messages[0].origin === 'https://example.test', 'retain sender origin from send time');");
-    endScripts(scripts);
+    testChildScripts(scripts, &host);
     freeDocument(document);
     puts("window messages: target origins, overloads, asynchronous order, cloning, transfer, and navigation passed");
     return 0;

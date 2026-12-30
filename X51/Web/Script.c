@@ -36,6 +36,7 @@ struct Scripts {
     char address[ADDRESS_LIMIT];
     JSRuntime *runtime;
     JSContext *context;
+    Scripts *parent, *children, *next;    // child documents own their runtimes; the parent owns their lifetime
     JSClassID nodeClass, listClass;
     Node *top;                      // stands for the document itself: what `document` is for scripts
     Node **wrapped;                 // that have an object
@@ -1521,11 +1522,37 @@ Scripts *startScripts(Document *document, const char *address, const ScriptHost 
     return scripts;
 }
 
+// Child hosts must be supplied explicitly: storage, cookies and requests belong to their document,
+// not to the embedding page. No JavaScript value is shared between these runtimes.
+Scripts *startChildScripts(Scripts *parent, Document *document, const char *address, const ScriptHost *host) {
+    if (!parent || parent->isStopped || parent->isEnding || !document || !address || !host || host->files) return NULL;
+    Scripts *root = parent;
+    while (root->parent) root = root->parent;
+    for (Scripts *one = root; one;) {
+        if (one->document == document) return NULL;
+        if (one->children) { one = one->children; continue; }
+        while (one != root && !one->next) one = one->parent;
+        one = one == root ? NULL : one->next;
+    }
+    Scripts *child = startScripts(document, address, host);
+    if (!child) return NULL;
+    child->parent = parent;
+    child->next = parent->children;
+    parent->children = child;
+    return child;
+}
+
 void endScripts(Scripts *scripts) {
     if (!scripts) return;
     JSContext *context = scripts->context;
     JSValue *const kept[] = { &scripts->protos, &scripts->watcher, &scripts->answer, &scripts->teller, &scripts->windowTeller, &scripts->reporter, &scripts->clock, &scripts->importMap, &scripts->empty, &scripts->listKinds[0], &scripts->listKinds[1] };
     scripts->isEnding = scripts->isStopped = 1;
+    while (scripts->children) endScripts(scripts->children);
+    if (scripts->parent) {
+        Scripts **place = &scripts->parent->children;
+        while (*place && *place != scripts) place = &(*place)->next;
+        if (*place) *place = scripts->next;
+    }
     for (int index = 0; index < scripts->wrappedCount; index++) {
         Node *node = scripts->wrapped[index];
         if (node->kind == NodeElement && strcmp(node->name, "video") == 0) closeVideo(scripts, node);
@@ -1535,7 +1562,7 @@ void endScripts(Scripts *scripts) {
         JS_FreeValue(context, object);
     }
     for (size_t index = 0; index < sizeof kept / sizeof *kept; index++) JS_FreeValue(context, *kept[index]);
-    endSounds();
+    if (!scripts->parent) endSounds();
     endBoards(context);
     endWasm(context);
     free(scripts->wrapped);
