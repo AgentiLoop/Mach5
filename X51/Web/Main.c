@@ -1139,6 +1139,13 @@ static void clearFrameDocument(Frame *frame) {
     frame->document = NULL;
     frame->isComplete = frame->triedScripts = 0;
     frame->width = frame->height = frame->scroll = 0;
+    Image *image = frame->node->image;
+    if (image) {
+        free(image->bitmap.pixels); image->bitmap.pixels = NULL;
+        free(image->shown); image->shown = NULL;
+        forgetKeptAround(frame->node, 1);
+        showAgain();
+    }
 }
 
 static void dropFrame(Frame *frame) {
@@ -1340,9 +1347,12 @@ static double preciseTime(void) { struct X51Clock clock; x51ReadUptime(&clock); 
 
 static const Picture *latePicture;      // the window a canvas is still on its way to, while scripts already draw the next one
 
+static void paintFrames(void);
+
 static void takePicture(const struct X51WebMessage *message) {
     static uint32_t share;
     static char *memory;
+    paintFrames();
     int isWhole = isStale || message->value, isWanted = isWhole || hasMoved || patches.count;
     isAnnounced = 0;
     static struct { uint32_t share; char *memory; } known[4];       // a window has one until its size changes, or four that take turns
@@ -2186,12 +2196,20 @@ static void sendFor(Node *form, Node *button) {
 }
 static void clickFor(Node *node) { int before = isInScript; isInScript = 1; clickNode(node, 0, 0, 1, 0); isInScript = before; }
 
+static const Item *frameItem(const Frame *frame) {
+    for (int index = 0; index < page.count; index++) {
+        const Item *item = &page.items[index];
+        if (item->node == frame->node && item->kind == ItemImage && !item->style->isHidden) return item;
+    }
+    return NULL;
+}
+
 static const Page *pageIn(Document *owner) {
     if (owner == document) return pageNow();
     Frame *frame = frameOf(owner);
     if (!frame) return NULL;
     pageNow();
-    const Item *item = itemOf(frame->node);
+    const Item *item = frameItem(frame);
     double wide = item ? item->width : 300, high = item ? item->height : 150;
     int resized = frame->width != wide || frame->height != high || owner->scale != scale;
     frame->width = wide; frame->height = high; owner->scale = scale;
@@ -2199,8 +2217,49 @@ static const Page *pageIn(Document *owner) {
     if (updateLooks(owner, wide, high) || resized || !frame->page.document) {
         layOutDocument(owner, wide, high, &frame->page);
         lookAgain(frame->scripts);
+        showAgain();
     }
     return &frame->page;
+}
+
+static void paintFrames(void) {
+    size_t kept = 0;
+    for (Frame *frame = frames; frame; frame = frame->next) {
+        if (!frame->document || frame->wantsNavigation) continue;
+        pageIn(frame->document);
+        const Item *item = frameItem(frame);
+        Image *image = frame->node->image;
+        if (!image) continue;
+        double across = ceil(frame->width * scale), down = ceil(frame->height * scale), edges[4];
+        int visible = item && seenPlace(item, scroll, edges) && edges[2] > 0 && edges[0] < width && edges[3] > 0 && edges[1] < height;
+        if (!visible || !isfinite(across) || !isfinite(down) || across < 1 || down < 1 || across * down > 4000000 || kept + (size_t)(across * down) > 16000000) {
+            free(image->bitmap.pixels); image->bitmap.pixels = NULL;
+            free(image->shown); image->shown = NULL;
+            continue;
+        }
+        int columns = (int)across, rows = (int)down;
+        size_t count = (size_t)columns * rows;
+        kept += count;
+        if (image->bitmap.columns != columns || image->bitmap.rows != rows) {
+            free(image->bitmap.pixels); image->bitmap.pixels = NULL;
+        }
+        image->bitmap.columns = columns; image->bitmap.rows = rows;
+        if (!image->bitmap.pixels) image->bitmap.pixels = malloc(count * sizeof *image->bitmap.pixels);
+        free(image->shown); image->shown = NULL;
+        if (!image->bitmap.pixels) continue;
+        if (frame->document->hasNewPixels) {
+            Patches changed = { 0 };
+            showGls(frame->document);
+            beginCanvases(frame->document);
+            showCanvases(frame->document, &frame->page, frame->scroll, frame->height, &changed);
+        }
+        Picture picture = { image->bitmap.pixels, columns * 4, columns, rows, scale };
+        paintPage(&frame->page, frame->scroll, &picture);
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        for (size_t index = 0; index < count; index++) image->bitmap.pixels[index] = __builtin_bswap32(image->bitmap.pixels[index]);
+#endif
+        forgetKeptAround(frame->node, 1);
+    }
 }
 static void viewIn(Document *owner, double *wide, double *high, double *place, int *times) {
     if (owner == document) { giveView(wide, high, place, times); return; }
@@ -2217,6 +2276,7 @@ static void scrollIn(Document *owner, double place) {
     place = fmax(0, fmin(place, most));
     if (frame->scroll == place) return;
     frame->scroll = place;
+    showAgain();
     lookAgain(frame->scripts);
     tellWindow(frame->scripts, "scroll");
 }
@@ -2573,6 +2633,8 @@ static int serveFrameScripts(void) {
         if (next >= 0 && (pause < 0 || next < pause)) pause = next;
         if (frame->wantsNavigation) { pause = 0; continue; }
         if (frame->document->hasMovedSheets) renewSheets(frame->document);
+        pageIn(frame->document);
+        if (frame->document->hasNewPixels) showAgain();
         if (!frame->isComplete && areScriptsDone(frame->scripts)) {
             int pending = !arriving && !fetchSheets(frame->document, frame->address, frame->scripts);
             for (int index = 0; index < TOGETHER; index++)
