@@ -34,6 +34,97 @@ static void readPicture(const void *expected) {
     CHECK(write(descriptor, &work, sizeof work) == sizeof work && !work.failed);
     CHECK(!memcmp(memory + 128, expected, 64 * 64 * 4));
 }
+static int hasVideoTexture(uint32_t texture) {
+    FacetTexelsCommand command = { FacetTakeTexels, sizeof command / 4, texture, 0, 0, 0, 64, 128 };
+    memcpy(memory, &command, sizeof command);
+    FacetWork work = { share, 128 + 64 * 64 * 4, sizeof command, 0, 0, 0, 0 };
+    CHECK(write(descriptor, &work, sizeof work) == sizeof work);
+    return !work.failed;
+}
+static VideoWorkerState waitVideoTexture(VideoWorker *worker) {
+    VideoWorkerState state;
+    uint32_t until = x51Milliseconds() + 10000;
+    do {
+        state = pollVideoWorker(worker);
+        CHECK(!state.error);
+        if (!state.texture) x51Sleep(1);
+    } while (!state.texture && (int32_t)(until - x51Milliseconds()) > 0);
+    CHECK(state.texture && state.ready == 3);
+    pauseVideoWorker(worker, 1);
+    return pollVideoWorker(worker);
+}
+static void waitVideoTextureGone(uint32_t texture) {
+    uint32_t until = x51Milliseconds() + 10000;
+    while (hasVideoTexture(texture) && (int32_t)(until - x51Milliseconds()) > 0) x51Sleep(1);
+    CHECK(!hasVideoTexture(texture));
+}
+static void checkPresentedWorker(const void *bytes, size_t length, void **pictures) {
+    CHECK(!openPresentedVideoWorker(bytes, length, descriptor, 0));
+    CHECK(!openPresentedVideoWorker(bytes, length, -1, 100));
+    int borrowed = dup(descriptor);
+    CHECK(borrowed >= 0);
+    VideoWorker *worker = openPresentedVideoWorker(bytes, length, borrowed, 100);
+    CHECK(worker);
+    close(borrowed); // the worker must retain the original context, not this descriptor number
+    int other = open("/dev/facet", O_RDWR | O_CLOEXEC);
+    CHECK(other >= 0);
+    pauseVideoWorker(worker, 0);
+    VideoWorkerState state = waitVideoTexture(worker);
+    CHECK(state.texture == 100 && state.paused && hasVideoTexture(100));
+    uint8_t first[64 * 64 * 4];
+    memcpy(first, memory + 128, sizeof first);
+    int matched = 0;
+    for (int i = 0; i < 9; i++) if (!memcmp(first, pictures[i], sizeof first)) matched = 1;
+    CHECK(matched);
+    FacetTexelsCommand texels = { FacetTakeTexels, sizeof texels / 4, 100, 0, 0, 0, 64, 128 };
+    memcpy(memory, &texels, sizeof texels);
+    FacetWork work = { share, 128 + sizeof first, sizeof texels, 0, 0, 0, 0 };
+    CHECK(write(other, &work, sizeof work) == sizeof work && work.failed);
+    close(other);
+    CHECK(!takeVideoWorkerFrame(worker, 0).texture);
+    CHECK(!takeVideoWorkerFrame(worker, 100).texture);
+    CHECK(pollVideoWorker(worker).texture == 100);
+    state = takeVideoWorkerFrame(worker, 101);
+    CHECK(state.texture == 100 && !pollVideoWorker(worker).texture);
+    CHECK(!takeVideoWorkerFrame(worker, 102).texture);
+    uint32_t aim;
+    uint8_t *pixels = x51CreateShare(sizeof first, X51ShareVideo, &aim);
+    CHECK(pixels);
+    FacetCanvasCommand canvas = { .command = FacetShowCanvas, .wordCount = sizeof canvas / 4,
+        .name = state.texture, .isWeakened = 1, .shownWidth = 64, .shownHeight = 64,
+        .clip = { 0, 0, 64, 64 }, .width = 64, .height = 64, .rowPixels = 64,
+        .groundColor = 0xFF000000, .isAim = 1 };
+    memcpy(memory, &canvas, sizeof canvas);
+    work = (FacetWork){ share, sizeof canvas, sizeof canvas, 0, aim, 0, 0 };
+    CHECK(write(descriptor, &work, sizeof work) == sizeof work && !work.failed);
+    for (unsigned pixel = 0; pixel < 64 * 64; pixel++) {
+        const uint8_t *reference = first + ((63 - pixel / 64) * 64 + pixel % 64) * 4;
+        CHECK(pixels[pixel * 4] == 255 && pixels[pixel * 4 + 1] == reference[0] &&
+              pixels[pixel * 4 + 2] == reference[1] && pixels[pixel * 4 + 3] == reference[2]);
+    }
+    x51UnmapShare(pixels);
+    pauseVideoWorker(worker, 0);
+    state = waitVideoTexture(worker);
+    CHECK(state.texture == 101 && hasVideoTexture(100));
+    CHECK(!memcmp(first, memory + 128, sizeof first));
+    releaseVideoFrame(worker); // unclaimed frames are cleaned on the worker, even while paused
+    waitVideoTextureGone(101);
+    pauseVideoWorker(worker, 0);
+    state = waitVideoTexture(worker);
+    CHECK(state.texture == 101);
+    closeVideoWorker(worker); // unclaimed frame is discarded; claimed first frame survives
+    waitVideoTextureGone(101);
+    CHECK(hasVideoTexture(100) && !memcmp(first, memory + 128, sizeof first));
+    FacetForgetCommand forget = { FacetForgetTexture, sizeof forget / 4, 100 };
+    memcpy(memory, &forget, sizeof forget);
+    work = (FacetWork){ share, sizeof forget, sizeof forget, 0, 0, 0, 0 };
+    CHECK(write(descriptor, &work, sizeof work) == sizeof work && !work.failed);
+    CHECK(!hasVideoTexture(100));
+    worker = openPresentedVideoWorker(bytes, length, descriptor, 100);
+    CHECK(worker);
+    closeVideoWorker(worker); // cancellation before opening the decoder or publishing a frame
+    puts("guest publication: retained context, ownership, GPU pixels, release, cancellation OK");
+}
 static void checkPlayback(const char *path, void **pictures) {
     FILE *file = fopen(path, "rb");
     CHECK(file && !fseek(file, 0, SEEK_END));
@@ -87,6 +178,7 @@ static void checkPlayback(const char *path, void **pictures) {
             CHECK(write(descriptor, &work, sizeof work) == sizeof work && work.failed);
         }
     }
+    checkPresentedWorker(bytes, (size_t)length, pictures);
     VideoWorker *worker = openVideoWorker(bytes, (size_t)length);
     CHECK(worker);
     memset(bytes, 0, (size_t)length); // the worker must own its copy before Open returns
