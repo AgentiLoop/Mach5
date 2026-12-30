@@ -637,7 +637,11 @@ static JSValue videoFor(JSContext *context, JSValueConst this, int count, JSValu
         bytes = count > 2 ? bytesOfValue(context, values[2], &length) : NULL;
         if (!bytes || !length || length > (256u << 20)) return JS_NULL;
     }
-    ScriptVideoState state = { .duration = NAN, .paused = 1 };
+    ScriptVideoState state = { .duration = NAN, .gain = NAN, .paused = 1 };
+    if (count > 3 && !JS_IsUndefined(values[3])) {
+        if (JS_ToFloat64(context, &state.gain, values[3])) return JS_EXCEPTION;
+        if (!isfinite(state.gain) || state.gain < 0 || state.gain > 1) return JS_NULL;
+    }
     if (!scripts->host.video(scripts->document, node, operation, bytes, length, &state) || state.consumed > length) {
         closeVideo(scripts, node);
         return JS_NULL;
