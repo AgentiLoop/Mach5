@@ -35,11 +35,13 @@ for processor in PowerPC Arm64; do
     cp X51/Arcade/Games $root/System/Arcade/
     [[ ! -d Roms ]] || cp -R Roms $root/System/Arcade/
     chmod -R u+rwX,go+rX $root/System/Arcade      # the desktop's user reads them, whoever may on this Mac
+    # The ROMs of somebody's own PlayStation 2, for PS2: not in this repository either.
+    if [[ $processor = Arm64 && -d PS2 ]]; then cp -R PS2 $root/System/PS2; chmod -R u+rwX,go+rX $root/System/PS2; fi
     if [[ $processor = Arm64 ]]; then   # cc, with what it needs, and something to compile
         cp $build/Programs/cc $root/System/Programs/
         cp -R $build/Compiler $root/System/
         mkdir -p $root/System/Sources
-        cp -R X51/{Programs,Apps,Toolkit,Archive,Arcade,VCS,Dreamcast,Compiler,Drivers,Web,Space,Facet3D} $root/System/Sources/
+        cp -R X51/{Programs,Apps,Toolkit,Archive,Arcade,VCS,Dreamcast,PS2,Compiler,Drivers,Web,Space,Facet3D} $root/System/Sources/
         find $root/System/Sources/Web/QuickJS -type f ! -name quickjs.h -delete   # cc does not know all that it uses
         rm -r $root/System/Sources/Web/Opus
         cp -R $build/Drivers $root/System/

@@ -201,6 +201,15 @@ $(BUILD)/Apps/Dcast.o: PROGRAM_FLAGS += -IDreamcast
 $(BUILD)/Apps/Dcast.o: $(wildcard Dreamcast/*.h)
 $(BUILD)/Apps/Dcast: $(BUILD)/Apps/Dcast.o $(DREAMCAST_OBJECTS) $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS) Library/Program.ld
 	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
+# And PS2 the PlayStation 2, likewise.
+PS2_OBJECTS := $(patsubst PS2/%.c,$(BUILD)/PS2/%.o,$(wildcard PS2/*.c))
+$(BUILD)/PS2/%.o: PS2/%.c $(wildcard PS2/*.h) Facet3D/include/Facet3D.h $(HEADERS)
+	@mkdir -p $(@D)
+	$(CC) $(PROGRAM_FLAGS) -c $< -o $@
+$(BUILD)/Apps/PS2.o: PROGRAM_FLAGS += -IPS2
+$(BUILD)/Apps/PS2.o: $(wildcard PS2/*.h)
+$(BUILD)/Apps/PS2: $(BUILD)/Apps/PS2.o $(PS2_OBJECTS) $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS) Library/Program.ld
+	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
 $(BUILD)/Programs/webpage: $(WEB_OBJECTS) $(SCRIPT_OBJECTS) $(OPUS_OBJECTS) $(LIBRARY_OBJECTS) Library/Program.ld
 	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
 $(BUILD)/Programs/js: $(BUILD)/Programs/js.o $(BUILD)/Web/Machine.o $(SCRIPT_OBJECTS) $(LIBRARY_OBJECTS) Library/Program.ld
