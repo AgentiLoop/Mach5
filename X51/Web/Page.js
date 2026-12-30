@@ -532,9 +532,20 @@ const filmOf = node => {
     return films.get(node);
 };
 const filmEvent = (node, film, kind) => { const generation = film.generation; setTimeout(() => { if (film.generation === generation) simple(node, kind); }, 0); };
+const filmTimeUpdate = (node, film, force = false) => {
+    if (film.timeEvent || !force && performance.now() - (film.lastTimeEvent ?? -Infinity) < 200) return;
+    const generation = film.generation;
+    film.timeEvent = setTimeout(() => {
+        if (film.generation !== generation) return;
+        simple(node, "timeupdate");
+        if (film.generation !== generation) return;
+        film.lastTimeEvent = performance.now(); film.timeEvent = 0;
+    }, 0);
+};
 const rejectFilm = (film, name) => { for (const one of film.pending.splice(0)) one.no(new DOMException("Playback could not continue", name)); };
 const stopFilm = (node, film) => {
     film.generation++; clearTimeout(film.timer); film.timer = 0;
+    clearTimeout(film.timeEvent); film.timeEvent = 0; film.lastTimeEvent = -Infinity;
     film.resumeInput?.(); film.resumeInput = null;
     const reader = film.reader; film.reader = null; film.reading = false;
     film.abort?.abort(); film.abort = null;
@@ -563,12 +574,12 @@ const updateFilm = (node, film, state) => {
     if (film.ready < 2 && ready >= 2) filmEvent(node, film, "loadeddata");
     if (film.ready < 3 && ready >= 3) filmEvent(node, film, "canplay");
     film.ready = ready;
-    if (position !== film.position) { film.position = position; filmEvent(node, film, "timeupdate"); }
+    if (position !== film.position) { film.position = position; filmTimeUpdate(node, film); }
     if (!film.paused && !paused && ready >= 2 && !ended) {
         if (!film.playing) { film.playing = true; filmEvent(node, film, "playing"); }
         for (const one of film.pending.splice(0)) one.yes();
     }
-    if (ended && !film.ended) { film.ended = true; film.paused = true; film.playing = false; rejectFilm(film, "AbortError"); filmEvent(node, film, "ended"); }
+    if (ended && !film.ended) { film.ended = true; film.paused = true; film.playing = false; rejectFilm(film, "AbortError"); filmTimeUpdate(node, film, true); filmEvent(node, film, "ended"); }
     return true;
 };
 // Select the incremental parser only for a top-level fragment, never a name inside a box.
@@ -707,7 +718,7 @@ copy(videoMedia, {
         film.paused = true; film.playing = false; rejectFilm(film, "AbortError");
         if (film.opened) updateFilm(this, film, native.video(this, 4));
         clearTimeout(film.timer); film.timer = 0;
-        filmEvent(this, film, "pause");
+        filmTimeUpdate(this, film, true); filmEvent(this, film, "pause");
     },
     get paused() { return filmOf(this).paused; }, get duration() { return filmOf(this).duration; },
     get currentTime() { return filmOf(this).position; }, set currentTime(value) { if (+value !== filmOf(this).position) fail("NotSupportedError", "Seeking is not available"); },

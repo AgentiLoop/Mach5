@@ -324,6 +324,52 @@ final class VideoScriptTests: XCTestCase {
 
 
 
+    func testTimeUpdatesAreCoalescedAndKeepCurrentPosition() {
+        let host = Host()
+        host.state.ready = 3
+        host.run("var updates = []; v.ontimeupdate = () => updates.push([performance.now(), v.currentTime]); v.play().catch(() => {})")
+        host.answer(0)
+        host.pump()
+        for tick in 1...20 {
+            host.state.position = Double(tick) / 60
+            host.run("v.play().catch(() => {})")
+        }
+        host.run("check(v.currentTime === 20 / 60); check(updates.length === 0)")
+        host.pump()
+        host.run("check(updates.length === 1 && updates[0][1] === 20 / 60)")
+        for tick in 1...60 {
+            host.state.position = Double(tick + 20) / 60
+            host.run("v.play().catch(() => {})")
+            host.pump()
+        }
+        host.run("check(updates.length > 1 && updates.length < 61); check(v.currentTime === 80 / 60); check(updates.every((one, i) => !i || one[0] - updates[i - 1][0] >= 200)); updates.length = 0; v.pause()")
+        host.pump()
+        host.run("check(updates.length === 1 && events.at(-1) === 'pause'); updates.length = 0; v.play().catch(() => {})")
+        host.state.position = 2; host.state.ended = 1; host.state.paused = 1
+        host.pump()
+        host.run("check(updates.length === 1 && updates[0][1] === 2 && v.ended); check(events.at(-1) === 'ended')")
+        host.finish()
+        XCTAssertTrue(host.jobs.isEmpty)
+    }
+
+    func testQueuedTimeUpdateDoesNotSurviveSourceReplacement() {
+        let host = Host()
+        host.state.ready = 3
+        host.run("var updates = 0; v.ontimeupdate = () => updates++; v.play().catch(() => {})")
+        host.answer(0)
+        host.pump()
+        host.state.position = 0.5
+        host.run("v.play().catch(() => {}); v.src = '/replacement.mp4'; v.play().catch(() => {})")
+        host.pump()
+        host.run("check(updates === 0 && v.currentTime === 0)")
+        host.state.position = 0.25
+        host.answer(1)
+        host.pump()
+        host.run("check(updates === 1 && v.currentTime === 0.25)")
+        host.finish()
+        XCTAssertTrue(host.jobs.isEmpty)
+    }
+
     func testMetadataPendingPlayPauseResumeAndEnd() {
         let host = Host()
         host.run("v.load(); v.play().then(() => results.push('first'), e => results.push(e.name)); check(!v.paused && v.readyState === 0)")
