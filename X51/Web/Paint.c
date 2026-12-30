@@ -972,7 +972,7 @@ static int seenCanvas(const Page *page, double scroll, const Picture *picture, i
         const Item *item = &page->items[index];
         while (veil < page->veilCount && page->veils[veil].first < index) veil++;
         if (veil < page->veilCount && page->veils[veil].first == index) { index = page->veils[veil].end - 1; continue; }
-        if (item->kind != ItemImage || !item->node->image || !item->node->image->canvas || item->style->isHidden || !isSeen(item, scroll, picture)) continue;
+        if (item->kind != ItemImage || !item->node->image || (!item->node->image->canvas && !item->node->image->videoTexture) || item->style->isHidden || !isSeen(item, scroll, picture)) continue;
         *next = veil;
         return index;
     }
