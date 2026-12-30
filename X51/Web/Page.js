@@ -538,7 +538,7 @@ const stopFilm = (node, film) => {
     film.resumeInput?.(); film.resumeInput = null;
     const reader = film.reader; film.reader = null; film.reading = false;
     film.abort?.abort(); film.abort = null;
-    if (reader) { reader.cancel().catch(() => {}); reader.releaseLock(); }
+    if (reader) reader.releaseLock();
     if (film.opened) native.video(node, 5);
     film.opened = film.loading = film.playing = false; film.input = null; film.inputOffset = 0;
     rejectFilm(film, "AbortError");
@@ -548,7 +548,7 @@ const failFilm = (node, film, code) => {
     film.resumeInput?.(); film.resumeInput = null;
     const reader = film.reader; film.reader = null; film.reading = false;
     film.abort?.abort(); film.abort = null;
-    if (reader) { reader.cancel().catch(() => {}); reader.releaseLock(); }
+    if (reader) reader.releaseLock();
     if (film.opened) native.video(node, 5);
     film.opened = film.loading = film.playing = false; film.paused = true; film.input = null; film.inputOffset = 0;
     film.error = { code, message: "The video could not be played" }; film.network = 3;

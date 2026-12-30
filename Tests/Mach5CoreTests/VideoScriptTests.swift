@@ -139,6 +139,8 @@ final class VideoScriptTests: XCTestCase {
         var notes: [String] = []
         var requests: [(Int32, String)] = []
         var cancelled: [Int32] = []
+        var pulls: [Int32] = []
+        var streamingRequests: [Bool] = []
         var operations: [ScriptVideoOperation] = []
         var opened: [[UInt8]] = []
         var appended: [[UInt8]] = []
@@ -155,7 +157,7 @@ final class VideoScriptTests: XCTestCase {
         let document: UnsafeMutablePointer<Document>
         var scripts: OpaquePointer!
 
-        init(supported: Bool = true) {
+        init(supported: Bool = true, streaming: Bool = false) {
             let html = "<html><body><video id='film'><source src='/first.mp4'></video></body></html>"
             document = html.withCString { readDocument($0, html.utf8.count, "utf-8") }!
             VideoScriptTests.active = self
@@ -173,8 +175,10 @@ final class VideoScriptTests: XCTestCase {
             host.fetch = { request in
                 let request = request!.pointee
                 VideoScriptTests.active.requests.append((request.number, String(cString: request.address)))
+                VideoScriptTests.active.streamingRequests.append(request.isStreaming != 0)
             }
             host.stopFetching = { VideoScriptTests.active.cancelled.append($0) }
+            if streaming { host.pullFetching = { VideoScriptTests.active.pulls.append($0) } }
             if supported {
                 host.video = { _, node, operation, bytes, length, state in
                     let host = VideoScriptTests.active!, node = node!
@@ -229,6 +233,14 @@ final class VideoScriptTests: XCTestCase {
             bytes.withUnsafeBytes { body in
                 answerScripts(scripts, request.0, status, request.1, "Content-Type: video/mp4\r\n", body.baseAddress?.assumingMemoryBound(to: CChar.self), body.count)
             }
+        }
+
+        func answer(_ index: Int, phase: ScriptFetchPhase, status: Int32 = 200, bytes: [UInt8] = []) {
+            let request = requests[index]
+            bytes.withUnsafeBytes { body in
+                streamAnswerScripts(scripts, request.0, phase, status, request.1, "Content-Type: video/mp4\r\n", body.baseAddress?.assumingMemoryBound(to: CChar.self), body.count)
+            }
+            pump()
         }
 
         func pump() {
@@ -429,6 +441,125 @@ final class VideoScriptTests: XCTestCase {
         host.run("check(v.error.code === 3 && v.paused)")
         XCTAssertTrue(host.finishedInputs.isEmpty)
     }
+    func testPhasedFragmentOpensBeforeEOFAndBackpressuresReads() {
+        let host = Host(streaming: true), bytes = fragmentedInput(80)
+        host.appendLimit = 0
+        host.run("v.play().catch(e => results.push(e.name))")
+        XCTAssertEqual(host.streamingRequests, [true])
+        XCTAssertTrue(host.pulls.isEmpty)
+        host.answer(0, phase: ScriptFetchHeaders)
+        XCTAssertEqual(host.pulls.count, 1)
+        host.answer(0, phase: ScriptFetchPart, bytes: Array(bytes.prefix(11)))
+        XCTAssertFalse(host.operations.contains(ScriptVideoOpenStream))
+        XCTAssertEqual(host.pulls.count, 2)
+        host.answer(0, phase: ScriptFetchPart, bytes: Array(bytes[11..<32]))
+        XCTAssertEqual(host.operations.filter { $0 == ScriptVideoOpenStream }.count, 1)
+        XCTAssertTrue(host.opened.isEmpty)
+        XCTAssertTrue(host.finishedInputs.isEmpty)
+        XCTAssertTrue(host.accepted.isEmpty)
+        XCTAssertFalse(host.appended.isEmpty)
+        XCTAssertTrue(host.appended.allSatisfy { $0 == Array(bytes.prefix(32)) })
+        XCTAssertEqual(host.pulls.count, 2)
+        host.appendLimit = 7
+        for _ in 0..<3 { host.pump() }
+        XCTAssertEqual(host.accepted, Array(bytes.prefix(32)))
+        XCTAssertEqual(host.pulls.count, 3)
+        host.pump()
+        XCTAssertEqual(host.pulls.count, 3)
+        host.answer(0, phase: ScriptFetchPart, bytes: Array(bytes.dropFirst(32)))
+        for _ in 0..<4 { host.pump() }
+        XCTAssertEqual(host.accepted, bytes)
+        XCTAssertEqual(host.pulls.count, 4)
+        XCTAssertTrue(host.finishedInputs.isEmpty)
+        host.answer(0, phase: ScriptFetchEnd)
+        host.pump()
+        XCTAssertEqual(host.finishedInputs, [bytes])
+        XCTAssertEqual(host.pulls.count, 4)
+    }
+
+    func testPhasedFragmentPausePendingReadReplacementAndTeardown() {
+        let host = Host(streaming: true), bytes = fragmentedInput()
+        host.state.ready = 3
+        host.run("v.play().catch(() => {})")
+        host.answer(0, phase: ScriptFetchHeaders)
+        host.answer(0, phase: ScriptFetchPart, bytes: bytes)
+        XCTAssertEqual(host.accepted, bytes)
+        XCTAssertEqual(host.pulls.count, 2)
+        host.run("v.pause()")
+        let writes = host.appended.count
+        host.answer(0, phase: ScriptFetchPart, bytes: [41, 42, 43])
+        XCTAssertEqual(host.appended.count, writes)
+        XCTAssertEqual(host.pulls.count, 2)
+        host.run("v.play().catch(() => {})")
+        host.pump()
+        XCTAssertEqual(host.accepted, bytes + [41, 42, 43])
+        XCTAssertEqual(host.pulls.count, 3)
+        host.run("v.src = '/replacement.mp4'; v.play().catch(() => {})")
+        XCTAssertTrue(host.cancelled.contains(host.requests[0].0))
+        let replacedWrites = host.appended.count
+        host.answer(0, phase: ScriptFetchPart, bytes: [99])
+        host.answer(0, phase: ScriptFetchEnd)
+        XCTAssertEqual(host.appended.count, replacedWrites)
+        XCTAssertTrue(host.finishedInputs.isEmpty)
+        host.answer(1, phase: ScriptFetchHeaders)
+        host.answer(1, phase: ScriptFetchPart, bytes: bytes)
+        XCTAssertEqual(host.accepted, bytes)
+        let closes = host.closes, cancellations = host.cancelled
+        host.finish()
+        XCTAssertTrue(host.jobs.isEmpty)
+        XCTAssertEqual(host.closes, closes + 1)
+        // Main.c ends native requests before endScripts; this host exercises only script teardown.
+        XCTAssertEqual(host.cancelled, cancellations)
+    }
+
+    func testPhasedProbePauseAndOrdinaryFallbackWaitForEOF() {
+        let host = Host(streaming: true), bytes = fragmentedInput()
+        host.run("v.play().catch(() => {})")
+        host.answer(0, phase: ScriptFetchHeaders)
+        host.answer(0, phase: ScriptFetchPart, bytes: Array(bytes.prefix(5)))
+        host.run("v.pause()")
+        host.answer(0, phase: ScriptFetchPart, bytes: Array(bytes.dropFirst(5)))
+        XCTAssertFalse(host.operations.contains(ScriptVideoOpenStream))
+        XCTAssertEqual(host.pulls.count, 2)
+        host.run("v.play().catch(() => {})")
+        host.pump()
+        XCTAssertEqual(host.accepted, bytes)
+        host.answer(0, phase: ScriptFetchEnd)
+        XCTAssertEqual(host.finishedInputs, [bytes])
+        host.run("v.src = '/ordinary.mp4'; v.play().catch(() => {})")
+        host.answer(1, phase: ScriptFetchHeaders)
+        let ordinary: [UInt8] = [0, 0, 0, 8, 109, 100, 97, 116, 1, 2, 3]
+        host.answer(1, phase: ScriptFetchPart, bytes: Array(ordinary.prefix(8)))
+        host.answer(1, phase: ScriptFetchPart, bytes: Array(ordinary.dropFirst(8)))
+        XCTAssertTrue(host.opened.isEmpty)
+        host.answer(1, phase: ScriptFetchEnd)
+        XCTAssertEqual(host.opened, [ordinary])
+    }
+
+    func testPhasedTransportAndAppendFailuresCancelInput() {
+        let host = Host(streaming: true), bytes = fragmentedInput()
+        host.run("v.play().catch(e => results.push(e.name))")
+        host.answer(0, phase: ScriptFetchHeaders)
+        host.answer(0, phase: ScriptFetchPart, bytes: bytes)
+        host.answer(0, phase: ScriptFetchEnd, status: -1)
+        host.run("check(v.error.code === 2 && v.paused && results.join() === 'NotSupportedError')")
+        XCTAssertTrue(host.jobs.isEmpty)
+        XCTAssertTrue(host.finishedInputs.isEmpty)
+        host.failsAppend = true
+        host.run("v.load(); v.play().catch(() => {})")
+        host.answer(1, phase: ScriptFetchHeaders)
+        host.answer(1, phase: ScriptFetchPart, bytes: bytes)
+        host.run("check(v.error.code === 3 && v.paused)")
+        XCTAssertTrue(host.jobs.isEmpty)
+        XCTAssertTrue(host.cancelled.contains(host.requests[1].0))
+        let writes = host.appended.count
+        host.answer(1, phase: ScriptFetchPart, bytes: [99])
+        host.answer(1, phase: ScriptFetchEnd)
+        XCTAssertEqual(host.appended.count, writes)
+        XCTAssertTrue(host.finishedInputs.isEmpty)
+    }
+
+
 
     func testFragmentDetectionSkipsPayloadAndChecksBoxBounds() {
         let host = Host()
