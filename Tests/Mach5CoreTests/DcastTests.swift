@@ -124,6 +124,10 @@ final class DcastTests: DesktopTestCase {
         XCTAssertEqual(try edges(), [60, 40], "it was forgotten"); XCTAssertTrue(try airplane() == original)
         try choose(0)
         XCTAssertEqual(try edges(), [30, 0]); XCTAssertTrue(try airplane() == usual)
+        try choose(4)
+        XCTAssertEqual(try edges(), [97, 0], "720 x 405 of 720 x 600")
+        try choose(4)
+        XCTAssertEqual(try edges(), [30, 0]); XCTAssertTrue(try airplane() == usual)
         XCTAssertEqual(computer.facet.failureCount, 0)
     }
 

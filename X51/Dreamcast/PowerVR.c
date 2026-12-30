@@ -25,6 +25,7 @@ struct PowerVR {
     int stateCount;
     int width, height, scale;                       // in points, and pixels to one
     volatile int wantedWidth, wantedHeight, wantedScale;
+    int refusedWidth, refusedHeight, refusedScale;  // there was no memory for this
     volatile unsigned options;
     unsigned drawing;                               // the options of this picture
     F3Program gathering;                            // from the picture as it was drawn to the one that is shown, where they are not of one size
@@ -82,7 +83,10 @@ void pvrClose(PowerVR *chip) {
     free(chip->corners); free(chip->triangles); free(chip->spare); free(chip->looks); free(chip);
 }
 Facet3D *pvrSpace(PowerVR *chip) { return chip->space; }
-void pvrResize(PowerVR *chip, int width, int height, int scale) { chip->wantedWidth = width; chip->wantedHeight = height; chip->wantedScale = scale; }
+void pvrResize(PowerVR *chip, int width, int height, int scale) {
+    if (width == chip->refusedWidth && height == chip->refusedHeight && scale == chip->refusedScale) { if (scale > 1) scale = 1; else { width = chip->width; height = chip->height; scale = chip->scale; } }
+    chip->wantedWidth = width; chip->wantedHeight = height; chip->wantedScale = scale;
+}
 
 void pvrOptions(PowerVR *chip, unsigned options) { chip->options = options; }
 
@@ -430,7 +434,7 @@ void pvrDraw(Dreamcast *machine, void *context) {
     if (chip->wantedWidth != chip->width || chip->wantedHeight != chip->height || chip->wantedScale != chip->scale) {
         int width = chip->wantedWidth, height = chip->wantedHeight, scale = chip->wantedScale;
         if (f3Resize(chip->space, width, height, scale)) { chip->width = width; chip->height = height; chip->scale = scale; }
-        else { chip->wantedWidth = chip->width; chip->wantedHeight = chip->height; chip->wantedScale = chip->scale; }
+        else { chip->refusedWidth = width; chip->refusedHeight = height; chip->refusedScale = scale; pvrResize(chip, width, height, scale); }
     }
     chip->picture++;
     chip->drawing = chip->options;

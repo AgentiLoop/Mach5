@@ -36,7 +36,7 @@ static Program *programs;               // and the folders they are in, each bef
 static int programCount, programCapacity, chosenRow, topRow;
 static Window *home, *window;           // the ordinary one, and the one in use: that, or one that is the whole screen
 static Button *homeButton, *playButton;
-static MenuItem *pauseItem, *resetItem, *listItem, *screenItem, *startItem, *soundItem, *windowItem, *originalItem, *smoothItem, *distantItem;
+static MenuItem *pauseItem, *resetItem, *listItem, *screenItem, *startItem, *soundItem, *windowItem, *originalItem, *smoothItem, *distantItem, *wideItem;
 static Dreamcast *machine;              // NULL while the list is shown
 static PowerVR *chip;
 static uint8_t *file;                   // the program that runs, for another start
@@ -155,6 +155,7 @@ static void *runMachine(void *nothing) {
         if (wantsReset) { char problem[100]; wantsReset = 0; begin(problem, sizeof problem); due = now(); }
         if (isPaused || machine->cpu.stopped) { x51Sleep(10); due = now(); continue; }
         uint64_t before = machine->cpu.steps;
+        machine->isWide = wideItem->isChecked;
         dcRunField(machine);
         playSound();
         tendCard();
@@ -313,17 +314,17 @@ static void lookAgain(MenuItem *item) {
 
 // MARK: - Running one
 
-static void fitPicture(void) { // as large as fits, of the shape of a television
+static void fitPicture(void) { // as large as fits, of the shape of a television, or of a wide one
     if (!chip) return;
-    int width = window->width, height = window->height, scale = window->surface.scale ? window->surface.scale : 1;
+    int width = window->width, height = window->height, scale = window->surface.scale ? window->surface.scale : 1, shapeWidth = wideItem->isChecked ? 16 : 4, shapeHeight = wideItem->isChecked ? 9 : 3;
     pvrOptions(chip, (originalItem->isChecked ? PvrOriginal : 0) | (smoothItem->isChecked ? PvrSmooth : 0) | (distantItem->isChecked ? PvrDistant : 0));
-    if (originalItem->isChecked) { // so many pixels for each of its own, the same everywhere
-        int across = width * scale / 640, times = height * scale / 480;
+    if (originalItem->isChecked) { // so many pixels for each of its own, the same everywhere; a wide picture has them a third wider
+        int across = width * scale * shapeHeight / (480 * shapeWidth), times = height * scale / 480;
         if (across < times) times = across;
-        while (times > 1 && (640 * times % scale || 480 * times % scale)) times--;
+        while (times > 1 && ((!wideItem->isChecked && 640 * times % scale) || 480 * times % scale)) times--;
         if (times < 1) times = 1;
-        width = 640 * times / scale; height = 480 * times / scale;
-    } else if (width * 3 > height * 4) width = height * 4 / 3; else height = width * 3 / 4;
+        width = 480 * times * shapeWidth / shapeHeight / scale; height = 480 * times / scale;
+    } else if (width * shapeHeight > height * shapeWidth) width = height * shapeWidth / shapeHeight; else height = width * shapeHeight / shapeWidth;
     pvrResize(chip, width, height, scale);
 }
 static void enterScreen(void);
@@ -396,7 +397,7 @@ static void chooseResolution(MenuItem *item) {
 }
 static void switchVideo(MenuItem *item) {
     item->isChecked = !item->isChecked;
-    saveSetting("Dcast", item == smoothItem ? "Antialiasing" : "Distant Textures", item->isChecked ? "yes" : "no");
+    saveSetting("Dcast", item == smoothItem ? "Antialiasing" : item == wideItem ? "Widescreen" : "Distant Textures", item->isChecked ? "yes" : "no");
     redrawMenu(item->menu); redrawWindow(window);
 }
 static void switchSound(MenuItem *item) {
@@ -735,6 +736,8 @@ int main(int count, char **arguments) {
     smoothItem->isChecked = loadSetting("Dcast", "Antialiasing", setting, sizeof setting) > 0 && setting[0] == 'y';
     distantItem = addMenuItem(video, "Smooth Distant Textures", 0, switchVideo);
     distantItem->isChecked = loadSetting("Dcast", "Distant Textures", setting, sizeof setting) <= 0 || setting[0] == 'y';
+    wideItem = addMenuItem(video, "Widescreen 16:9", 0, switchVideo);
+    wideItem->isChecked = loadSetting("Dcast", "Widescreen", setting, sizeof setting) > 0 && setting[0] == 'y';
     listItem = addMenuItem(menu, "All Games", 'g', showList);
     addMenuItem(menu, "Look Again", 'l', lookAgain);
     addMenuItem(menu, "Open...", 'o', openProgram);

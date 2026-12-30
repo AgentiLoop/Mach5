@@ -403,7 +403,7 @@ static void openCard(Work *work) { useFacet(); hasGpu = cardHost && cardHost->op
 
 static int makePicture(Facet3D *space, int width, int height, int scale) {
     Surface surfaces[SURFACES];
-    int isRight = width > 0 && height > 0 && scale > 0 && width * scale <= 4096 && height * scale <= 4096;
+    int isRight = width > 0 && height > 0 && scale > 0 && width * scale <= 8192 && height * scale <= 8192;        // a Raspberry Pi has 4096, and no larger screen
     for (int index = 0; index < SURFACES; index++) {
         surfaces[index] = isRight ? (Surface){ 0, (uint32_t)(width * scale) * 4, width, height, scale, NULL, NULL } : (Surface){ 0 };
         if (isRight) surfaces[index].memory = x51CreateShare(surfaces[index].bytesPerRow * (uint32_t)(height * scale), X51ShareVideo, &surfaces[index].share);

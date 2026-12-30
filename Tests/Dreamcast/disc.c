@@ -36,6 +36,15 @@ int main(int count, char **arguments) {
         isSo("it runs", machine->cpu.stopped == NULL, 1); isSo("the command is done", word(machine, 0x10000 + program_result), 2); isSo("who waits for the DMA was called", word(machine, 0x10004 + program_result), 77); isSo("and came back", word(machine, 0x10008 + program_result), 1);
         isSo("4096 bytes, it says", word(machine, 0x10008 + program_state), 4096); isSo("the interrupt is taken back", machine->happened >> DcDiscDma & 1, 0);
         isSo("the boot sector", word(machine, 0x8000), 0x41474553);
+        // By its number it is a disc whose scene can be made wide: 320 becomes 240 and comes back, and anything else that is there stays.
+        const float usual = 320, squeezed = 240, other = 321;
+        isSo("where its 320 is", machine->wideAt, 0x2B08B0);
+        memcpy(machine->ram + 0x2B08B0, &usual, 4);
+        dcRunField(machine); isSo("not wide", memcmp(machine->ram + 0x2B08B0, &usual, 4) == 0, 1);
+        machine->isWide = 1; dcRunField(machine); isSo("wide", memcmp(machine->ram + 0x2B08B0, &squeezed, 4) == 0, 1);
+        machine->isWide = 0; dcRunField(machine); isSo("not wide again", memcmp(machine->ram + 0x2B08B0, &usual, 4) == 0, 1);
+        memcpy(machine->ram + 0x2B08B0, &other, 4); machine->isWide = 1; dcRunField(machine); isSo("something else", memcmp(machine->ram + 0x2B08B0, &other, 4) == 0, 1);
+        machine->isWide = 0;
         // What is on it.
         call(machine, 3, 0, 0, 0, 3);
         setWord(machine, 0x200000, 1); setWord(machine, 0x200004, 0x0C200100);

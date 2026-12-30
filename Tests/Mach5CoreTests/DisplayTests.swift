@@ -258,6 +258,46 @@ final class DisplayTests: DesktopTestCase {
         return count
     }
 
+    /// Dcast's wide picture fills a screen of 5120 x 2880, with every pixel of it; the original ones are blocks of 8 x 6 there.
+    func testDcastsWidePictureFillsALargeScreen() throws {
+        let computer = try startedComputer()
+        guard computer.processorKind == .arm64 else { throw XCTSkip("the PowerPC has no GPU") }
+        computer.display.pointerIsSeparate = true
+        try openSettings(computer)
+        try choose(5, computer)
+        try answer(1, computer)
+        XCTAssertEqual(size(computer), [5120, 2880])
+        try press(0x14, command: true, computer)
+        _ = try output(of: "/Apps/Dcast '/Home/Dcast/Paper Airplane.bin' & true", computer)
+        try computer.run(Mach5Computer.coreFrequency * 2)
+        func chooseVideo(_ row: Int) throws {
+            if try !menuTitles(computer).contains("Video") { try click(item(2, of: menu("Dcast", computer)), computer); try computer.run(Mach5Computer.coreFrequency / 2) }
+            try click(item(row, of: menu("Video", computer)), computer)
+            try computer.run(Mach5Computer.coreFrequency / 2)
+        }
+        try chooseVideo(4)
+        try press(0x09, command: true, computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        func isBlack(_ x: Int, _ y: Int) -> Bool { let start = (y * 5120 + x) * 4; return picture(computer)[start + 1...start + 3].allSatisfy { $0 == 0 } }
+        for (x, y) in [(1, 1), (5118, 1), (1, 2878), (5118, 2878)] { XCTAssertFalse(isBlack(x, y), "at \(x), \(y)") }
+        /// How many pixels are not as the first of their block of 8 x 6, around the airplane.
+        func broken() -> Int {
+            let shown = picture(computer)
+            var count = 0
+            for y in 1200..<1680 { for x in 1200..<2000 where shown[(y * 5120 + x) * 4 + 1] != shown[(y / 6 * 6 * 5120 + x / 8 * 8) * 4 + 1] { count += 1 } }
+            return count
+        }
+        XCTAssertGreaterThan(broken(), 0, "it is not drawn with every pixel")
+        try press(0x09, command: true, computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        try chooseVideo(1)
+        try press(0x09, command: true, computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        XCTAssertFalse(isBlack(1, 1)); XCTAssertFalse(isBlack(5118, 2878))
+        XCTAssertEqual(broken(), 0)
+        XCTAssertEqual(computer.facet.failureCount, 0)
+    }
+
     /// The sizes with two pixels to a point: a Mac's screen of 2880 x 1620 points, and 5K.
     func testFineSizesHaveTwiceTheDetailAndTheSamePlaces() throws {
         let computer = try startedComputer {

@@ -505,6 +505,17 @@ int dcLoad(Dreamcast *machine, const void *file, size_t byteCount, char *problem
     return 1;
 }
 
+// By the disc's number and version. The program writes its 320 itself when it begins.
+static uint32_t wideAt(const uint8_t *head) {
+    static const struct { const char *name; uint32_t at; } known[] = { { "MK-51035  V1.004", 0x2B08B0 } };        // Crazy Taxi, America
+    for (size_t index = 0; index < sizeof known / sizeof known[0]; index++) if (memcmp(head + 0x40, known[index].name, 16) == 0) return known[index].at;
+    return 0;
+}
+static void widen(Dreamcast *machine) {
+    const float usual = 320, squeezed = 240, *from = machine->isWide ? &usual : &squeezed, *to = machine->isWide ? &squeezed : &usual;
+    if (machine->wideAt && memcmp(machine->ram + machine->wideAt, from, 4) == 0) memcpy(machine->ram + machine->wideAt, to, 4);
+}
+
 int dcBoot(Dreamcast *machine, char *problem, size_t room) {
     const DiscTrack *track = machine->disc ? discDataTrack(machine->disc) : NULL;
     uint8_t head[16 * DISC_SECTOR];
@@ -519,12 +530,14 @@ int dcBoot(Dreamcast *machine, char *problem, size_t room) {
     if (byteCount > DC_RAM - 0x10000 - DISC_SECTOR) { snprintf(problem, room, "Its program is larger than the memory."); return 0; }
     dcStart(machine, "", 0);
     memcpy(machine->ram + 0x8000, head, sizeof head);
+    machine->wideAt = wideAt(head);
     for (uint32_t done = 0; done < byteCount; done += DISC_SECTOR) if (!discRead(machine->disc, sector + done / DISC_SECTOR, machine->ram + 0x10000 + done)) { snprintf(problem, room, "Its program is not whole."); return 0; }
     return 1;
 }
 
 void dcRunField(Dreamcast *machine) {
     uint32_t field = machine->fields;
+    widen(machine);
     while (machine->fields == field && !machine->cpu.stopped) {
         uint64_t now = machine->cpu.steps, until = machine->lineAt + lineSteps(machine);
         for (int event = 0; event < DC_EVENTS; event++) {

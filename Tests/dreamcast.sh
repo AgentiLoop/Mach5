@@ -31,7 +31,7 @@ mkdir $work/files
 python3 - $work <<'END'
 import sys
 folder = sys.argv[1] + "/files/"
-head = bytearray(b" " * 256 + bytes(32512)); head[0:16] = b"SEGA SEGAKATANA "; head[96:109] = b"1ST_READ.BIN "
+head = bytearray(b" " * 256 + bytes(32512)); head[0:16] = b"SEGA SEGAKATANA "; head[64:80] = b"MK-51035  V1.004"; head[96:109] = b"1ST_READ.BIN "
 open(folder + "IP.BIN", "wb").write(head)
 open(folder + "1ST_READ.BIN", "wb").write(open(sys.argv[1] + "/program.bin", "rb").read())
 open(folder + "BIG.DAT", "wb").write(bytes((i * 7 + (i >> 8) * 13) & 255 for i in range(70000)))

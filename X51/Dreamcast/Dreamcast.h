@@ -54,6 +54,8 @@ typedef struct Dreamcast {
     struct { uint32_t base, count; uint8_t block[384]; } film;      // pictures of films, on their way into texture memory
     void (*draw)(struct Dreamcast *machine, void *context);     // a picture is to be made of `list`
     void *context;
+    uint32_t wideAt;                    // where in `ram` the program on the disc has the 320 by which it makes its scene as wide as the picture; 0: it is not known
+    int isWide;                         // for a picture that is shown as 16 to 9: 240 is there, so that the scene is squeezed and has more at its sides
     uint32_t unknownCount, unknownAddress;      // registers that nobody here knows
 } Dreamcast;
 
