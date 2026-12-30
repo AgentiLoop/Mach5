@@ -28,6 +28,8 @@ public final class Facet: RegisterDevice {
         init(_ decoder: VideoPacketDecoder) { self.decoder = decoder }
     }
     private var videos: [UInt32: [UInt32: VideoSession]] = [:]
+    private struct Transfer { let owner: UInt32, texture: MTLTexture }
+    private var transfers: [[UInt32]: Transfer] = [:]
     private var address = 0, byteCount = 0, aimAddress = 0, aimBytes = 0
     private var runAddress = 0          // where the guest has what it asks for, and reads how it went
 
@@ -50,7 +52,7 @@ public final class Facet: RegisterDevice {
     public static func prepare() { queue.async { _ = sharedRenderer?.kernel("showLayers") } }
 
     func reset() {
-        Self.queue.sync { videos = [:]; for context in contexts.values { context.finish() }; contexts = [:]; videoCache = nil }
+        Self.queue.sync { transfers = [:]; videos = [:]; for context in contexts.values { context.finish() }; contexts = [:]; videoCache = nil }
         settle()
         address = 0; byteCount = 0; aimAddress = 0; aimBytes = 0; runAddress = 0; isBusy = false; raisesInterrupt = false
     }
@@ -60,7 +62,7 @@ public final class Facet: RegisterDevice {
     override func writeRegister(_ offset: UInt32, _ value: UInt32) {
         switch offset {
         case 0x10: run(Int(value))
-        case 0x18: Self.queue.sync { videos[value] = nil; contexts[value]?.finish(); contexts[value] = nil }     // the memory it draws in is somebody else's soon
+        case 0x18: Self.queue.sync { transfers = transfers.filter { $0.value.owner != value }; videos[value] = nil; contexts[value]?.finish(); contexts[value] = nil }     // the memory it draws in is somebody else's soon
         case 0x1C: raisesInterrupt = false
         default: break
         }
@@ -90,9 +92,13 @@ public final class Facet: RegisterDevice {
             lock.withLock { outcome = Outcome(failed: failed + laterFailed, draws: draws + laterDraws, hasWritten: hasWritten); laterFailed = 0; laterDraws = 0 }
             onDone()
         }
-        if commandBytes >= 4, memory.load(as: UInt32.self) == FacetVideo.rawValue {
+        if commandBytes >= 4, memory.load(as: UInt32.self) == FacetVideo.rawValue || memory.load(as: UInt32.self) == FacetTransfer.rawValue {
             Self.queue.async { [self] in
-                let result = autoreleasepool { runVideo(memory, commandBytes: commandBytes, number: number, isLater: isLater) }
+                let result = autoreleasepool {
+                    memory.load(as: UInt32.self) == FacetTransfer.rawValue
+                        ? runTransfer(memory, commandBytes: commandBytes, number: number, isLater: isLater)
+                        : runVideo(memory, commandBytes: commandBytes, number: number, isLater: isLater)
+                }
                 tell(result ? 0 : 1, 0, result)
             }
             return
@@ -128,6 +134,39 @@ public final class Facet: RegisterDevice {
         }
         guard let videoCache, let textures = try? VideoFrameTextures(frame: frame, cache: videoCache) else { return false }
         return context.importVideo(textures, name: name, matrix: matrix)
+    }
+
+    /// Single-use capabilities move completed frames without exposing another context's names.
+    private func runTransfer(_ memory: UnsafeMutableRawBufferPointer, commandBytes: Int, number: UInt32, isLater: Bool) -> Bool {
+        guard !isLater, commandBytes == MemoryLayout<FacetTransferCommand>.size else { return false }
+        let command = memory.load(as: FacetTransferCommand.self)
+        guard command.wordCount == commandBytes / 4, command.reserved == 0 else { return false }
+        let token = [command.token.0, command.token.1, command.token.2, command.token.3]
+        switch FacetTransferOperation(command.operation) {
+        case FacetTransferExport:
+            let place = Int(command.replyPlace)
+            guard token.allSatisfy({ $0 == 0 }), place & 7 == 0, place >= commandBytes,
+                  place + 16 <= memory.count, transfers.count < 32 else { return false }
+            guard let texture = contexts[number]?.exportVideo(command.name) else { return false }
+            var handle: [UInt32]
+            repeat { handle = (0..<4).map { _ in UInt32.random(in: .min ... .max) } }
+            while handle.allSatisfy({ $0 == 0 }) || transfers[handle] != nil
+            transfers[handle] = Transfer(owner: number, texture: texture)
+            for (index, word) in handle.enumerated() { memory.storeBytes(of: word, toByteOffset: place + index * 4, as: UInt32.self) }
+            return true
+        case FacetTransferAdopt:
+            guard command.replyPlace == 0, command.name != 0, let transfer = transfers[token], let renderer else { return false }
+            let context = contexts[number] ?? FacetContext(renderer)
+            guard context.adoptVideo(transfer.texture, name: command.name) else { return false }
+            contexts[number] = context
+            transfers[token] = nil
+            return true
+        case FacetTransferDiscard:
+            guard command.replyPlace == 0, command.name == 0, transfers[token] != nil else { return false }
+            transfers[token] = nil
+            return true
+        default: return false
+        }
     }
 
     /// On the Facet queue. Replies are written only after the entire envelope has been checked.
