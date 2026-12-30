@@ -93,8 +93,70 @@ static void exercise(int supportsStreaming) {
     endScripts(scripts);
     freeDocument(document);
 }
+static Scripts *expectedOwner;
+static const char *expectedFrom;
+static int ownedFetches, ownedPulls, ownedStops, ownedSyncs, ownedEnds;
+static void fetchIn(Scripts *owner, const char *from, const ScriptRequest *request) {
+    assert(owner == expectedOwner && strcmp(from, expectedFrom) == 0);
+    assert(request->number == 17 && request->isStreaming);
+    assert(strcmp(request->address, "https://example.test/movie") == 0);
+    ownedFetches++;
+}
+static void pullIn(Scripts *owner, int number) { assert(owner == expectedOwner && number == 17); ownedPulls++; }
+static void stopIn(Scripts *owner, int number) { assert(owner == expectedOwner && number == 17); ownedStops++; }
+static char *fetchFrom(const char *from, const char *address, size_t *length, int isOpen) {
+    assert(strcmp(from, expectedFrom) == 0 && strcmp(address, "https://example.test/movie") == 0 && !isOpen);
+    ownedSyncs++;
+    *length = 5;
+    return strdup("owned");
+}
+static void endIn(Scripts *owner) {
+    assert(owner == expectedOwner && owner->isStopped && owner->isEnding);
+    ownedEnds++;
+}
+static void exposeBridge(Scripts *scripts) {
+    assert(scripts && JS_IsObject(capturedNative));
+    JSValue global = JS_GetGlobalObject(scripts->context);
+    JS_SetPropertyStr(scripts->context, global, "bridge", capturedNative);
+    JS_FreeValue(scripts->context, global);
+    capturedNative = JS_UNDEFINED;
+}
+static void exerciseOwners(void) {
+    const char *html = "<html><head><base href='https://base.test/'></head><body></body></html>";
+    Document *documents[2] = { readDocument(html, strlen(html), "utf-8"), readDocument(html, strlen(html), "utf-8") };
+    ScriptHost host = { .memory = 32u << 20, .patience = 5000, .milliseconds = milliseconds,
+        .isUnwanted = isUnwanted, .view = hostView, .readStore = hostReadStore, .cookies = hostReadStore,
+        .note = note, .fetch = fetch, .stopFetching = stop, .pullFetching = pull,
+        .fetchIn = fetchIn, .stopFetchingIn = stopIn, .pullFetchingIn = pullIn,
+        .fetchNowFrom = fetchFrom, .endFetchingIn = endIn };
+    requests = pulled = cancelled = notes = 0;
+    Scripts *parent = startScripts(documents[0], "https://parent.test/page", &host);
+    exposeBridge(parent);
+    Scripts *child = startChildScripts(parent, documents[1], "https://child.test/frame", &host);
+    exposeBridge(child);
+    Scripts *owners[] = { parent, child, parent, child };
+    const char *addresses[] = { "https://parent.test/page", "https://child.test/frame", "https://parent.test/page", "https://child.test/next#mark" };
+    for (int index = 0; index < 4; index++) {
+        expectedOwner = owners[index]; expectedFrom = addresses[index];
+        if (index == 3) moveScripts(child, expectedFrom, "hashchange");
+        evaluate(expectedOwner,
+            "if (!bridge.streamsFetch || !bridge.fetch(17, 'GET', 'https://example.test/movie', '', null, false, false, false, true)) throw Error('owned fetch');"
+            "bridge.pullFetching(17); bridge.stopFetching(17);"
+            "if (bridge.fetchNow('https://example.test/movie') !== 'owned') throw Error('owned synchronous fetch');");
+        assert(ownedFetches == index + 1 && ownedPulls == index + 1 && ownedStops == index + 1 && ownedSyncs == index + 1);
+        assert(!requests && !pulled && !cancelled && !notes);
+    }
+    expectedOwner = child;
+    endScripts(child);
+    assert(ownedEnds == 1 && !parent->children);
+    expectedOwner = parent;
+    endScripts(parent);
+    assert(ownedEnds == 2);
+    freeDocument(documents[1]); freeDocument(documents[0]);
+}
 
 int main(void) {
+    exerciseOwners();
     exercise(0);
     exercise(1);
     streamAnswerScripts(NULL, 0, ScriptFetchEnd, 0, "", "", NULL, 0);
