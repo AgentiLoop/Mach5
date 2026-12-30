@@ -680,7 +680,15 @@ const loadFilm = (node, film) => {
 const videoMedia = {};
 copy(videoMedia, media);
 copy(videoMedia, {
-    canPlayType() { return ""; },
+    canPlayType(kind) {
+        const type = /^\s*video\/mp4\s*(?:;\s*codecs\s*=\s*(?:"([^"]*)"|([^\s;"]+))\s*)?$/i.exec(String(kind));
+        if (!type || !native.video(this, 0)) return "";
+        const codecs = type[1] ?? type[2];
+        // The host's presence does not guarantee a hardware decoder for this profile.
+        if (codecs === undefined) return "maybe";
+        const codec = codecs.trim();
+        return /^(?:avc1(?:\.[0-9a-fA-F]{6})?|hvc1(?:\.[A-Za-z0-9]+)*)$/.test(codec) ? "maybe" : "";
+    },
     load() { loadFilm(this, filmOf(this)); },
     play() {
         const film = filmOf(this);
