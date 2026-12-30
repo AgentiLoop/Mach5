@@ -20,6 +20,39 @@
 <article><a href="/x51-origins"><img src="/media/x51-origins.jpg" width="960" height="540" style="width:100%;height:auto" loading="lazy" alt="How X51 got started: the documented origins"></a><h3><a href="/x51-origins">3. How X51 got started</a></h3><p>1:23 · From BeigeBox's processor core to an original board, Strata, and a desktop—following the repository's recorded history.</p></article>
 <p class="quiet">These are illustrated guides, not live installation recordings. Every guide includes repository source links. Playback inside X51 has not yet been verified.</p>
 </section>
+<section class="card" id="youtube-test" aria-label="YouTube embed test">
+<h2>YouTube playback test</h2>
+<p>A separate embed test using jawed's <a href="https://www.youtube.com/watch?v=jNQXAC9IVRw">Me at the zoo</a>. Press Play and check whether the time advances.</p>
+<iframe id="youtube-player" title="YouTube: Me at the zoo" width="640" height="360" style="width:100%;border:0" src="https://www.youtube.com/embed/jNQXAC9IVRw?enablejsapi=1&amp;origin=https%3A%2F%2Fvidz.xcf.ai&amp;playsinline=1" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+<button id="youtube-play" type="button">Play YouTube test</button>
+<pre id="youtube-status" role="status">Waiting for YouTube's player API. An iframe loading alone does not prove playback.</pre>
+<script>
+var youtubePlayer;
+var youtubeLog = [];
+function youtubeNote(text) {
+  youtubeLog.push(text);
+  if (youtubeLog.length > 12) youtubeLog.shift();
+  document.getElementById('youtube-status').textContent = youtubeLog.join('\n');
+}
+function onYouTubeIframeAPIReady() {
+  youtubePlayer = new YT.Player('youtube-player', {events: {
+    onReady: function () { youtubeNote('Player ready. Press Play.'); },
+    onStateChange: function (event) { youtubeNote('Player state: ' + event.data + ' (1=playing, 0=ended, 2=paused, 3=buffering)'); },
+    onError: function (event) { youtubeNote('YouTube error: ' + event.data); },
+    onAutoplayBlocked: function () { youtubeNote('Playback blocked by browser policy. Click Play inside the embed.'); }
+  }});
+}
+document.getElementById('youtube-play').onclick = function () {
+  if (youtubePlayer && youtubePlayer.playVideo) youtubePlayer.playVideo();
+  else youtubeNote('Player API is not ready. Try the embed controls.');
+};
+setInterval(function () {
+  if (youtubePlayer && youtubePlayer.getCurrentTime && youtubePlayer.getPlayerState() === 1)
+    youtubeNote('Playing: ' + youtubePlayer.getCurrentTime().toFixed(1) + ' / ' + youtubePlayer.getDuration().toFixed(1) + ' seconds');
+}, 2000);
+</script>
+<script src="https://www.youtube.com/iframe_api" onerror="youtubeNote('YouTube API script failed to load.');"></script>
+</section>
 <h2 id="playback-test">Original playback test</h2>
 <p class="quiet">The silent 12-second clip is still here for browser diagnostics.</p>
 <section class="card" aria-label="Video player">
