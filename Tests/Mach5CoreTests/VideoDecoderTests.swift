@@ -705,18 +705,15 @@ final class VideoDecoderTests: DesktopTestCase {
                 XCTAssertTrue(deliveryLock.withLock { releasedAfterPixels }, "server must not release later fragments on timeout")
                 print("PHASED_DESKTOP \(width)x\(height) pre_eof_ids=\(earlyFrames)")
             }
-            // A continuity regression gate, not a claim that every source frame was presented.
-            XCTAssertGreaterThanOrEqual(frames.count, Int(rate))
+            // Frame-delivery regression gates, not physical-display presentation measurements.
+            XCTAssertGreaterThanOrEqual(frames.count, Int(rate) * 3 * 9 / 10, "at least 90% of source frames must reach the desktop")
             let first = try XCTUnwrap(frames.first), last = try XCTUnwrap(frames.last)
             XCTAssertLessThanOrEqual(first.id, 2)
             XCTAssertEqual(last.id, Int(rate) * 3 - 1)
             XCTAssertEqual(wall, 6, accuracy: 0.5, "the paced guest must keep up")
             XCTAssertEqual(last.wall - first.wall, Double(last.id - first.id) / Double(rate), accuracy: 0.2)
             let gaps = zip(frames, frames.dropFirst()).map { $1.wall - $0.wall }
-            if slowMediaTimer {
-                XCTAssertGreaterThanOrEqual(frames.count, Int(rate) * 3 * 9 / 10, "frame pickup must not follow the 250 ms script timer")
-                XCTAssertLessThan(gaps.max() ?? 0, 0.1, "native presentation must continue between media-status polls")
-            }
+            XCTAssertLessThan(gaps.max() ?? 0, 0.1, "native presentation must not stall between observed frames")
             print("DESKTOP_VIDEO \(width)x\(height) slow_timer=\(slowMediaTimer) phased=\(phased) target=\(rate) unique=\(frames.count) unobserved=\(Int(rate) * 3 - frames.count) repeated_samples=\(repeats) invalid_samples=\(invalid) span_s=\(last.wall - first.wall) gap_max_s=\(gaps.max() ?? 0) wall_s=\(wall) copy_s=\(copySeconds)")
             print("DESKTOP_IDS \(height) " + frames.map { "\($0.id):\($0.wall):\($0.guest)" }.joined(separator: " "))
             computer.discardProcessor()
@@ -916,11 +913,15 @@ final class VideoDecoderTests: DesktopTestCase {
         XCTAssertLessThan(abs(wall - guest), 0.5, "this run must keep up for pacing measurements")
         for (height, rate) in [(1080, 60), (2160, 30)] {
             let frames = try XCTUnwrap(arrivals[height])
-            XCTAssertGreaterThanOrEqual(frames.count, 2)
+            XCTAssertGreaterThanOrEqual(frames.count, rate * 3 * 9 / 10, "at least 90% of source frames must reach the browser picture client")
             let first = try XCTUnwrap(frames.first), last = try XCTUnwrap(frames.last)
+            XCTAssertLessThanOrEqual(first.id, 2)
+            XCTAssertEqual(last.id, rate * 3 - 1)
+            XCTAssertEqual(Set(frames.map(\.id)).count, frames.count)
             let span = last.time - first.time
             let gaps = zip(frames, frames.dropFirst()).map { $1.time - $0.time }
             // Serial-report receipt times, not display presentation timestamps.
+            XCTAssertLessThan(gaps.max() ?? 0, 0.1, "browser picture delivery must not stall between observed frames")
             XCTAssertEqual(span, Double(last.id - first.id) / Double(rate), accuracy: 0.2)
             print("BROWSER_HOST \(height) unique=\(frames.count) unobserved=\(rate * 3 - frames.count) span_s=\(span) receipt_gap_max_s=\(gaps.max() ?? 0)")
         }
