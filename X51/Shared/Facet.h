@@ -28,8 +28,20 @@ enum FacetCommand {
     FacetTakeBuffer, FacetMakeKernel, FacetCompute, FacetCopy, FacetUnwanted,
     FacetCountNext, FacetTakeCount, FacetForgetCount, FacetCapture,
     FacetMakeState, FacetForgetState, FacetSetTargets, FacetDrawState,
-    FacetVideo
+    FacetVideo, FacetTransfer
 };
+
+// One transfer per synchronous batch. Export moves a completed video texture out of this context
+// and writes a single-use 128-bit handle at replyPlace (8-byte aligned, outside the command).
+// Adopt consumes that handle into an unused nonzero texture name in this context. Discard releases
+// an unconsumed handle. Closing the exporting context revokes its outstanding handles; adopted
+// textures live independently. At most 32 handles may be outstanding on the device.
+// Export: token is zero. Adopt: replyPlace is zero. Discard: name and replyPlace are zero.
+// No pixel bytes cross the CPU. Export may wait for conversion: use it only on a worker.
+enum FacetTransferOperation { FacetTransferExport = 1, FacetTransferAdopt, FacetTransferDiscard };
+typedef struct {
+    uint32_t command, wordCount, operation, name, token[4], reserved, replyPlace;
+} FacetTransferCommand;
 
 // Media service requests use the same owned context as drawing. One command per batch, isLater = 0.
 // Packet offsets and replyPlace are relative to the work share; neither may overlap this command
