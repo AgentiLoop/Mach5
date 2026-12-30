@@ -738,8 +738,9 @@ copy(videoMedia, {
         const codecs = type[1] ?? type[2];
         // The host's presence does not guarantee a hardware decoder for this profile.
         if (codecs === undefined) return "maybe";
-        const codec = codecs.trim();
-        return /^(?:avc1(?:\.[0-9a-fA-F]{6})?|hvc1(?:\.[A-Za-z0-9]+)*)$/.test(codec) ? "maybe" : "";
+        const tracks = codecs.split(",").map(codec => codec.trim());
+        const video = codec => /^(?:avc1(?:\.[0-9a-fA-F]{6})?|hvc1(?:\.[A-Za-z0-9]+)*)$/.test(codec);
+        return tracks.some(video) && tracks.every(codec => video(codec) || codec === "mp4a.40.2") ? "maybe" : "";
     },
     load() { loadFilm(this, filmOf(this)); },
     play() {
