@@ -153,9 +153,12 @@ static void checkStreamingWorker(const uint8_t *bytes, size_t length, void **pic
         do { state = pollVideoWorker(worker); CHECK(!state.error); if (!state.ready) x51Sleep(1); }
         while (!state.ready && (int32_t)(until - x51Milliseconds()) > 0);
         CHECK(state.ready == 1 && state.paused && !state.texture && state.width == 64 && state.height == 64);
+        CHECK(!state.inputPending);
         // A complete paused fragment prevents consumption of the next mailbox chunk.
         CHECK(appendVideoWorker(worker, bytes + offset, length - offset, &consumed) == 1);
         CHECK(consumed && consumed <= VIDEO_WORKER_INPUT);
+        CHECK(pollVideoWorker(worker).inputPending == consumed);
+        CHECK(takeVideoWorkerFrame(worker, 0).inputPending == consumed);
         offset += consumed;
         CHECK(appendVideoWorker(worker, bytes, 1, &consumed) == 0 && !consumed);
         pauseVideoWorker(worker, 0);
@@ -194,7 +197,7 @@ static void checkStreamingWorker(const uint8_t *bytes, size_t length, void **pic
         x51Sleep(30);
         state = pollVideoWorker(worker);
         if (state.error || state.ended || state.position != held || state.texture) printf("worker starvation: pass=%u error=%d ended=%d position=%.17g held=%.17g texture=%u duration=%.17g\n", pass, state.error, state.ended, state.position, held, state.texture, state.duration);
-        CHECK(!state.error && !state.ended && state.position == held && !state.texture);
+        CHECK(!state.error && !state.ended && state.position == held && !state.texture && !state.inputPending);
         CHECK(finishVideoWorkerInput(worker) && finishVideoWorkerInput(worker));
         CHECK(appendVideoWorker(worker, bytes, 1, &consumed) == -1 && !consumed);
         until = x51Milliseconds() + 10000;
