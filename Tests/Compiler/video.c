@@ -227,7 +227,75 @@ static void checkStreamingWorker(const uint8_t *bytes, size_t length, void **pic
     }
     puts("guest streaming worker: chunks, owned input, backpressure, pixels, pause, starvation, EOF, cancellation OK");
 }
+static void checkLongStreamingPlayback(const uint8_t *bytes, size_t length, void **pictures) {
+    Mp4Stream parser = { 0 };
+    size_t first, consumed;
+    CHECK(appendMp4Stream(&parser, bytes, length, &first) == 1 && parser.fragment->count == 3);
+    size_t fragmentLength = parser.length, initializationLength = first - fragmentLength;
+    uint8_t *fragment = malloc(fragmentLength);
+    CHECK(fragment && initializationLength);
+    memcpy(fragment, parser.bytes, fragmentLength);
+    closeMp4Stream(&parser);
+    Mp4Box root = { fragment, fragmentLength }, moof, sequence, track, decode;
+    CHECK(mp4Child(root, MP4_TYPE('m','o','o','f'), &moof) == 1);
+    CHECK(mp4Child(moof, MP4_TYPE('m','f','h','d'), &sequence) == 1 && sequence.length == 8);
+    CHECK(mp4Child(moof, MP4_TYPE('t','r','a','f'), &track) == 1);
+    CHECK(mp4Child(track, MP4_TYPE('t','f','d','t'), &decode) == 1 && decode.length == 12 && decode.bytes[0] == 1);
+    VideoPlayer player = { 0 };
+    CHECK(openStreamingVideoPlayer(&player, descriptor, share, memory, ROOM, 1, 20, 709));
+    CHECK(appendVideoPlayer(&player, bytes, initializationLength, &consumed) == 0 && consumed == initializationLength);
+    double now = 10;
+    CHECK(pauseVideoPlayer(&player, 0, now));
+    uint64_t clock = 0;
+    size_t capacity = 0;
+    uint32_t packetRoom = 0;
+    for (uint32_t segment = 0; segment < 96; segment++) {
+        for (unsigned byte = 0; byte < 4; byte++)
+            ((uint8_t *)sequence.bytes)[4 + byte] = (uint8_t)((segment + 1) >> (24 - byte * 8));
+        for (unsigned byte = 0; byte < 8; byte++)
+            ((uint8_t *)decode.bytes)[4 + byte] = (uint8_t)(clock >> (56 - byte * 8));
+        CHECK(appendVideoPlayer(&player, fragment, fragmentLength, &consumed) == 1 && consumed == fragmentLength);
+        CHECK(player.opened && player.backend == FacetVideoHardware && player.movie->count == 3);
+        clock = player.movie->continuation.decodeEnd;
+        if (!segment) { capacity = player.stream.capacity; packetRoom = player.packetRoom; }
+        CHECK(player.stream.capacity == capacity && capacity <= MP4_STREAM_LIMIT && player.packetRoom == packetRoom);
+        CHECK(appendVideoPlayer(&player, fragment, fragmentLength, &consumed) == 1 && !consumed);
+        CHECK(finishVideoPlayerInput(&player) == 0 && !player.inputEnded);
+        CHECK(clockVideoPlayer(&player, now));
+        for (uint32_t frame = 0; frame < 3; frame++) {
+            double due = (double)player.order[frame].time / player.movie->timescale;
+            now += fmax(0, due - player.position) + 0.000001;
+            int changed = 0;
+            for (unsigned turn = 0; turn < 10000 && !changed; turn++) {
+                changed = stepVideoPlayer(&player, now);
+                CHECK(changed >= 0 && player.submitted - player.presented <= VIDEO_PLAYER_AHEAD);
+                CHECK(player.pending <= VIDEO_PLAYER_AHEAD && player.used < (1u << (VIDEO_PLAYER_AHEAD + 1)));
+                if (!changed) usleep(100);
+            }
+            CHECK(changed == 1 && player.presented == frame + 1);
+            shownTexture = player.texture; readPicture(pictures[frame]);
+        }
+        now += player.duration - player.position + 0.000001;
+        CHECK(stepVideoPlayer(&player, now) == 0 && !player.movie && !player.stream.fragment && !player.stream.length);
+        CHECK(!player.pending && !player.ended && player.opened && player.texture == shownTexture);
+        for (unsigned slot = 0; slot <= VIDEO_PLAYER_AHEAD; slot++) CHECK(!player.frames[slot].ready);
+        if (segment % 16 == 15) {
+            double held = player.position;
+            now += 100;
+            CHECK(stepVideoPlayer(&player, now) == 0 && player.position == held && !player.ended);
+            readPicture(pictures[2]);
+        }
+    }
+    CHECK(finishVideoPlayerInput(&player) == 1);
+    CHECK(stepVideoPlayer(&player, now) == 0 && player.ended);
+    CHECK(closeVideoPlayer(&player));
+    request(FacetVideoTake, NULL, 0, FacetVideoMissing);
+    for (uint32_t texture = 20; texture <= 28; texture++) CHECK(!hasVideoTexture(texture));
+    free(fragment);
+    puts("guest long stream: 96 fragments, 288 exact pictures, stable buffers, bounded queues, starvation, cleanup OK");
+}
 static void checkStreamingPlayback(const uint8_t *bytes, size_t length, void **pictures) {
+    checkLongStreamingPlayback(bytes, length, pictures);
     checkStreamingWorker(bytes, length, pictures);
     for (unsigned pass = 0; pass < 3; pass++) {
         VideoPlayer player = { 0 };
