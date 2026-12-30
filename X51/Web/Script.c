@@ -1227,6 +1227,7 @@ ASK(visitCountOf) { return JS_NewInt32(context, HOST->visitCount()); }
 
 // The world outside.
 ASK(fetchFor) { // whether it is asked at all: only what is in the web, and safely where the page came so
+    Scripts *scripts = scriptsOf(context);
     int32_t number = 0;
     size_t length = 0;
     const char *method = textOf(context, values[1]), *where = textOf(context, values[2]), *headers = textOf(context, values[3]), *body = NULL, *text = NULL;
@@ -1235,22 +1236,29 @@ ASK(fetchFor) { // whether it is asked at all: only what is in the web, and safe
     else if (JS_IsObject(values[4])) body = (const char *)JS_GetUint8Array(context, &length, values[4]);
     if (JS_HasException(context)) JS_FreeValue(context, JS_GetException(context));
     if (!body && !JS_IsNull(values[4])) body = "";
-    int isAsked = strncmp(where, "http", 4) == 0 && isWebAddress(scriptsOf(context), where);
-    if (isAsked) HOST->fetch(&(ScriptRequest){ .number = number, .method = method, .address = where, .headers = headers, .body = body, .bodyLength = length, .isOpen = JS_ToBool(context, values[5]) > 0, .isSimple = JS_ToBool(context, values[6]) > 0, .sendsCookies = JS_ToBool(context, values[7]) > 0, .isStreaming = HOST->pullFetching && count > 8 && JS_ToBool(context, values[8]) > 0 });
+    int isAsked = (HOST->fetchIn || HOST->fetch) && strncmp(where, "http", 4) == 0 && isWebAddress(scripts, where);
+    if (isAsked) {
+        ScriptRequest request = { .number = number, .method = method, .address = where, .headers = headers, .body = body, .bodyLength = length, .isOpen = JS_ToBool(context, values[5]) > 0, .isSimple = JS_ToBool(context, values[6]) > 0, .sendsCookies = JS_ToBool(context, values[7]) > 0, .isStreaming = (HOST->pullFetchingIn || HOST->pullFetching) && count > 8 && JS_ToBool(context, values[8]) > 0 };
+        if (HOST->fetchIn) HOST->fetchIn(scripts, scripts->address, &request); else HOST->fetch(&request);
+    }
     if (text) JS_FreeCString(context, text);
     JS_FreeCString(context, method);
     JS_FreeCString(context, where);
     JS_FreeCString(context, headers);
     return JS_NewBool(context, isAsked);
 }
-ASK(pullFetching) { int32_t number = 0; if (JS_ToInt32(context, &number, values[0]) < 0) return JS_EXCEPTION; if (HOST->pullFetching) HOST->pullFetching(number); return JS_UNDEFINED; }
-ASK(stopFetching) { int32_t number = 0; if (JS_ToInt32(context, &number, values[0]) < 0) return JS_EXCEPTION; HOST->stopFetching(number); return JS_UNDEFINED; }
+ASK(pullFetching) { int32_t number = 0; if (JS_ToInt32(context, &number, values[0]) < 0) return JS_EXCEPTION; if (HOST->pullFetchingIn) HOST->pullFetchingIn(scriptsOf(context), number); else if (HOST->pullFetching) HOST->pullFetching(number); return JS_UNDEFINED; }
+ASK(stopFetching) { int32_t number = 0; if (JS_ToInt32(context, &number, values[0]) < 0) return JS_EXCEPTION; if (HOST->stopFetchingIn) HOST->stopFetchingIn(scriptsOf(context), number); else if (HOST->stopFetching) HOST->stopFetching(number); return JS_UNDEFINED; }
 ASK(fetchNow) {
     Scripts *scripts = scriptsOf(context);
     const char *where = textOf(context, values[0]);
     size_t length = 0;
     if (!where) return JS_EXCEPTION;
-    char *text = strncmp(where, "http", 4) == 0 && isWebAddress(scripts, where) ? scripts->host.fetchNow(where, &length, 0) : NULL;
+    char *text = NULL;
+    if (strncmp(where, "http", 4) == 0 && isWebAddress(scripts, where)) {
+        if (HOST->fetchNowFrom) text = HOST->fetchNowFrom(scripts->address, where, &length, 0);
+        else if (HOST->fetchNow) text = HOST->fetchNow(where, &length, 0);
+    }
     JS_FreeCString(context, where);
     scripts->start = scripts->host.milliseconds();      // waiting is not calculating
     JSValue result = text ? JS_NewStringLen(context, text, length) : JS_NULL;
@@ -1441,7 +1449,7 @@ static JSModuleDef *loadModule(JSContext *context, const char *name, void *opaqu
     if (isInside && file->state != FileHere) fillFromAddress(file);
     if (file && file->state != FileHere) { // it is needed now; the rest of the page waits
         size_t length = 0;
-        char *text = scripts->host.fetchNow(name, &length, 1);
+        char *text = scripts->host.fetchNowFrom ? scripts->host.fetchNowFrom(scripts->address, name, &length, 1) : scripts->host.fetchNow ? scripts->host.fetchNow(name, &length, 1) : NULL;
         scripts->start = scripts->host.milliseconds();
         if (file->state != FileHere) { file->state = text ? FileHere : FileFailed; file->text = text; file->length = length; } else free(text);
     }
@@ -1575,7 +1583,7 @@ static Scripts *startScriptsIn(Scripts *parent, Document *document, const char *
     addWasm(context, native);
     for (int index = 0; index < 3; index++) { members[index] = JS_NewObject(context); JS_SetPropertyFunctionList(context, members[index], parts[index].list, parts[index].count); JS_SetPropertyStr(context, native, parts[index].name, members[index]); }
     JS_SetPropertyStr(context, native, "protos", JS_DupValue(context, scripts->protos));
-    JS_SetPropertyStr(context, native, "streamsFetch", JS_NewBool(context, host->pullFetching != NULL));
+    JS_SetPropertyStr(context, native, "streamsFetch", JS_NewBool(context, host->pullFetchingIn || host->pullFetching));
     JS_SetPropertyStr(context, native, "referrer", JS_NewString(context, host->referrer ? host->referrer : ""));
     JS_SetPropertyStr(context, native, "document", objectFor(scripts, scripts->top));
     enter(scripts);
@@ -1634,6 +1642,7 @@ void endScripts(Scripts *scripts) {
     JSContext *context = scripts->context;
     JSValue *const kept[] = { &scripts->protos, &scripts->watcher, &scripts->answer, &scripts->teller, &scripts->windowTeller, &scripts->reporter, &scripts->clock, &scripts->importMap, &scripts->empty, &scripts->listKinds[0], &scripts->listKinds[1] };
     scripts->isEnding = scripts->isStopped = 1;
+    if (scripts->host.endFetchingIn) scripts->host.endFetchingIn(scripts);
     JS_FreeValue(context, scripts->messageTeller);
     while (scripts->messages) { WindowMessage *message = scripts->messages; scripts->messages = message->next; free(message); }
     while (scripts->children) endScripts(scripts->children);
