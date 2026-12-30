@@ -556,7 +556,7 @@ const detachFilmSource = film => {
     setTimeout(() => simple(source, "sourceclose"), 0);
 };
 const filmOf = node => {
-    if (!films.has(node)) films.set(node, { generation: 0, source: "", position: 0, duration: NaN, width: 0, height: 0, ready: 0, paused: true, ended: false, error: null, network: 0, pending: [], opened: false, timer: 0, loading: false, playing: false });
+    if (!films.has(node)) films.set(node, { generation: 0, source: "", position: 0, duration: NaN, width: 0, height: 0, ready: 0, paused: true, ended: false, error: null, network: 0, pending: [], opened: false, timer: 0, loading: false, playing: false, volume: 1, muted: node.hasAttribute("muted") });
     return films.get(node);
 };
 const filmEvent = (node, film, kind) => { const generation = film.generation; setTimeout(() => { if (film.generation === generation) simple(node, kind); }, 0); };
@@ -663,7 +663,7 @@ const pollFilm = (node, film) => {
     if (!film.ended && (!film.paused || film.ready < 2)) film.timer = setTimeout(() => pollFilm(node, film), 16);
 };
 const openFilm = (node, film, bytes, streaming) => {
-    const state = native.video(node, streaming ? 6 : 1, streaming ? undefined : bytes);
+    const state = native.video(node, streaming ? 6 : 1, streaming ? undefined : bytes, film.muted ? 0 : film.volume);
     if (!state) { failFilm(node, film, 4); return; }
     film.opened = true; film.input = streaming ? bytes : null; film.inputOffset = 0;
     if (!updateFilm(node, film, state)) return;
@@ -761,6 +761,24 @@ copy(videoMedia, {
         clearTimeout(film.timer); film.timer = 0;
         filmTimeUpdate(this, film, true); filmEvent(this, film, "pause");
     },
+    get volume() { return filmOf(this).volume; }, set volume(value) {
+        value = +value;
+        if (!Number.isFinite(value)) throw new TypeError("Volume must be finite");
+        if (value < 0 || value > 1) fail("IndexSizeError", "Volume must be between zero and one");
+        const film = filmOf(this);
+        if (film.volume === value) return;
+        film.volume = value;
+        if (film.opened) updateFilm(this, film, native.video(this, 2, undefined, this.muted ? 0 : value));
+        filmEvent(this, film, "volumechange");
+    },
+    get muted() { return filmOf(this).muted; }, set muted(value) {
+        const film = filmOf(this);
+        if (film.muted === !!value) return;
+        film.muted = !!value;
+        if (film.opened) updateFilm(this, film, native.video(this, 2, undefined, film.muted ? 0 : film.volume));
+        filmEvent(this, film, "volumechange");
+    },
+    get defaultMuted() { return this.hasAttribute("muted"); }, set defaultMuted(value) { if (value) this.setAttribute("muted", ""); else this.removeAttribute("muted"); },
     get paused() { return filmOf(this).paused; }, get duration() { return filmOf(this).duration; },
     get currentTime() { return filmOf(this).position; }, set currentTime(value) { if (+value !== filmOf(this).position) fail("NotSupportedError", "Seeking is not available"); },
     get currentSrc() { return filmOf(this).source; }, get videoWidth() { return filmOf(this).width; }, get videoHeight() { return filmOf(this).height; },
