@@ -18,7 +18,7 @@ typedef struct {
     char address[ADDRESS_LIMIT], kind[128], problem[128];
 } Answer;
 // What a script asks for, for as long as it takes.
-typedef struct Request { int number, isStarted; char *method, *address, *headers; Buffer body; int hasBody, isOpen, isSimple, sendsCookies, isStreaming, wantsPart; struct Request *next; } Request;
+typedef struct Request { int number, isStarted; char *method, *address, *headers; Buffer body; int hasBody, isOpen, isSimple, sendsCookies, isStreaming, wantsPart; struct Request *next; Scripts *owner; char *from; } Request;
 // What is wanted. `from` is the page it is for, or whose link or form leads there; "": nobody's.
 typedef struct { const char *address, *from; int isGuess; SheetSource *sheet; Image *image; ScriptFile *file; Request *request; const Submission *form; } Wish;
 
