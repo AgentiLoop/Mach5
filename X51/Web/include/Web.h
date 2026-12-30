@@ -860,6 +860,7 @@ typedef struct {
     uint32_t width, height;
     int ready, paused, ended, error; // ready: 0..4, error: media error code 1..4 or zero
     size_t consumed;                // Append only: exact copied prefix, never more than length
+    size_t inputPending;            // streaming mailbox bytes not yet consumed by the parser
 } ScriptVideoState;
 
 // What scripts can have done outside of their document.
