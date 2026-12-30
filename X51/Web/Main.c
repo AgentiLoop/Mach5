@@ -91,7 +91,7 @@ static void sendOne(void) {
 
 // MARK: Orders to the programs that fetch, and what comes of them
 
-typedef struct { int pipe; Answer answer; size_t answerCount; Buffer cookies, headers, bytes; SheetSource *sheet; Image *image; ScriptFile *file; Request *request; int isDone, isNewest; uint32_t portion; int portionCount; } Load;    // portion: how much of the one that is coming is still to come, or as much of its length as is known
+typedef struct { int pipe; Answer answer; size_t answerCount; Buffer cookies, headers, bytes; SheetSource *sheet; Image *image; ScriptFile *file; Request *request; int isDone, isNewest, hasHeaders; uint32_t portion; int portionCount; } Load;    // portion: how much of the one that is coming is still to come, or as much of its length as is known
 static Load loads[TOGETHER + 1];    // pipe 0: not in use. The last is for what a script waits for
 static int together = TOGETHER;     // how many of them are used
 
@@ -202,6 +202,9 @@ static void endLoad(Load *load) {
 static size_t pictureBytes;         // that the page in sight has
 
 static int isPageLoad(const Load *load) { return load->pipe && !load->sheet && !load->image && !load->file && !load->request; }
+static int isStreamingLoad(const Load *load) { return load->request && load->request->isStreaming; }
+static int wantsLoad(const Load *load) { return load->pipe && (!isStreamingLoad(load) || !load->hasHeaders || load->request->wantsPart); }
+static int hasLoadHeaders(const Load *load) { return load->hasHeaders || (load->answerCount == sizeof load->answer && load->cookies.length == load->answer.cookieBytes && load->headers.length == load->answer.headerBytes); }
 
 // Whether there is memory for so much more, and some left after that.
 static int isRoomFor(size_t size) {
@@ -216,13 +219,13 @@ static int takePart(Load *load, const char *bytes, size_t count) { // 1: it is t
         used = count < missing ? count : missing;
         memcpy((char *)&load->answer + load->answerCount, bytes, used);
         load->answerCount += used;
-        if (load->answerCount == sizeof load->answer && load->answer.size) {
+        if (load->answerCount == sizeof load->answer && load->answer.size && !isStreamingLoad(load)) {
             if (!isRoomFor(load->answer.size)) { load->answer.status = -X51ErrorOutOfMemory; return 1; }
             reserveBuffer(&load->bytes, load->answer.size);
         }
     }
     Buffer *const parts[] = { &load->cookies, &load->headers };
-    for (int index = 0; index < 2; index++) {
+    for (int index = 0; index < 2 && !load->hasHeaders; index++) {
         size_t whole = index ? load->answer.headerBytes : load->answer.cookieBytes;
         if (used == count || parts[index]->length >= whole) continue;
         size_t missing = whole - parts[index]->length, portion = count - used < missing ? count - used : missing;
@@ -236,15 +239,33 @@ static int takePart(Load *load, const char *bytes, size_t count) { // 1: it is t
 // Takes what has come; whether that is all.
 static int continueLoad(Load *load) {
     static char bytes[16384];
-    int count = (int)read(load->pipe, bytes, sizeof bytes);
+    size_t wanted = sizeof bytes;
+    if (isStreamingLoad(load)) {
+        if (!wantsLoad(load)) return 0;
+        // Stop at header boundaries; a body read is at most one demanded part.
+        if (load->portionCount < 4) wanted = (size_t)(4 - load->portionCount);
+        else {
+            if (!load->hasHeaders) {
+                if (load->answerCount < sizeof load->answer) wanted = sizeof load->answer - load->answerCount;
+                else if (load->cookies.length < load->answer.cookieBytes) wanted = load->answer.cookieBytes - load->cookies.length;
+                else if (load->headers.length < load->answer.headerBytes) wanted = load->answer.headerBytes - load->headers.length;
+            }
+            if (wanted > sizeof bytes) wanted = sizeof bytes;
+            if (wanted > load->portion) wanted = load->portion;
+        }
+    }
+    int count = (int)read(load->pipe, bytes, wanted);
     if (count <= 0) {
-        if (load->answerCount < sizeof load->answer) load->answer.status = -X51ErrorConnectionLost;
+        if (load->answerCount < sizeof load->answer || isStreamingLoad(load)) load->answer.status = -X51ErrorConnectionLost;
         return 1;
     }
     for (int place = 0; place < count;) {
         if (load->portionCount < 4) { // of the length
             ((char *)&load->portion)[load->portionCount++] = bytes[place++];
-            if (load->portionCount == 4 && !load->portion) return load->isDone = 1;
+            if (load->portionCount == 4 && !load->portion) {
+                if (isStreamingLoad(load) && !hasLoadHeaders(load)) load->answer.status = -X51ErrorConnectionLost;
+                return load->isDone = 1;
+            }
             continue;
         }
         uint32_t here = (uint32_t)(count - place) < load->portion ? (uint32_t)(count - place) : load->portion;
@@ -959,16 +980,40 @@ static void dropRequest(Request *request) {
 static void finishRequest(Load *load) {
     Request *request = load->request;
     Load done = *load;
-    int number = request->number;
+    int number = request->number, isStreaming = request->isStreaming;
     memset(&load->bytes, 0, sizeof load->bytes);
     memset(&load->headers, 0, sizeof load->headers);
     addToBuffer(&done.bytes, "", 0);
     addToBuffer(&done.headers, "", 0);
     endLoad(load);
     dropRequest(request);
-    answerScripts(scripts, number, done.answer.status, done.answer.address, done.headers.bytes, done.bytes.bytes, done.bytes.length);
+    if (isStreaming) streamAnswerScripts(scripts, number, done.answer.status < 0 || !done.isDone ? ScriptFetchError : ScriptFetchEnd, done.answer.status, done.answer.address, done.headers.bytes, NULL, 0);
+    else answerScripts(scripts, number, done.answer.status, done.answer.address, done.headers.bytes, done.bytes.bytes, done.bytes.length);
     freeBuffer(&done.bytes);
     freeBuffer(&done.headers);
+}
+
+// Detach callback data first: draining promises can cancel this request or all of them.
+static void streamRequest(Load *load) {
+    int number = load->request->number, status = load->answer.status;
+    char address[ADDRESS_LIMIT];
+    strlcpy(address, load->answer.address, sizeof address);
+    if (!load->hasHeaders && hasLoadHeaders(load)) {
+        if (load->cookies.length) takeCookies(load->cookies.bytes);
+        freeBuffer(&load->cookies);
+        Buffer headers = load->headers;
+        memset(&load->headers, 0, sizeof load->headers);
+        addToBuffer(&headers, "", 0);
+        load->hasHeaders = 1;
+        streamAnswerScripts(scripts, number, ScriptFetchHeaders, status, address, headers.bytes, NULL, 0);
+        freeBuffer(&headers);
+    } else if (load->hasHeaders && load->bytes.length && load->request->wantsPart) {
+        Buffer bytes = load->bytes;
+        memset(&load->bytes, 0, sizeof load->bytes);
+        load->request->wantsPart = 0;
+        streamAnswerScripts(scripts, number, ScriptFetchPart, status, address, "", bytes.bytes, bytes.length);
+        freeBuffer(&bytes);
+    }
 }
 
 static void endRequests(void) {
@@ -1816,7 +1861,7 @@ static int countVisits(void) { return visitCount; }
 static void addRequest(const ScriptRequest *asked) {
     Request *request = calloc(1, sizeof *request), **place = &requests;
     if (!request) exit(1);
-    *request = (Request){ .number = asked->number, .method = strdup(asked->method), .address = strdup(asked->address), .headers = strdup(asked->headers), .hasBody = asked->body != NULL, .isOpen = asked->isOpen, .isSimple = asked->isSimple, .sendsCookies = asked->sendsCookies };
+    *request = (Request){ .number = asked->number, .method = strdup(asked->method), .address = strdup(asked->address), .headers = strdup(asked->headers), .hasBody = asked->body != NULL, .isOpen = asked->isOpen, .isSimple = asked->isSimple, .sendsCookies = asked->sendsCookies, .isStreaming = asked->isStreaming };
     addToBuffer(&request->body, asked->body ? asked->body : "", asked->bodyLength);
     while (*place) place = &(*place)->next;
     *place = request;
@@ -1826,6 +1871,10 @@ static void stopRequest(int number) {
     while (request && request->number != number) request = request->next;
     for (int index = 0; index < TOGETHER; index++) if (request && loads[index].request == request) endLoad(&loads[index]);
     if (request) dropRequest(request);
+}
+
+static void pullRequest(int number) {
+    for (Request *request = requests; request; request = request->next) if (request->number == number && request->isStreaming) { request->wantsPart = 1; return; }
 }
 
 // For what a script cannot go on without. The page stands still meanwhile, though not for a user who leaves it.
@@ -2107,7 +2156,7 @@ static void beginScripts(void) {
     struct X51SystemInformation system;
     ScriptHost host = {
         .machine = machineForScripts(), .memory = 48u << 20, .patience = 60000, .milliseconds = x51Milliseconds, .isUnwanted = isUnwanted, .layOut = pageNow, .view = giveView, .scroll = scrollTo, .leadTo = lead, .move = move,
-        .visit = visitAs, .visitCount = countVisits, .fetch = addRequest, .stopFetching = stopRequest, .fetchNow = fetchNow, .cookies = giveCookies, .takeCookie = takeScriptCookie, .readStore = readStore, .writeStore = keepStore, .say = sayAloud, .ask = askUser,
+        .visit = visitAs, .visitCount = countVisits, .fetch = addRequest, .stopFetching = stopRequest, .pullFetching = pullRequest, .fetchNow = fetchNow, .cookies = giveCookies, .takeCookie = takeScriptCookie, .readStore = readStore, .writeStore = keepStore, .say = sayAloud, .ask = askUser,
         .focus = focusOn, .focused = focusedNode, .send = sendFor, .note = notePage, .click = clickFor, .randomBytes = randomFor, .referrer = arrivingFrom, .playSound = playSound, .keep = keepOnShelf, .recall = takeFromShelf, .keptKey = keyForScripts(), .isSlow = together < TOGETHER, .files = early
     };
     if (hasCard() && presentationFacet() >= 0) host.video = videoForPage;
@@ -2292,7 +2341,7 @@ static void run(uint32_t limit) {
             if (pause < 0 || pause > 100) pause = 100;
         }
         struct X51PollEntry entries[1 + TOGETHER] = { { browser, X51_POLL_READ | (hasMoreToSay() ? X51_POLL_WRITE : 0), 0 } };
-        for (int index = 0; index < TOGETHER; index++) entries[index + 1] = (struct X51PollEntry){ loads[index].pipe ? loads[index].pipe : -1, X51_POLL_READ, 0 };
+        for (int index = 0; index < TOGETHER; index++) entries[index + 1] = (struct X51PollEntry){ wantsLoad(&loads[index]) ? loads[index].pipe : -1, X51_POLL_READ, 0 };
         if (layoutTime) {
             int left = (int)(layoutTime - x51Milliseconds());
             if (left <= 0) { makeRoom(); continue; }
@@ -2320,7 +2369,12 @@ static void run(uint32_t limit) {
         // A pipe holds little, and a large picture is many megabytes: as long as more comes at once it is taken before the page has its next turn.
         for (uint32_t since = x51Milliseconds(); ready > 0;) {
             int isOver = 0, hasRead = 0;
-            for (int index = 0; index < TOGETHER && !isOver; index++) if (entries[index + 1].ready && loads[index].pipe) { hasRead = 1; if (continueLoad(&loads[index]) || (isPageLoad(&loads[index]) && readAsItComes(&loads[index]))) { finishLoad(&loads[index]); isOver = 1; } }
+            for (int index = 0; index < TOGETHER && !isOver; index++) if (entries[index + 1].ready && wantsLoad(&loads[index])) {
+                Load *load = &loads[index];
+                hasRead = 1;
+                if (continueLoad(load) || (isPageLoad(load) && readAsItComes(load))) { finishLoad(load); isOver = 1; }
+                else if (isStreamingLoad(load)) { streamRequest(load); isOver = 1; } // callbacks may replace every load; rebuild the poll list
+            }
             if (isOver || !hasRead || x51Milliseconds() - since >= LOAD_TURN) break;
             ready = x51Poll(entries, 1 + TOGETHER, 1);
             if (ready > 0 && entries[0].ready & (X51_POLL_READ | X51_POLL_HANGUP)) break;
