@@ -10,7 +10,9 @@ typedef struct {
     uint32_t r[32], hi, lo, pc, next;
     uint32_t status, cause, exceptionPc, badAddress;
     int isSlot, hasNews;
-    uint64_t cycles;
+    uint64_t cycles, until;
+    uint32_t loopAt, loopSeen[32];      // a short one that waits: see Ee.c
+    int isWaiting;
     uint8_t *memory;                    // 2 MB
     void *board;
     uint32_t (*read)(void *board, uint32_t address, int size);      // what is no memory, without the address's upper 3 bits

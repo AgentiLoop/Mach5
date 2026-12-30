@@ -236,8 +236,9 @@ static void mapMemory(Ps2 *machine) {
 Ps2 *ps2Open(void) {
     Ps2 *machine = calloc(1, sizeof *machine);
     if (!machine) return NULL;
-    machine->ram = calloc(1, PS2_RAM); machine->iopRam = calloc(1, PS2_IOP_RAM); machine->rom = calloc(1, PS2_ROM); machine->scratch = calloc(1, 65536); machine->vuMemory = calloc(1, 0xA000);
-    if (!machine->ram || !machine->iopRam || !machine->rom || !machine->scratch || !machine->vuMemory || !gsOpen(&machine->gs) || !spuOpen(&machine->spu)) { ps2Close(machine); return NULL; }
+    machine->ram = calloc(1, PS2_RAM); machine->iopRam = calloc(1, PS2_IOP_RAM); machine->rom = calloc(1, PS2_ROM); machine->scratch = calloc(1, 65536); machine->vuMemory = calloc(1, 0xA000); machine->card = malloc(PS2_CARD);
+    if (!machine->ram || !machine->iopRam || !machine->rom || !machine->scratch || !machine->vuMemory || !machine->card || !gsOpen(&machine->gs) || !spuOpen(&machine->spu)) { ps2Close(machine); return NULL; }
+    ps2CardFormat(machine->card);
     machine->gs.interrupt = drawingInterrupt; machine->gs.board = machine;
     machine->ee.reads = machine->reads; machine->ee.writes = machine->writes; machine->ee.board = machine;
     machine->ee.read = readBoard; machine->ee.write = writeBoard; machine->ee.isTrue = dmaIsDone; machine->ee.startVu = startSmallVu; machine->ee.watched = LOADER; machine->ee.arrived = startWanted; machine->ee.vu = &machine->vu[0];
@@ -251,7 +252,7 @@ Ps2 *ps2Open(void) {
 void ps2Close(Ps2 *machine) {
     if (!machine) return;
     gsClose(&machine->gs); spuClose(&machine->spu);
-    free(machine->ram); free(machine->iopRam); free(machine->rom); free(machine->scratch); free(machine->vuMemory); free(machine->moreRoms[0]); free(machine->moreRoms[1]);
+    free(machine->ram); free(machine->iopRam); free(machine->rom); free(machine->scratch); free(machine->vuMemory); free(machine->card); free(machine->moreRoms[0]); free(machine->moreRoms[1]);
     free(machine);
 }
 int ps2SetRom(Ps2 *machine, const uint8_t *bytes, size_t size, char *problem, size_t room) {
@@ -271,7 +272,7 @@ void ps2Reset(Ps2 *machine) {
     memset(machine->ram, 0, PS2_RAM); memset(machine->iopRam, 0, PS2_IOP_RAM); memset(machine->scratch, 0, 65536); memset(machine->vuMemory, 0, 0xA000);
     mapMemory(machine);
     eeReset(&machine->ee); vuReset(&machine->vu[0]); vuReset(&machine->vu[1]);
-    gsReset(&machine->gs); memset(machine->gs.display, 0, sizeof machine->gs.display); machine->gs.status = 0;
+    gsFinish(&machine->gs); gsReset(&machine->gs); memset(machine->gs.display, 0, sizeof machine->gs.display); machine->gs.status = 0;
     machine->interrupts = machine->interruptMask = machine->dmaControl = machine->dmaStatus = machine->dmaPriority = machine->dmaSkip = machine->dmaRingSize = machine->dmaRing = machine->dmaStall = 0;
     machine->dmaHeld = 0x1201;
     memset(machine->dma, 0, sizeof machine->dma); memset(machine->timers, 0, sizeof machine->timers); machine->timersAt = 0;
@@ -310,7 +311,7 @@ void ps2RunField(Ps2 *machine) {
             // Programs wait for this one in a loop although it also interrupts them: they have to see it before that takes it away.
             machine->ee.notBefore = machine->ee.cycles + 32 * EE_CYCLES;
             ps2Interrupt(machine, 2); sideInterrupt(machine, 0);
-            if (machine->gs.drawer.show) machine->gs.drawer.show(&machine->gs, machine->gs.drawer.context);
+            gsShowField(&machine->gs);
         }
         uint64_t end = machine->ee.cycles + lineCycles(machine);
         while (machine->ee.cycles < end && !machine->ee.stopped) {

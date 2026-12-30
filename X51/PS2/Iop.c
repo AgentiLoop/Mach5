@@ -16,7 +16,7 @@ void iopReset(Iop *cpu) {
     memset(cpu->r, 0, sizeof cpu->r);
     cpu->hi = cpu->lo = cpu->cause = cpu->exceptionPc = cpu->badAddress = 0;
     cpu->status = 0x400000; cpu->pc = 0xBFC00000u; cpu->next = cpu->pc + 4;
-    cpu->isSlot = cpu->hasNews = 0; cpu->cycles = 0; cpu->stopped = NULL;
+    cpu->isSlot = cpu->hasNews = 0; cpu->loopAt = 1; cpu->cycles = 0; cpu->stopped = NULL;
 }
 static void except(Iop *cpu, uint32_t reason, uint32_t at, int isSlot) {
     cpu->cause = (cpu->cause & ~0x8000007Cu) | reason << 2 | (uint32_t)isSlot << 31;
@@ -39,8 +39,26 @@ static void store(Iop *cpu, uint32_t address, uint32_t value, int size) {
 }
 
 #define JUMP(to) do { cpu->next = (to); cpu->isSlot = 1; } while (0)
-#define BRANCH(isTaken) do { if (isTaken) cpu->next = at + 4 + (IMMEDIATE << 2); cpu->isSlot = 1; } while (0)
+#define BRANCH(isTaken) do { if (isTaken) { cpu->next = at + 4 + (IMMEDIATE << 2); if ((int16_t)code < 0 && (int16_t)code >= -16) lookForLoop(cpu, at, cpu->next); } cpu->isSlot = 1; } while (0)
 #define RESULT(place, value) do { uint32_t result = (value); if (place) cpu->r[place] = result; } while (0)
+
+// As in Ee.c, but here nothing may be read either: some places change when they are.
+static void lookForLoop(Iop *cpu, uint32_t at, uint32_t to) {
+    if (cpu->loopAt != at) {
+        cpu->loopAt = at; cpu->loopSeen[0] = 1; cpu->isWaiting = (at & 0x1FFFFFFF) < 0x7FFFF0;
+        for (uint32_t place = to; place <= at + 4 && cpu->isWaiting; place += 4) {
+            uint32_t code;
+            memcpy(&code, cpu->memory + (place & (IOP_RAM - 4)), 4);
+            uint32_t group = code >> 26, number = code & 63;
+            if (place != at && (group == 0 ? !(number < 8 || (number >= 0x20 && number < 0x2C)) : !(group >= 8 && group < 16))) cpu->isWaiting = 0;
+        }
+    }
+    if (!cpu->isWaiting) return;
+    uint32_t change = cpu->loopSeen[0];
+    cpu->loopSeen[0] = 0;
+    for (int number = 1; number < 32; number++) { change |= cpu->loopSeen[number] ^ cpu->r[number]; cpu->loopSeen[number] = cpu->r[number]; }
+    if (!change && !cpu->hasNews && cpu->cycles < cpu->until) cpu->cycles = cpu->until - IOP_CYCLES;
+}
 
 static void step(Iop *cpu) {
     uint32_t at = cpu->pc, code, place = at & 0x1FFFFFFF;
@@ -89,7 +107,7 @@ static void step(Iop *cpu) {
         default: except(cpu, 10, at, isSlot); break;
         } break;
     case 0x01: { int isTaken = ((int32_t)S < 0) != (int)(RT & 1); if ((RT & 0x1E) == 0x10) cpu->r[31] = at + 8; BRANCH(isTaken); break; }
-    case 0x02: JUMP(((at + 4) & 0xF0000000u) | (code & 0x3FFFFFF) << 2); break;
+    case 0x02: { uint32_t to = ((at + 4) & 0xF0000000u) | (code & 0x3FFFFFF) << 2; JUMP(to); if (to <= at && at - to <= 64) lookForLoop(cpu, at, to); break; }
     case 0x03: cpu->r[31] = at + 8; JUMP(((at + 4) & 0xF0000000u) | (code & 0x3FFFFFF) << 2); break;
     case 0x04: BRANCH(S == T); break;
     case 0x05: BRANCH(S != T); break;
@@ -125,6 +143,7 @@ static void step(Iop *cpu) {
     }
 }
 void iopRun(Iop *cpu, uint64_t until) {
+    cpu->until = until;
     while (cpu->cycles < until && !cpu->stopped) {
         if (cpu->hasNews) {
             cpu->hasNews = 0;

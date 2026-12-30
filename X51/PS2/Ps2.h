@@ -14,6 +14,7 @@
 #define PS2_IOP_RAM (2u << 20)
 #define PS2_ROM (4u << 20)
 #define PS2_CLOCK 294912000u
+#define PS2_CARD (16384u * 528u)        // bytes of a memory card
 #define PS2_SETTINGS 1024               // bytes that stay while it is off
 #define PS2_SLICE 512                   // cycles of the main processor in which nobody looks at the others
 
@@ -76,6 +77,10 @@ typedef struct Ps2 {
     struct { uint32_t orders[16], ways[8], control, answers[3], state; uint8_t in[1024], out[1024]; uint32_t inCount, outCount, outAt, chunk; } sio;
     struct { uint8_t isConfiguring, isAnalog, hasPressure, isLocked, motors[6]; } padStates[2];
     Ps2Pad pads[2];
+    uint8_t *card;                      // the memory card in the first slot (Card.c); whoever has it in a file puts it here
+    uint32_t cardChanges;
+    int hasCard;                        // it is in the slot
+    struct { uint32_t at; uint8_t ending; } cardState;
 
     // The disc drive (Drive.c).
     Ps2Disc *disc;
@@ -104,6 +109,7 @@ int ps2SetRom(Ps2 *machine, const uint8_t *bytes, size_t size, char *problem, si
 int ps2SetMoreRom(Ps2 *machine, int number, const uint8_t *bytes, size_t size);         // 0: rom1, 1: rom2
 int ps2SetProgram(Ps2 *machine, const uint8_t *bytes, size_t size, char *problem, size_t room);
 void ps2Reset(Ps2 *machine);
+void ps2CardFormat(uint8_t *card);                      // PS2_CARD bytes, with no files
 void ps2RunField(Ps2 *machine);
 uint32_t ps2FieldLength(const Ps2 *machine);            // in microseconds
 
@@ -129,6 +135,7 @@ void sideInterrupt(Ps2 *machine, int number);
 void sideDmaDone(Ps2 *machine, int channel);
 void sideRun(Ps2 *machine);                             // what is not its processor, for a slice
 void sideLine(Ps2 *machine);                            // a line of the picture is over
+void cardAnswer(Ps2 *machine, const uint8_t *in, uint32_t size, uint8_t *out);
 void driveReset(Ps2 *machine);
 void driveRun(Ps2 *machine);
 uint32_t driveRead(Ps2 *machine, uint32_t address);

@@ -15,6 +15,7 @@ typedef struct { uint64_t tex0, clamp, tex1, small[2], offset, scissor, alpha, t
 typedef struct { uint32_t at, width, format; int x, y, across, down; } GsArea;      // at: in 256 bytes; width: in 64 pixels
 
 typedef struct Gs Gs;
+typedef struct GsQueue GsQueue;
 typedef struct {
     void *context;
     void (*draw)(Gs *gs, void *context, int corners, const GsVertex *vertices, int isRectangle);
@@ -39,6 +40,8 @@ struct Gs {
 
     // What the main processor sees.
     uint64_t display[15];               // PMODE to BGCOLOR
+    uint64_t showing[15];               // as they were for the field that is shown
+    GsQueue *worker;                    // NULL: whoever has something for it does it
     uint64_t status, mask, bus, labels;
     void (*interrupt)(void *board);
     void *board;
@@ -48,12 +51,23 @@ struct Gs {
 int gsOpen(Gs *gs);
 void gsClose(Gs *gs);
 void gsReset(Gs *gs);
-void gsWrite(Gs *gs, uint32_t number, uint64_t value);          // a register
+void gsWrite(Gs *gs, uint32_t number, uint64_t value);          // a register, but not one of these:
+void gsSignal(Gs *gs, uint32_t number, uint64_t value);         // 0x60 to 0x62, SIGNAL, FINISH and LABEL, which are for the main processor
 void gsPacked(Gs *gs, uint32_t number, const uint64_t value[2]);
 void gsImage(Gs *gs, const uint8_t *bytes, uint32_t count);     // pixels for its memory
 void gsDownload(Gs *gs, uint8_t *bytes, uint32_t count);        // and out of it
 uint64_t gsReadControl(Gs *gs, uint32_t address);
 void gsWriteControl(Gs *gs, uint32_t address, uint64_t value);
+
+// The same as what the GIF has: GsStart is the beginning of a packet (value: PRIM, and bit 63 if there is one), then its registers, with
+// their names, from the name-th on, or an image. GsQueue.c.
+enum { GsSkip, GsStart, GsPackedRun, GsListRun, GsImageRun, GsShowField };
+typedef struct { uint32_t kind, quads, name, nameCount; uint64_t names, value; } GsRecord;      // value: of a list, how many registers
+void gsDo(Gs *gs, const GsRecord *record, const uint8_t *data);
+void gsShowField(Gs *gs);
+void gsFinish(Gs *gs);                  // all of that is done
+int gsStartThread(Gs *gs);              // which does it from now on; 0: it could not be made
+void gsStopThread(Gs *gs);
 
 uint64_t gsMode(const Gs *gs);          // PRIM, or PRMODE where that counts
 static inline const GsContext *gsNow(const Gs *gs) { return &gs->contexts[gsMode(gs) >> 9 & 1]; }
@@ -65,6 +79,9 @@ void gsTexture(const Gs *gs, uint64_t tex0, uint32_t width, uint32_t height, uin
 uint64_t gsContent(const Gs *gs, uint32_t at, uint32_t width, uint32_t format, uint32_t across, uint32_t down);      // a sum of what is there
 int gsPages(const GsArea *area, uint32_t *first);       // how many pages it is in, from which on
 int gsBits(uint32_t format);
+#define GS_BLOCKS 32u                   // in a page, of 256 bytes
+void gsBlockSize(uint32_t format, uint32_t *across, uint32_t *down);       // in pixels
+uint32_t gsBlock(const GsArea *area, uint32_t x, uint32_t y);       // in which one a pixel is, of all
 
 // What is shown: circuit 0 or 1. 0: it is off.
 typedef struct { uint32_t at, width, format, x, y, across, down; int left, top; } GsShown;       // at: in 256 bytes; left and top: on the screen, in pixels of its own

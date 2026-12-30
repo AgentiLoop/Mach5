@@ -33,7 +33,8 @@ struct GsDraw {
     int stateCount;
     Aim aims[MOST_AIMS];
     Depth depths[MOST_DEPTHS];
-    int8_t owners[GS_PAGES];                        // which picture has what is newest there; -1: the memory
+    int8_t owners[GS_PAGES][GS_BLOCKS];             // which picture has what is newest there; -1: the memory
+    int8_t wholes[GS_PAGES];                        // the same for a page whose blocks have all the same one; or Mixed
     Kept textures[MOST_TEXTURES];
     int textureCount;
     F3Texture copy; uint32_t copyWidth, copyHeight; // of a picture that is drawn into while it is looked at
@@ -47,7 +48,7 @@ struct GsDraw {
     uint32_t cornerCount;
     GsContext context;
     uint64_t mode, textureAlpha, fogColor;
-    float least[2], most[2];
+    float least[2], most[2], leastT, mostT;         // T: down in the texture, in pixels or in parts of it
     uint32_t tableSum, tableVersion;
     uint32_t *texels;
     GsDrawReport report;
@@ -107,26 +108,60 @@ static uint32_t pageDown(uint32_t format) { return gsBits(format) == 32 ? 32 : 6
 static uint32_t pageOf(const Aim *aim, uint32_t x, uint32_t y) { return (aim->at / 32 + y / pageDown(aim->format) * aim->width + x / 64) % GS_PAGES; }
 static int isLike(uint32_t one, uint32_t other) { return one == other || (gsBits(one) == 32 && gsBits(other) == 32 && one < 2 && other < 2); }
 
+enum { Mixed = -2 };
+static void nameWhole(GsDraw *drawer, uint32_t page) {
+    const int8_t *owners = drawer->owners[page];
+    drawer->wholes[page] = owners[0];
+    for (uint32_t block = 1; block < GS_BLOCKS; block++) if (owners[block] != owners[0]) { drawer->wholes[page] = Mixed; return; }
+}
+static int hasPart(const GsDraw *drawer, uint32_t page, int number) {
+    if (drawer->wholes[page] != Mixed) return drawer->wholes[page] == number;
+    for (uint32_t block = 0; block < GS_BLOCKS; block++) if (drawer->owners[page][block] == number) return 1;
+    return 0;
+}
+static GsArea areaOf(const Aim *aim) { return (GsArea){ aim->at, aim->width, aim->format, 0, 0, (int)aim->width * 64, (int)aim->height }; }
+
 // What it has that is newer goes back into the memory.
 static void bring(GsDraw *drawer, int number) {
     Aim *aim = &drawer->aims[number];
     Gs *gs = drawer->gs;
     uint32_t across = aim->width * 64, times = (uint32_t)drawer->times, down = pageDown(aim->format);
     int isAny = 0;
-    for (uint32_t page = 0; page < GS_PAGES; page++) isAny |= drawer->owners[page] == number;
+    for (uint32_t page = 0; page < GS_PAGES && !isAny; page++) isAny = hasPart(drawer, page, number);
     if (!isAny) return;
-    uint32_t *texels = malloc((size_t)across * times * aim->height * times * 4);
+    uint32_t *texels = malloc((size_t)across * times * aim->height * times * 4), wide, high;
+    GsArea all = areaOf(aim);
+    gsBlockSize(aim->format, &wide, &high);
     if (texels && f3TakeTexels(drawer->space, aim->color, 0, 0, texels)) {
         drawer->report.brought++;
         for (uint32_t top = 0; top < aim->height; top += down) for (uint32_t left = 0; left < across; left += 64) {
             uint32_t page = pageOf(aim, left, top);
-            if (drawer->owners[page] != number) continue;
-            for (uint32_t y = top; y < top + down && y < aim->height; y++) for (uint32_t x = left; x < left + 64; x++)
-                gsSetPixel(gs, aim->at, aim->width, aim->format, x, y, gsUncolor(aim->format, texels[(size_t)(y * times + times / 2) * across * times + x * times + times / 2]));
+            if (!hasPart(drawer, page, number)) continue;
+            for (uint32_t row = top; row < top + down && row < aim->height; row += high) for (uint32_t column = left; column < left + 64; column += wide) {
+                if (drawer->owners[page][gsBlock(&all, column, row) % GS_BLOCKS] != number) continue;
+                for (uint32_t y = row; y < row + high; y++) for (uint32_t x = column; x < column + wide; x++)
+                    gsSetPixel(gs, aim->at, aim->width, aim->format, x, y, gsUncolor(aim->format, texels[(size_t)(y * times + times / 2) * across * times + x * times + times / 2]));
+            }
         }
     }
     free(texels);
-    for (uint32_t page = 0; page < GS_PAGES; page++) if (drawer->owners[page] == number) { drawer->owners[page] = -1; aim->seen[page] = ++gs->versions[page]; }
+    for (uint32_t page = 0; page < GS_PAGES; page++) if (hasPart(drawer, page, number)) {
+        for (uint32_t block = 0; block < GS_BLOCKS; block++) if (drawer->owners[page][block] == number) drawer->owners[page][block] = -1;
+        nameWhole(drawer, page);
+        int isSame = aim->seen[page] == gs->versions[page]++;
+        if (isSame) aim->seen[page] = gs->versions[page];
+    }
+}
+// Those that have anything of this page bring it back, but for one.
+static int bringPage(GsDraw *drawer, uint32_t page, int but) {
+    int isAny = 0;
+    while (drawer->wholes[page] != -1 && drawer->wholes[page] != but) {
+        int other = -1;
+        for (uint32_t block = 0; block < GS_BLOCKS && other < 0; block++) if (drawer->owners[page][block] != but) other = drawer->owners[page][block];
+        if (other < 0) break;
+        bring(drawer, other); isAny = 1;
+    }
+    return isAny;
 }
 static void forgetAim(GsDraw *drawer, int number) {
     bring(drawer, number);
@@ -134,25 +169,31 @@ static void forgetAim(GsDraw *drawer, int number) {
     drawer->aims[number].isThere = 0;
 }
 // The pages that this area is in are as in the memory, where that is newer.
-static void load(GsDraw *drawer, int number, uint32_t left, uint32_t top, uint32_t right, uint32_t bottom) {
+static void load(GsDraw *drawer, int number, uint32_t start, uint32_t above, uint32_t right, uint32_t bottom) {
     Aim *aim = &drawer->aims[number];
     uint32_t down = pageDown(aim->format), across = aim->width * 64;
     int isAimed = 0;
-    for (uint32_t y = top / down * down; y < bottom && y < aim->height; y += down) for (uint32_t x = left / 64 * 64; x < right && x < across; x += 64) {
+    for (uint32_t y = above / down * down; y < bottom && y < aim->height; y += down) for (uint32_t x = start / 64 * 64; x < right && x < across; x += 64) {
         uint32_t page = pageOf(aim, x, y);
-        int owner = drawer->owners[page];
-        if (owner == number) continue;
-        if (owner >= 0) { bring(drawer, owner); isAimed = 0; }
+        if (drawer->wholes[page] == number) continue;
+        if (bringPage(drawer, page, number)) isAimed = 0;
         if (aim->seen[page] == drawer->gs->versions[page]) continue;
         aim->seen[page] = drawer->gs->versions[page];
-        uint32_t rows = aim->height - y < down ? aim->height - y : down;
+        uint32_t rows = aim->height - y < down ? aim->height - y : down, wide = 64, high = rows;
+        int isMixed = drawer->wholes[page] == Mixed;
         static uint32_t texels[64 * 64];
         for (uint32_t row = 0; row < rows; row++) for (uint32_t column = 0; column < 64; column++) texels[row * 64 + column] = gsColor(aim->format, gsPixel(drawer->gs, aim->at, aim->width, aim->format, x + column, y + row), 0x8000000080ull);
         F3Texture from = f3MakeTexture(drawer->space, &(F3TextureDescription){ .width = 64, .height = (int)rows, .format = F3Bytes });
         f3PutTexels(drawer->space, from, 0, 0, 0, (int)rows, texels);
         if (!isAimed) { f3Target(drawer->space, &(F3Target){ .color = aim->color }); isAimed = 1; }
-        const float part[12] = { (float)x * 2 / (float)across - 1, (float)y * 2 / (float)aim->height - 1, 128.0f / (float)across, (float)rows * 2 / (float)aim->height, 0, 0, 1, 1, 2, 0, 0, 0 };
-        f3Draw(drawer->space, &(F3Draw){ .state = drawer->loading, .streams = { drawer->whole }, .count = 6, .textures = { from }, .blocks = { part } });
+        GsArea all = areaOf(aim);
+        if (isMixed) gsBlockSize(aim->format, &wide, &high);
+        for (uint32_t top = 0; top < rows; top += high) for (uint32_t left = 0; left < 64; left += wide) { // without those that are newer in the picture
+            if (isMixed && drawer->owners[page][gsBlock(&all, x + left, y + top) % GS_BLOCKS] == number) continue;
+            const float part[12] = { (float)(x + left) * 2 / (float)across - 1, (float)(y + top) * 2 / (float)aim->height - 1, (float)wide * 2 / (float)across, (float)high * 2 / (float)aim->height,
+                (float)left / 64, (float)top / (float)rows, (float)wide / 64, (float)high / (float)rows, 2, 0, 0, 0 };
+            f3Draw(drawer->space, &(F3Draw){ .state = drawer->loading, .streams = { drawer->whole }, .count = 6, .textures = { from }, .blocks = { part } });
+        }
         f3ForgetTexture(drawer->space, from);
         drawer->report.loaded++;
     }
@@ -202,6 +243,22 @@ static uint32_t tableSum(GsDraw *drawer) {
     }
     return drawer->tableSum;
 }
+// Whether that picture has something of the area; or any has, and which.
+static int ownersOf(const GsDraw *drawer, const GsArea *area, int number, int *which) {
+    uint32_t first, wide, high;
+    int pages = gsPages(area, &first), isAny = 0;
+    for (int page = 0; page < pages && !isAny; page++) isAny = drawer->wholes[(first + (uint32_t)page) % GS_PAGES] != -1;
+    if (!isAny) return 0;
+    gsBlockSize(area->format, &wide, &high);
+    for (uint32_t y = (uint32_t)area->y / high * high; y < (uint32_t)(area->y + area->down); y += high) for (uint32_t x = (uint32_t)area->x / wide * wide; x < (uint32_t)(area->x + area->across); x += wide) {
+        uint32_t block = gsBlock(area, x, y);
+        int owner = drawer->owners[block / GS_BLOCKS][block % GS_BLOCKS];
+        if (owner < 0 || (which == NULL && owner != number)) continue;
+        if (which) *which = owner;
+        return 1;
+    }
+    return 0;
+}
 static int isPaletted(uint32_t format) { return format == T8 || format == T4 || format == T8H || format == T4HL || format == T4HH; }
 static Seen textureFor(GsDraw *drawer, uint64_t tex0, uint32_t width, uint32_t height, int aimed) { // aimed: the picture that is drawn into, or -1
     Gs *gs = drawer->gs;
@@ -212,9 +269,7 @@ static Seen textureFor(GsDraw *drawer, uint64_t tex0, uint32_t width, uint32_t h
     int pages = gsPages(&area, &first), number = findAim(drawer, area.at, area.width, area.format);
     // A picture that was drawn is looked at where it is.
     if (number >= 0) {
-        int isOwner = 0;
-        for (int page = 0; page < pages; page++) isOwner |= drawer->owners[(first + (uint32_t)page) % GS_PAGES] == number;
-        if (isOwner) {
+        if (ownersOf(drawer, &area, number, NULL)) {
             Aim *aim = &drawer->aims[number];
             uint32_t bottom = height < aim->height ? height : aim->height;
             load(drawer, number, 0, 0, (uint32_t)area.across, bottom);
@@ -232,7 +287,7 @@ static Seen textureFor(GsDraw *drawer, uint64_t tex0, uint32_t width, uint32_t h
     }
     uint32_t sum = 0, table = isPaletted(area.format) ? tableSum(drawer) : 0;
     uint64_t key = (tex0 & 0x3FFFFFFFFull) | (isPaletted(area.format) ? tex0 & 0x1FF8000000000000ull : 0);
-    for (int page = 0; page < pages; page++) { int owner = drawer->owners[(first + (uint32_t)page) % GS_PAGES]; if (owner >= 0) bring(drawer, owner); }
+    for (int owner; ownersOf(drawer, &area, -1, &owner);) bring(drawer, owner);
     for (int page = 0; page < pages; page++) sum = sum * 31 + gs->versions[(first + (uint32_t)page) % GS_PAGES];
     Kept *kept = NULL, *oldest = &drawer->textures[0];
     for (int index = 0; index < drawer->textureCount && !kept; index++) {
@@ -302,7 +357,11 @@ static void flush(GsDraw *drawer) {
     if (drawer->mode >> 4 & 1) {
         uint32_t across = BITS(now->tex0, 26, 4), down = BITS(now->tex0, 30, 4), textureFormat = BITS(now->tex0, 20, 6);
         across = 1u << (across > 10 ? 10 : across); down = 1u << (down > 10 ? 10 : down);
-        Seen seen = textureFor(drawer, now->tex0, across, down, aimed);
+        // Programs say larger sizes than there are, and what is behind the texture may be something else.
+        uint32_t used = down, tall = BITS(now->tex0, 30, 4), wrapsDown = BITS(now->clamp, 2, 2);
+        float scale = drawer->mode >> 8 & 1 ? 1 : (float)down;
+        if (down > 256 && wrapsDown < 2 && drawer->leastT * scale >= -0.5f && drawer->mostT * scale <= (float)down) for (tall = 6, used = 64; (float)used < drawer->mostT * scale + 1 && used < down; tall++) used *= 2;
+        Seen seen = textureFor(drawer, (now->tex0 & ~0x3C0000000ull) | (uint64_t)tall << 30, across, used, aimed);
         aimed = aimFor(drawer, at, width, format, bottom);
         picture = seen.name;
         how.program |= 1; how.isSmooth = now->tex1 >> 5 & 1;
@@ -310,6 +369,7 @@ static void flush(GsDraw *drawer) {
         frame.way[0] = (float)BITS(now->tex0, 35, 2); frame.way[1] = (float)BITS(now->tex0, 34, 1); frame.way[2] = (float)BITS(drawer->mode, 8, 1); frame.way[3] = how.isSmooth ? 0 : 1.0f / 256;
         for (int axis = 0; axis < 2; axis++) {
             uint32_t wrap = BITS(now->clamp, axis * 2, 2), size = axis ? down : across, least = BITS(now->clamp, axis ? 24 : 4, 10), most = BITS(now->clamp, axis ? 34 : 14, 10);
+            if (axis && used < down) { wrap = 1; size = used; }
             if (wrap == 1) { wrap = 2; least = 0; most = size - 1; }
             if (wrap == 0 && seen.isAim) { wrap = 3; least = size - 1; most = 0; }
             if (wrap == 0) how.isRepeated |= (uint8_t)(1 << axis);
@@ -321,7 +381,7 @@ static void flush(GsDraw *drawer) {
     Aim *aim = &drawer->aims[aimed];
     for (uint32_t y = top / pageDown(format) * pageDown(format); y < bottom; y += pageDown(format)) for (uint32_t x = left / 64 * 64; x < right; x += 64) {
         uint32_t page = pageOf(aim, x, y);
-        drawer->owners[page] = (int8_t)aimed;
+        if (drawer->wholes[page] != aimed) { memset(drawer->owners[page], aimed, GS_BLOCKS); drawer->wholes[page] = (int8_t)aimed; }
     }
 
     int isNew, times = drawer->times;
@@ -380,6 +440,9 @@ static void addCorner(GsDraw *drawer, const GsVertex *from, float x, float y, co
     int isPlace = drawer->mode >> 8 & 1;
     *to = (Corner){ x, y, (float)from->z * depth, isPlace ? from->u : from->s, isPlace ? from->v : from->t, from->q != 0 ? from->q : 1, from->fog, { 0 } };
     if (to->z > 1) to->z = 1;
+    float t = isPlace ? to->t : to->t / to->q;
+    if (!(t >= drawer->leastT)) drawer->leastT = t;
+    if (!(t <= drawer->mostT)) drawer->mostT = t;
     memcpy(to->color, colored->color, 4);
     if (x < drawer->least[0]) drawer->least[0] = x;
     if (y < drawer->least[1]) drawer->least[1] = y;
@@ -393,7 +456,7 @@ static void drawPrimitive(Gs *gs, void *context, int corners, const GsVertex *v,
     if (!drawer->cornerCount || drawer->cornerCount + 6 > MOST_CORNERS || mode != drawer->mode || gs->textureAlpha != drawer->textureAlpha || gs->fogColor != drawer->fogColor || memcmp(now, &drawer->context, sizeof *now)) {
         flush(drawer);
         drawer->context = *now; drawer->mode = mode; drawer->textureAlpha = gs->textureAlpha; drawer->fogColor = gs->fogColor;
-        drawer->least[0] = drawer->least[1] = 1e9f; drawer->most[0] = drawer->most[1] = -1e9f;
+        drawer->least[0] = drawer->least[1] = 1e9f; drawer->most[0] = drawer->most[1] = -1e9f; drawer->leastT = 1e9f; drawer->mostT = -1e9f;
     }
     uint32_t depthFormat = 0x30 | BITS(now->depth, 24, 4);
     float depth = depthFormat == Z32 ? 1.0f / 4294967296.0f : depthFormat == Z24 ? 1.0f / 16777216.0f : 1.0f / 65536.0f;
@@ -417,10 +480,22 @@ static void drawPrimitive(Gs *gs, void *context, int corners, const GsVertex *v,
 }
 static void settle(Gs *gs, void *context, const GsArea *area, int isWritten) {
     GsDraw *drawer = context;
-    uint32_t first;
-    int pages = gsPages(area, &first);
     flush(drawer);
-    for (int page = 0; page < pages; page++) { int owner = drawer->owners[(first + (uint32_t)page) % GS_PAGES]; if (owner >= 0) bring(drawer, owner); }
+    int number;
+    if (!isWritten) { while (ownersOf(drawer, area, -1, &number)) bring(drawer, number); return; }
+    if (!ownersOf(drawer, area, -1, &number)) return;
+    // What is written over whole blocks need not come back first; nor what is around a few pixels, which programs do not look at again.
+    uint32_t wide, high, right = (uint32_t)(area->x + area->across), bottom = (uint32_t)(area->y + area->down);
+    int isSmall = area->across * area->down <= 64;
+    gsBlockSize(area->format, &wide, &high);
+    for (uint32_t y = (uint32_t)area->y / high * high; y < bottom; y += high) for (uint32_t x = (uint32_t)area->x / wide * wide; x < right; x += wide) {
+        uint32_t block = gsBlock(area, x, y), page = block / GS_BLOCKS;
+        int8_t *owner = &drawer->owners[page][block % GS_BLOCKS];
+        if (*owner < 0) continue;
+        if (!isSmall && (x < (uint32_t)area->x || y < (uint32_t)area->y || x + wide > right || y + high > bottom)) { bring(drawer, *owner); continue; }
+        *owner = -1;
+        nameWhole(drawer, page);
+    }
 }
 
 // MARK: - What is shown
@@ -461,7 +536,7 @@ static void show(Gs *gs, void *context) {
         if (one->left + (int)one->across > right) right = one->left + (int)one->across;
         if (one->top + (int)one->down > bottom) bottom = one->top + (int)one->down;
     }
-    uint32_t mode = (uint32_t)gs->display[0], back = (uint32_t)gs->display[14];
+    uint32_t mode = (uint32_t)gs->showing[0], back = (uint32_t)gs->showing[14];
     f3Target(drawer->space, &(F3Target){ .clears = F3ClearColor | F3ClearDepth, .clearColor = { (float)(back & 255) / 255, (float)(back >> 8 & 255) / 255, (float)(back >> 16 & 255) / 255, 1 }, .depth = 1 });
     for (int number = 1; number >= 0; number--) {
         if (!is[number] || (number == 1 && mode >> 7 & 1 && is[0])) continue;
@@ -483,7 +558,7 @@ GsDraw *gsDrawOpen(Gs *gs, int width, int height, int scale, char *problem, size
     if (!drawer || !drawer->corners || !drawer->texels) { snprintf(problem, room, "There is not enough memory."); gsDrawClose(drawer); return NULL; }
     drawer->gs = gs; drawer->times = 1;
     drawer->width = drawer->wantedWidth = width; drawer->height = drawer->wantedHeight = height; drawer->scale = drawer->wantedScale = scale;
-    memset(drawer->owners, -1, sizeof drawer->owners);
+    memset(drawer->owners, -1, sizeof drawer->owners); memset(drawer->wholes, -1, sizeof drawer->wholes);
     drawer->space = f3Open(width, height, scale, 0);
     if (!drawer->space) { snprintf(problem, room, "This computer has no GPU that X51 knows."); gsDrawClose(drawer); return NULL; }
     for (int kind = 0; kind < 4; kind++) if (!(drawer->programs[kind] = makeProgram(drawer, kind, problem, room))) { gsDrawClose(drawer); return NULL; }
@@ -501,6 +576,7 @@ GsDraw *gsDrawOpen(Gs *gs, int width, int height, int scale, char *problem, size
 }
 void gsDrawClose(GsDraw *drawer) {
     if (!drawer) return;
+    if (drawer->gs) gsFinish(drawer->gs);
     if (drawer->gs && drawer->gs->drawer.context == drawer) drawer->gs->drawer = (GsDrawer){ 0 };
     if (drawer->space) f3Close(drawer->space);
     free(drawer->corners); free(drawer->texels); free(drawer);

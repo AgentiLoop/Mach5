@@ -17,6 +17,7 @@ typedef struct Ee {
     int hasNews;                        // an interrupt may be due
     uint64_t notBefore;                 // and it is not taken before then
     uint64_t cycles, until;             // until: eeRun goes back then; who makes it less wants to be looked at now
+    struct { uint32_t at, code; int isWaiting; uint64_t seen[33]; } loop;       // the last short one, and the registers when it began again
     const char *stopped;                // why it cannot go on
     uint32_t stoppedAt;
 

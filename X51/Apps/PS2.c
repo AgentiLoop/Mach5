@@ -144,6 +144,7 @@ static int openMachine(const char *rom, const char *path, char *problem, size_t 
     if (isGood) isGood = (drawer = gsDrawOpen(&machine->gs, 640, 480, 1, problem, room)) != NULL;
     if (!isGood) { closeMachine(); return 0; }
     machine->clock = time(NULL);
+    if (sysconf(_SC_NPROCESSORS_ONLN) > 1) gsStartThread(&machine->gs);
     ps2Reset(machine);
     return 1;
 }
@@ -384,6 +385,7 @@ static int check(const char *rom, long fields, const char *path) {
     uint64_t start = now();
     long field = 0;
     for (; field < fields && !machine->ee.stopped; field++) ps2RunField(machine);
+    gsFinish(&machine->gs);
     const Surface *shown = f3Show(gsDrawSpace(drawer), 1);
     uint32_t took = (uint32_t)((now() - start) / (uint64_t)(field ? field : 1)), sum = 2166136261u;
     F3Report report = f3Report(gsDrawSpace(drawer));

@@ -1,4 +1,5 @@
 #include <math.h>
+#include <stddef.h>
 #include "Vu.h"
 
 #define FT (code >> 16 & 31)
@@ -254,7 +255,6 @@ static void showFlags(Vu *vu) {
         vu->firstLater = (vu->firstLater + 1) & 7; vu->laterCount--;
     }
 }
-static void waitFor(Vu *vu, uint32_t number, uint32_t parts) { if (number && vu->ready[number] > vu->cycle && vu->written[number] & parts) vu->cycle = vu->ready[number]; }
 static void branch(Vu *vu, uint32_t to) { vu->branchAt = 2; vu->branchTo = to & vu->programMask; }
 static uint32_t asked(const Vu *vu, uint32_t number) { return vu->changed == (int)number && vu->changedAt + 1 >= vu->cycle ? vu->before : vu->i[number]; }
 
@@ -305,38 +305,125 @@ static int lower(Vu *vu, uint32_t code, uint32_t at) {
     } }
     return 0;
 }
+// Programs are looked at once: what each pair of instructions does is kept, and it holds as long as the same two are there.
+typedef int32_t Whole4 __attribute__((vector_size(16)));
+typedef float Float4 __attribute__((vector_size(16)));
+enum { DoesNothing, DoesAdd, DoesSubtract, DoesMultiply, DoesMultiplyAdd, DoesMultiplySubtract, DoesMost, DoesLeast, DoesOther };
+enum { LowNothing, LowLoad, LowStore, LowLoadOn, LowStoreOn, LowMove, LowTurn, LowAdd, LowOther };
+typedef struct {
+    Whole4 mask, lowMask;
+    uint32_t codes[2];
+    int32_t number;                             // of the second one: how far it is to its place, or what it adds
+    uint16_t second;                            // where the second factor is, in the structure
+    uint8_t isKnown, does, low, isSame, toSum, hasFlags, from, to, written, writtenLow, lowFrom, lowTo, whole, parts, lowParts, waitsQ, waitsP, isLast, isNumber, waitCount;
+    struct { uint8_t number, parts; } waits[4];
+} Pair;
+static Pair pairs[2][2048];
+
+static void waitFor(Pair *pair, uint32_t number, uint32_t parts) { if (number) { pair->waits[pair->waitCount].number = (uint8_t)number; pair->waits[pair->waitCount++].parts = (uint8_t)parts; } }
 // What it waits for, and which register of floats it writes: 0, none.
-static uint32_t prepareLower(Vu *vu, uint32_t code) {
+static uint32_t prepareLower(Pair *pair, uint32_t code) {
     uint32_t group = code >> 25, number = (code >> 4 & 0x7C) | (code & 3);
     if (group == 0x00) return FT;
-    if (group == 0x01) { waitFor(vu, FS, PARTS); return 0; }
+    if (group == 0x01) { waitFor(pair, FS, PARTS); return 0; }
     if (group != 0x40 || (code & 63) < 0x3C) return 0;
     switch (number) {
-    case 0x30: waitFor(vu, FS, PARTS); return FT;
-    case 0x31: waitFor(vu, FS, 15); return FT;
+    case 0x30: waitFor(pair, FS, PARTS); return FT;
+    case 0x31: waitFor(pair, FS, 15); return FT;
     case 0x34: case 0x36: case 0x3D: case 0x40: case 0x41: case 0x64: return FT;
-    case 0x35: case 0x37: waitFor(vu, FS, PARTS); return 0;
+    case 0x35: case 0x37: waitFor(pair, FS, PARTS); return 0;
     case 0x38: case 0x39: case 0x3A:
-        if (number != 0x39) waitFor(vu, FS, 8u >> FROM);
-        waitFor(vu, FT, 8u >> TO);
-        if (vu->qAt > vu->cycle) vu->cycle = vu->qAt;
+        if (number != 0x39) waitFor(pair, FS, 8u >> FROM);
+        waitFor(pair, FT, 8u >> TO);
+        pair->waitsQ = 1;
         return 0;
-    case 0x3B: if (vu->qAt > vu->cycle) vu->cycle = vu->qAt; return 0;
-    case 0x3C: case 0x42: case 0x43: waitFor(vu, FS, 8u >> FROM); return 0;
-    case 0x7B: if (vu->pAt > vu->cycle) vu->cycle = vu->pAt; return 0;
+    case 0x3B: pair->waitsQ = 1; return 0;
+    case 0x3C: case 0x42: case 0x43: waitFor(pair, FS, 8u >> FROM); return 0;
+    case 0x7B: pair->waitsP = 1; return 0;
     }
-    if (number >= 0x70) { waitFor(vu, FS, number < 0x78 ? 15 : 8u >> FROM); if (vu->pAt > vu->cycle) vu->cycle = vu->pAt; }
+    if (number >= 0x70) { waitFor(pair, FS, number < 0x78 ? 15 : 8u >> FROM); pair->waitsP = 1; }
     return 0;
 }
-static uint32_t prepareUpper(Vu *vu, uint32_t code) {
+static uint32_t prepareUpper(Pair *pair, uint32_t code) {
     uint32_t number = code & 63, isSpecial = number >= 0x3C;
     if (isSpecial) number = (code >> 4 & 0x7C) | (code & 3);
     if (isSpecial && number >= 0x2F) return 0;
-    if (isSpecial && number == 0x1F) { waitFor(vu, FS, 14); waitFor(vu, FT, 1); return 0; }
-    waitFor(vu, FS, number == 0x2E ? 14 : PARTS);
+    if (isSpecial && number == 0x1F) { waitFor(pair, FS, 14); waitFor(pair, FT, 1); return 0; }
+    waitFor(pair, FS, number == 0x2E ? 14 : PARTS);
     if (isSpecial && ((number >= 0x10 && number < 0x18) || number == 0x1D)) return FT;
-    if (number < 0x1C) waitFor(vu, FT, 8u >> (number & 3)); else if (number >= 0x28) waitFor(vu, FT, number == 0x2E ? 14 : PARTS);
+    if (number < 0x1C) waitFor(pair, FT, 8u >> (number & 3)); else if (number >= 0x28) waitFor(pair, FT, number == 0x2E ? 14 : PARTS);
     return isSpecial ? 0 : FD;
+}
+static Whole4 maskOf(uint32_t code) { return (Whole4){ -(int32_t)(PARTS >> 3 & 1), -(int32_t)(PARTS >> 2 & 1), -(int32_t)(PARTS >> 1 & 1), -(int32_t)(PARTS & 1) }; }
+static void learnUpper(Pair *pair, uint32_t code) {
+    static const uint8_t broadcasts[7] = { DoesAdd, DoesSubtract, DoesMultiplyAdd, DoesMultiplySubtract, DoesMost, DoesLeast, DoesMultiply };
+    static const uint8_t ones[4] = { DoesAdd, DoesMultiplyAdd, DoesSubtract, DoesMultiplySubtract };
+    uint32_t number = code & 63, isSpecial = number >= 0x3C;
+    if (isSpecial) number = (code >> 4 & 0x7C) | (code & 3);
+    pair->does = DoesOther; pair->mask = maskOf(code); pair->parts = PARTS; pair->toSum = (uint8_t)isSpecial; pair->from = FS; pair->to = FD; pair->isSame = 1;
+    // These say something about their result, or about more than that.
+    pair->hasFlags = !(isSpecial && ((number >= 0x10 && number < 0x18) || number == 0x1D || number >= 0x2F));
+    if (isSpecial && number == 0x2F) { pair->does = DoesNothing; return; }
+    if (isSpecial && number >= 0x10 && number < 0x18) return;
+    if (number < 0x1C) { pair->does = broadcasts[number >> 2]; pair->second = (uint16_t)(offsetof(Vu, f) + FT * 16 + (number & 3) * 4); }
+    else if (number == 0x1C || number == 0x1E) { pair->does = DoesMultiply; pair->second = number == 0x1C ? offsetof(Vu, q) : offsetof(Vu, immediate); }
+    else if (isSpecial && number < 0x20) return;
+    else if (number < 0x20) { pair->does = number == 0x1D ? DoesMost : DoesLeast; pair->second = offsetof(Vu, immediate); }
+    else if (number < 0x28) { pair->does = ones[(number & 1) | (number >> 1 & 2)]; pair->second = number & 2 ? offsetof(Vu, immediate) : offsetof(Vu, q); }
+    else if (number < 0x30 && number != 0x2E && !(isSpecial && number == 0x2B)) {
+        static const uint8_t wholes[8] = { DoesAdd, DoesMultiplyAdd, DoesMultiply, DoesMost, DoesSubtract, DoesMultiplySubtract, DoesOther, DoesLeast };
+        pair->does = wholes[number - 0x28]; pair->second = (uint16_t)(offsetof(Vu, f) + FT * 16); pair->isSame = 0;
+    }
+    if (pair->does == DoesMost || pair->does == DoesLeast) pair->hasFlags = 0;
+}
+static void learnLower(Pair *pair, uint32_t code, int isVu1) {
+    uint32_t group = code >> 25, number = (code >> 4 & 0x7C) | (code & 3);
+    int32_t offset = (int32_t)(code << 21) >> 21;
+    pair->low = LowOther; pair->lowMask = maskOf(code); pair->lowParts = PARTS; pair->number = offset;
+    if (code == 0x8000033C) { pair->low = LowNothing; return; }
+    if (group == 0x08 || group == 0x09) { pair->low = LowAdd; pair->lowTo = IT; pair->lowFrom = IS; pair->number = (int32_t)((code & 0x7FF) | (code >> 10 & 0x7800)); if (group == 0x09) pair->number = -pair->number; return; }
+    if (group == 0x40 && (code & 63) >= 0x3C && (number == 0x30 || number == 0x31)) { pair->low = !FT ? LowNothing : number == 0x30 ? LowMove : LowTurn; pair->lowFrom = FS; pair->lowTo = FT; return; }
+    if (!isVu1) return;                         // whose memory is all there is at its places
+    if (group == 0x00) { pair->low = FT ? LowLoad : LowNothing; pair->whole = IS; pair->lowTo = FT; }
+    else if (group == 0x01) { pair->low = LowStore; pair->whole = IT; pair->lowFrom = FS; }
+    else if (group == 0x40 && (code & 63) >= 0x3C && number == 0x34 && FT) { pair->low = LowLoadOn; pair->whole = IS; pair->lowTo = FT; }
+    else if (group == 0x40 && (code & 63) >= 0x3C && number == 0x35) { pair->low = LowStoreOn; pair->whole = IT; pair->lowFrom = FS; }
+}
+static void learn(Pair *pair, const uint32_t codes[2], int isVu1) {
+    memset(pair, 0, sizeof *pair);
+    pair->codes[0] = codes[0]; pair->codes[1] = codes[1]; pair->isKnown = 1;
+    pair->isLast = codes[1] >> 30 & 1; pair->isNumber = codes[1] >> 31;
+    pair->written = (uint8_t)prepareUpper(pair, codes[1]);
+    learnUpper(pair, codes[1]);
+    if (pair->isNumber) return;
+    pair->writtenLow = (uint8_t)prepareLower(pair, codes[0]);
+    learnLower(pair, codes[0], isVu1);
+}
+
+static inline Whole4 wholesAt(const void *place) { Whole4 value; memcpy(&value, place, 16); return value; }
+static inline Whole4 chosen(Whole4 mask, Whole4 yes, Whole4 no) { return (yes & mask) | (no & ~mask); }
+static inline Whole4 bounded(Whole4 bits) { // as ps2Float: neither infinity nor no number
+    const Whole4 most = { 0x7F7FFFFF, 0x7F7FFFFF, 0x7F7FFFFF, 0x7F7FFFFF };
+    Whole4 size = bits & 0x7FFFFFFF;
+    return chosen(size > most, most, size) | (bits & (int32_t)0x80000000);
+}
+static inline uint32_t flagsOf(Whole4 bits, Whole4 mask) { // zeros and signs; the computer rounds so that nothing becomes too large, and has no smaller ones than there are
+    const Whole4 zeros = { 8, 4, 2, 1 }, signs = { 128, 64, 32, 16 };
+    Whole4 flags = ((((bits & 0x7FFFFFFF) == 0) & zeros) | ((bits < 0) & signs)) & mask;
+#ifdef __aarch64__
+    return (uint32_t)__builtin_reduce_add(flags);
+#else
+    return (uint32_t)(flags[0] + flags[1] + flags[2] + flags[3]);
+#endif
+}
+static inline Whole4 inOrder(Whole4 bits) { return bits ^ (bits >> 31 & 0x7FFFFFFF); }
+static void noteFlags(Vu *vu) {
+    if (vu->laterCount == 8) { // the first of eight is long over
+        vu->seenMac = vu->later[vu->firstLater].mac; vu->seenStatus = vu->later[vu->firstLater].status; vu->seenClip = vu->later[vu->firstLater].clip;
+        vu->firstLater = (vu->firstLater + 1) & 7; vu->laterCount--;
+    }
+    uint32_t place = (vu->firstLater + vu->laterCount++) & 7;
+    vu->later[place].at = vu->cycle + 4; vu->later[place].mac = vu->mac; vu->later[place].status = vu->status; vu->later[place].clip = vu->clip;
 }
 
 void vuStart(Vu *vu, uint32_t place) { vu->pc = place * 8 & vu->programMask; vu->isRunning = 1; vu->branchAt = 0; }
@@ -348,36 +435,87 @@ int vuRun(Vu *vu, uint64_t most) {
     vu->seenMac = vu->mac; vu->seenStatus = vu->status; vu->seenClip = vu->clip; vu->laterCount = 0;
     while (vu->cycle < last || isEnding) {
         uint32_t at = vu->pc, codes[2];
+        Pair *pair = &pairs[vu->isVu1][at / 8];
         memcpy(codes, vu->program + at, 8);
+        if (!pair->isKnown || pair->codes[0] != codes[0] || pair->codes[1] != codes[1]) learn(pair, codes, vu->isVu1);
         vu->pc = (at + 8) & vu->programMask;
-        uint32_t code = codes[1], first = codes[0];
-        int hasLower = !(code & 0x80000000u);
-        uint32_t written = prepareUpper(vu, code), writtenLower = hasLower ? prepareLower(vu, first) : 0;
-        if (vu->qAt && vu->qAt <= vu->cycle) { vu->q = vu->nextQ; vu->qAt = 0; }
-        if (vu->pAt && vu->pAt <= vu->cycle) { vu->p = vu->nextP; vu->pAt = 0; }
-        showFlags(vu);
-        // Both see what was there before; where both write the same, the first one counts.
-        uint32_t mac = vu->mac, status = vu->status, clip = vu->clip;
-        const Quad old = vu->f[written];
-        if (!upper(vu, code)) vu->unknown = "a VU's calculation";
-        if (vu->mac != mac || vu->status != status || vu->clip != clip || (code & 63) < 0x10 || vu->laterCount) {
-            uint32_t place = (vu->firstLater + vu->laterCount) & 7;
-            if (vu->laterCount == 8) { vu->firstLater = (vu->firstLater + 1) & 7; vu->laterCount--; }
-            vu->later[place].at = vu->cycle + 4; vu->later[place].mac = vu->mac; vu->later[place].status = vu->status; vu->later[place].clip = vu->clip;
-            vu->laterCount++;
+        uint64_t cycle = vu->cycle;
+        for (uint32_t index = 0; index < pair->waitCount; index++) {
+            uint32_t number = pair->waits[index].number;
+            if (vu->ready[number] > cycle && vu->written[number] & pair->waits[index].parts) cycle = vu->ready[number];
         }
-        if (hasLower) {
-            const Quad made = vu->f[written];
-            if (written) vu->f[written] = old;
-            if (first != 0x8000033C && !lower(vu, first, at)) vu->unknown = "a VU's instruction";
-            if (written) vu->f[written] = made;
-        } else vu->immediate = first;
-        if (writtenLower) { vu->ready[writtenLower] = vu->cycle + 4; vu->written[writtenLower] = first >> 21 & 15; }
-        if (written) { vu->ready[written] = vu->cycle + 4; vu->written[written] = code >> 21 & 15; }
+        if (pair->waitsQ && vu->qAt > cycle) cycle = vu->qAt;
+        if (pair->waitsP && vu->pAt > cycle) cycle = vu->pAt;
+        vu->cycle = cycle;
+        if (vu->qAt && vu->qAt <= cycle) { vu->q = vu->nextQ; vu->qAt = 0; }
+        if (vu->pAt && vu->pAt <= cycle) { vu->p = vu->nextP; vu->pAt = 0; }
+
+        // Both see what was there before; where both write the same, the first one counts.
+        Whole4 made = { 0, 0, 0, 0 };
+        if (pair->does == DoesOther) {
+            const Quad old = vu->f[pair->written];
+            if (!upper(vu, codes[1])) vu->unknown = "a VU's calculation";
+            made = wholesAt(&vu->f[pair->written]);
+            if (pair->written) vu->f[pair->written] = old;
+        } else if (pair->does) {
+            Whole4 one = wholesAt(&vu->f[pair->from]), two, result;
+            const uint8_t *second = (const uint8_t *)vu + pair->second;
+            if (pair->isSame) { int32_t value; memcpy(&value, second, 4); two = (Whole4){ value, value, value, value }; } else two = wholesAt(second);
+            if (pair->does == DoesMost) result = chosen(inOrder(one) > inOrder(two), one, two);
+            else if (pair->does == DoesLeast) result = chosen(inOrder(one) > inOrder(two), two, one);
+            else {
+                Float4 a = (Float4)bounded(one), b = (Float4)bounded(two), sum = (Float4)wholesAt(&vu->accumulator), value;
+                switch (pair->does) {
+                case DoesAdd: value = a + b; break;
+                case DoesSubtract: value = a - b; break;
+                case DoesMultiply: value = a * b; break;
+                case DoesMultiplyAdd: value = a * b; value = sum + value; break;
+                default: value = a * b; value = sum - value; break;
+                }
+                result = bounded((Whole4)value);
+                setFlags(vu, flagsOf(result, pair->mask));
+            }
+            if (pair->toSum) { result = chosen(pair->mask, result, wholesAt(&vu->accumulator)); memcpy(&vu->accumulator, &result, 16); }
+            else made = chosen(pair->mask, result, wholesAt(&vu->f[pair->to]));
+        }
+        if (pair->hasFlags) noteFlags(vu);
+        switch (pair->low) {
+        case LowNothing: break;
+        case LowLoad: case LowLoadOn: {
+            uint32_t place = vu->i[pair->whole] + (pair->low == LowLoad ? (uint32_t)pair->number : 0);
+            Whole4 value = chosen(pair->lowMask, wholesAt(vu->memory + (place * 16 & vu->memoryMask)), wholesAt(&vu->f[pair->lowTo]));
+            memcpy(&vu->f[pair->lowTo], &value, 16);
+            if (pair->low == LowLoadOn) setWhole(vu, pair->whole, place + 1);
+            break;
+        }
+        case LowStore: case LowStoreOn: {
+            uint32_t place = vu->i[pair->whole] + (pair->low == LowStore ? (uint32_t)pair->number : 0);
+            uint8_t *to = vu->memory + (place * 16 & vu->memoryMask);
+            Whole4 value = chosen(pair->lowMask, wholesAt(&vu->f[pair->lowFrom]), wholesAt(to));
+            memcpy(to, &value, 16);
+            if (pair->low == LowStoreOn) setWhole(vu, pair->whole, place + 1);
+            break;
+        }
+        case LowMove: case LowTurn: {
+            Whole4 value = wholesAt(&vu->f[pair->lowFrom]);
+            if (pair->low == LowTurn) value = (Whole4){ value[1], value[2], value[3], value[0] };
+            value = chosen(pair->lowMask, value, wholesAt(&vu->f[pair->lowTo]));
+            memcpy(&vu->f[pair->lowTo], &value, 16);
+            break;
+        }
+        case LowAdd: setWhole(vu, pair->lowTo, vu->i[pair->lowFrom] + (uint32_t)pair->number); break;
+        default:
+            if (codes[0] >> 28 <= 3) showFlags(vu);     // those that ask for them
+            if (!lower(vu, codes[0], at)) vu->unknown = "a VU's instruction";
+        }
+        if (pair->isNumber) vu->immediate = codes[0];
+        if (pair->written) memcpy(&vu->f[pair->written], &made, 16);
+        if (pair->writtenLow) { vu->ready[pair->writtenLow] = vu->cycle + 4; vu->written[pair->writtenLow] = pair->lowParts; }
+        if (pair->written) { vu->ready[pair->written] = vu->cycle + 4; vu->written[pair->written] = pair->parts; }
         vu->cycle++;
         if (vu->branchAt && --vu->branchAt == 0) vu->pc = vu->branchTo;
         if (isEnding) { vu->isRunning = 0; break; }
-        if (code & 0x40000000u) isEnding = 1;
+        isEnding = pair->isLast;
     }
     // What is not finished yet is, before anybody looks.
     if (!vu->isRunning) { if (vu->qAt) { vu->q = vu->nextQ; vu->qAt = 0; } if (vu->pAt) { vu->p = vu->nextP; vu->pAt = 0; } }

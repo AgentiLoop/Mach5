@@ -101,6 +101,14 @@ int gsPages(const GsArea *area, uint32_t *first) {
     int count = (int)((area->at + end * 32 + 31) / 32 - *first) + 1;
     return count > (int)GS_PAGES ? (int)GS_PAGES : count;
 }
+void gsBlockSize(uint32_t format, uint32_t *across, uint32_t *down) {
+    int layout = layoutOf(format);
+    *across = layout <= Like32Z ? 8 : layout == Like4 ? 32 : 16; *down = layout < Like8 ? 8 : 16;
+}
+uint32_t gsBlock(const GsArea *area, uint32_t x, uint32_t y) {
+    int layout = layoutOf(area->format);
+    return (uint32_t)((uint64_t)placeOf(layout, area->at, area->width, x, y) >> (layout <= Like32Z ? 6 : layout < Like8 ? 7 : layout == Like8 ? 8 : 9)) % (GS_PAGES * GS_BLOCKS);
+}
 static void settle(Gs *gs, const GsArea *area, int isWritten) {
     if (area->across <= 0 || area->down <= 0) return;
     if (gs->drawer.settle) gs->drawer.settle(gs, gs->drawer.context, area, isWritten);
@@ -162,7 +170,8 @@ void gsTexture(const Gs *gs, uint64_t tex0, uint32_t width, uint32_t height, uin
 
 uint64_t gsContent(const Gs *gs, uint32_t at, uint32_t width, uint32_t format, uint32_t across, uint32_t down) {
     int layout = layoutOf(format), bits = gsBits(format);
-    uint32_t wide = layout <= Like32Z ? 8 : layout == Like4 ? 32 : 16, high = layout < Like8 ? 8 : 16;
+    uint32_t wide, high;
+    gsBlockSize(format, &wide, &high);
     uint64_t sums[4] = { 1, 2, 3, 4 };
     for (uint32_t y = 0; y < down; y += high) for (uint32_t x = 0; x < across; x += wide) { // block by block
         const uint8_t *from = gs->memory + ((uint64_t)placeOf(layout, at, width, x, y) * (uint32_t)bits / 8 & (GS_MEMORY - 256));
@@ -220,6 +229,7 @@ void gsImage(Gs *gs, const uint8_t *bytes, uint32_t count) {
     }
 }
 void gsDownload(Gs *gs, uint8_t *bytes, uint32_t count) {
+    gsFinish(gs);
     memset(bytes, 0, count);
     if (!gs->isCopying || BITS(gs->copyWay, 0, 2) != 1) return;
     uint32_t at = BITS(gs->copyPlace, 0, 14), width = BITS(gs->copyPlace, 16, 6), format = BITS(gs->copyPlace, 24, 6), left = BITS(gs->copyFrom, 0, 11), top = BITS(gs->copyFrom, 16, 11), size = (uint32_t)bitsOf(format) / 8;
@@ -307,6 +317,10 @@ void gsWrite(Gs *gs, uint32_t number, uint64_t value) {
     case 0x52: gs->copySize = value; break;
     case 0x53: gs->copyWay = value; startCopy(gs); break;
     case 0x54: gsImage(gs, (const uint8_t *)&value, 8); break;
+    }
+}
+void gsSignal(Gs *gs, uint32_t number, uint64_t value) {
+    switch (number) {
     case 0x60: { uint32_t mask = (uint32_t)(value >> 32); gs->labels = (gs->labels & ~(uint64_t)mask) | ((uint32_t)value & mask); raise(gs, 1); break; }
     case 0x61: raise(gs, 2); break;
     case 0x62: { uint64_t mask = value & 0xFFFFFFFF00000000ull; gs->labels = (gs->labels & ~mask) | (value << 32 & mask); break; }
@@ -340,7 +354,7 @@ uint64_t gsReadControl(Gs *gs, uint32_t address) {
 }
 void gsWriteControl(Gs *gs, uint32_t address, uint64_t value) {
     switch (address & 0x13F0) {
-    case 0x1000: gs->status &= ~(value & 0x1F); if (value & 0x200) gsReset(gs); return;
+    case 0x1000: gs->status &= ~(value & 0x1F); if (value & 0x200) { gsFinish(gs); gsReset(gs); } return;
     case 0x1010: {
         uint64_t before = gs->mask;
         gs->mask = value & 0x7F00;
@@ -353,11 +367,11 @@ void gsWriteControl(Gs *gs, uint32_t address, uint64_t value) {
     if (!(address & 0x1000) && (address >> 4 & 0xF) < 15) gs->display[address >> 4 & 0xF] = value;
 }
 int gsShown(const Gs *gs, int circuit, GsShown *shown) {
-    uint64_t frame = gs->display[circuit ? 9 : 7], place = gs->display[circuit ? 10 : 8];
-    if (!(gs->display[0] >> circuit & 1)) return 0;
+    uint64_t frame = gs->showing[circuit ? 9 : 7], place = gs->showing[circuit ? 10 : 8];
+    if (!(gs->showing[0] >> circuit & 1)) return 0;
     uint32_t across = BITS(place, 23, 4) + 1, down = BITS(place, 27, 2) + 1;
     *shown = (GsShown){ .at = BITS(frame, 0, 9) * 32, .width = BITS(frame, 9, 6), .format = BITS(frame, 15, 5), .x = BITS(frame, 32, 11), .y = BITS(frame, 43, 11), .across = (BITS(place, 32, 12) + 1) / across, .down = (BITS(place, 44, 11) + 1) / down, .left = (int)(BITS(place, 0, 12) / across), .top = (int)(BITS(place, 12, 11) / down) };
-    if ((gs->display[2] & 3) == 3) { shown->down /= 2; shown->top /= 2; }      // each field has all of the lines that there are
+    if ((gs->showing[2] & 3) == 3) { shown->down /= 2; shown->top /= 2; }      // each field has all of the lines that there are
     return shown->width && shown->across && shown->down;
 }
 
@@ -376,4 +390,4 @@ int gsOpen(Gs *gs) {
     gsReset(gs);
     return 1;
 }
-void gsClose(Gs *gs) { free(gs->memory); gs->memory = NULL; }
+void gsClose(Gs *gs) { gsStopThread(gs); free(gs->memory); gs->memory = NULL; }

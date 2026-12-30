@@ -181,7 +181,7 @@ static void talk(Ps2 *machine) { // all orders one after the other
         if (from + size > sizeof machine->sio.in || machine->sio.outCount + room > sizeof machine->sio.out) break;
         const uint8_t *in = machine->sio.in + from;
         uint8_t *out = machine->sio.out + machine->sio.outCount;
-        if (port < 2 && size && in[0] == 1 && machine->pads[port].isThere) answerPad(machine, (int)port, in, size, out); else { isMissing |= 1u << port; memset(out, 0xFF, answered < room ? answered : room); }
+        if (port < 2 && size && in[0] == 1 && machine->pads[port].isThere) answerPad(machine, (int)port, in, size, out); else if (port == 2 && machine->hasCard && size && size <= room && in[0] == 0x81) cardAnswer(machine, in, size, out); else { isMissing |= 1u << port; memset(out, 0xFF, answered < room ? answered : room); }
         from += machine->sio.chunk ? machine->sio.chunk : size; machine->sio.outCount += room;
     }
     machine->sio.answers[0] = 0x1100 | (isMissing & 3) << 16 | (isMissing ? 0xC000 : 0); machine->sio.answers[1] = 0xF; machine->sio.answers[2] = 0;     // from bit 16 on: at which port nobody has answered
@@ -339,6 +339,7 @@ void sideReset(Ps2 *machine) {
     memset(machine->sideTimers, 0, sizeof machine->sideTimers); machine->sideTimersAt = 0;
     memset(machine->sideRegisters, 0, sizeof machine->sideRegisters); memset(machine->scratchSide, 0, sizeof machine->scratchSide);
     memset(&machine->sio, 0, sizeof machine->sio); memset(machine->padStates, 0, sizeof machine->padStates);
+    machine->cardState.at = 0; machine->cardState.ending = 0x55;
 }
 #define SAMPLE_CYCLES (PS2_CLOCK / 8 / SPU_RATE)
 void sideRun(Ps2 *machine) {

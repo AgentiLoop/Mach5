@@ -21,25 +21,26 @@ uint32_t ps2Gif(Ps2 *machine, int path, const uint8_t *quads, uint32_t count) {
             one->left = quad[0] & 0x7FFF; one->isLast = quad[0] >> 15 & 1; one->way = quad[0] >> 58 & 3;
             one->nameCount = quad[0] >> 60 ? (uint32_t)(quad[0] >> 60) : 16; one->names = quad[1]; one->name = 0;
             machine->gifActive = path;
-            if (one->left) {
-                gs->color = (gs->color & 0xFFFFFFFFu) | 0x3F80000000000000ull;
-                if (quad[0] >> 46 & 1 && one->way == 0) gsWrite(gs, 0, quad[0] >> 47 & 0x7FF);
-            }
-        } else if (one->way == 0) {
-            used++;
-            gsPacked(gs, one->names >> one->name * 4 & 15, quad);
-            if (++one->name == one->nameCount) { one->name = 0; one->left--; }
-        } else if (one->way == 1) {
-            used++;
-            for (int half = 0; half < 2 && one->left; half++) {
-                uint32_t name = one->names >> one->name * 4 & 15;
-                if (name < 14) gsWrite(gs, name, quad[half]);
-                if (++one->name == one->nameCount) { one->name = 0; one->left--; }
-            }
+            if (one->left) gsDo(gs, &(GsRecord){ .kind = GsStart, .value = quad[0] >> 46 & 1 && one->way == 0 ? (quad[0] >> 47 & 0x7FF) | 1ull << 63 : 0 }, NULL);
         } else {
-            uint32_t some = count - used < one->left ? count - used : one->left;
-            gsImage(gs, quads + used * 16, some * 16);
-            used += some; one->left -= some;
+            // As much as there is of it, in one piece.
+            uint64_t registers = (uint64_t)one->left * one->nameCount - one->name, wanted = one->way == 0 ? registers : one->way == 1 ? (registers + 1) / 2 : one->left;
+            uint32_t some = count - used < wanted ? count - used : (uint32_t)wanted;
+            const uint8_t *data = quads + used * 16;
+            GsRecord record = { one->way == 0 ? GsPackedRun : one->way == 1 ? GsListRun : GsImageRun, some, one->name, one->nameCount, one->names, 0 };
+            if (one->way >= 2) one->left -= some;
+            else {
+                uint64_t passed = one->way == 0 ? some : some * 2 < registers ? some * 2 : registers;
+                record.value = passed;
+                for (uint32_t index = 0, name = one->name; one->way == 0 && index < some; index++) { // what is for the main processor
+                    if ((one->names >> name * 4 & 15) == 0xE) { memcpy(quad, data + index * 16, 16); if ((quad[1] & 0xFF) >= 0x60 && (quad[1] & 0xFF) <= 0x62) gsSignal(gs, quad[1] & 0xFF, quad[0]); }
+                    if (++name == one->nameCount) name = 0;
+                }
+                passed += one->name;
+                one->left -= (uint32_t)(passed / one->nameCount); one->name = (uint32_t)(passed % one->nameCount);
+            }
+            gsDo(gs, &record, data);
+            used += some;
         }
         if (!one->left && one->isLast) { machine->gifActive = 0; if (path == 1) return used; }
     }

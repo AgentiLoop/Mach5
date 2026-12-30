@@ -128,6 +128,7 @@ static void sideOrder(Ps2 *machine, uint8_t command) {
         break;
     }
     case 0x43: break;
+    case 0x84: case 0x85: count = 9; break;             // what a memory card has to show, which ours need not
     }
     machine->drive.sideCommand = command; machine->drive.sideAnswerCount = count; machine->drive.sideAnswerAt = 0; machine->drive.sideGivenCount = 0;
 }

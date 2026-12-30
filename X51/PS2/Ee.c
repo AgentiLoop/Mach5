@@ -19,7 +19,7 @@ void eeReset(Ee *cpu) {
     cpu->pc = 0xBFC00000u; cpu->next = cpu->pc + 4;
     cpu->sa = cpu->accumulator = 0; cpu->floatControl = 0x01000001;
     cpu->cop0[Status] = 0x70400004; cpu->cop0[Revision] = 0x2E20; cpu->cop0[Config] = 0x440; cpu->cop0[Random] = 47;
-    cpu->isSlot = cpu->hasNews = 0; cpu->cycles = cpu->notBefore = 0; cpu->stopped = NULL;
+    cpu->isSlot = cpu->hasNews = 0; memset(&cpu->loop, 0, sizeof cpu->loop); cpu->cycles = cpu->notBefore = 0; cpu->stopped = NULL;
 }
 
 static void stop(Ee *cpu, uint32_t at, const char *why) { if (!cpu->stopped) { cpu->stopped = why; cpu->stoppedAt = at; } }
@@ -354,9 +354,32 @@ static int vectors(Ee *cpu, uint32_t code) {
 // MARK: - The others
 
 #define JUMP(to) do { cpu->next = (to); cpu->isSlot = 1; } while (0)
-#define BRANCH(isTaken) do { if (isTaken) cpu->next = at + 4 + ((uint32_t)IMMEDIATE << 2); cpu->isSlot = 1; } while (0)
+#define BRANCH(isTaken) do { if (isTaken) { cpu->next = at + 4 + ((uint32_t)IMMEDIATE << 2); if (IMMEDIATE < 0 && IMMEDIATE >= -16) lookForLoop(cpu, at, code, cpu->next); } cpu->isSlot = 1; } while (0)
 #define BRANCH_LIKELY(isTaken) do { if (isTaken) BRANCH(1); else { cpu->pc = cpu->next; cpu->next += 4; } } while (0)
 #define RESULT(place, value) do { uint64_t result = (value); if (place) cpu->r[place].d[0] = result; } while (0)
+
+// Programs wait in short loops that only look at something. Where all registers are as they were one round before, and nothing was
+// written, it goes on like that until somebody else does something, which is not before eeRun ends: the time until then is over at once.
+static int onlyLooks(Ee *cpu, uint32_t from, uint32_t to) { // to: the jump back, which has one more instruction behind it
+    for (uint32_t at = from; at <= to + 4; at += 4) {
+        const uint8_t *page = cpu->reads[at >> 16];
+        uint32_t code;
+        if (!page) return 0;
+        memcpy(&code, page + (at & 0xFFFC), 4);
+        uint32_t group = code >> 26, number = code & 63;
+        if (at == to) continue;
+        if (group == 0 ? !(number < 8 || number == 0x0F || (number >= 0x20 && number < 0x28) || (number >= 0x2A && number < 0x30) || number >= 0x38) : !((group >= 8 && group < 16) || (group >= 0x20 && group < 0x28) || group == 0x37)) return 0;
+    }
+    return 1;
+}
+static void lookForLoop(Ee *cpu, uint32_t at, uint32_t code, uint32_t to) {
+    if (cpu->loop.at != at || cpu->loop.code != code) { cpu->loop.at = at; cpu->loop.code = code; cpu->loop.isWaiting = onlyLooks(cpu, to, at); cpu->loop.seen[0] = 1; }
+    if (!cpu->loop.isWaiting) return;
+    uint64_t change = cpu->loop.seen[0];
+    cpu->loop.seen[0] = 0;
+    for (int number = 1; number < 32; number++) { change |= cpu->loop.seen[number] ^ cpu->r[number].d[0]; cpu->loop.seen[number] = cpu->r[number].d[0]; }
+    if (!change && !cpu->hasNews && cpu->cycles < cpu->until) cpu->cycles = cpu->until - EE_CYCLES;
+}
 
 static void step(Ee *cpu) {
     uint32_t at = cpu->pc;
@@ -444,7 +467,7 @@ static void step(Ee *cpu) {
         default: except(cpu, 10, at, isSlot); break;
         } break;
     }
-    case 0x02: JUMP(((at + 4) & 0xF0000000u) | (code & 0x3FFFFFF) << 2); break;
+    case 0x02: { uint32_t to = ((at + 4) & 0xF0000000u) | (code & 0x3FFFFFF) << 2; JUMP(to); if (to <= at && at - to <= 64) lookForLoop(cpu, at, code, to); break; }
     case 0x03: cpu->r[31].d[0] = at + 8; JUMP(((at + 4) & 0xF0000000u) | (code & 0x3FFFFFF) << 2); break;
     case 0x04: BRANCH(S.d[0] == T.d[0]); break;
     case 0x05: BRANCH(S.d[0] != T.d[0]); break;
