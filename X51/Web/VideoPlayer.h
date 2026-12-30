@@ -159,7 +159,7 @@ static inline int finishVideoPlayerInput(VideoPlayer *player) {
 static inline int clockVideoPlayer(VideoPlayer *player, double now) {
     if (!player || (!player->opened && !player->streaming) || player->failed || !isfinite(now) || now < player->anchor) return 0;
     if (!player->paused && !player->ended && !player->reanchor) {
-        player->position = fmin(player->duration, player->position + now - player->anchor);
+        player->position = fmin(player->duration, player->position + (now - player->anchor));
     }
     player->reanchor = 0;
     player->anchor = now;
