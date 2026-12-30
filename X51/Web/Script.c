@@ -1213,22 +1213,22 @@ ASK(recallFor) {
     free(bytes);
     return result;
 }
-ASK(cookies) { Buffer text = { 0 }; HOST->cookies(&text); return bufferToText(context, &text); }
+ASK(cookies) { Buffer text = { 0 }; Scripts *scripts = scriptsOf(context); if (HOST->cookiesAt) HOST->cookiesAt(scripts->address, &text); else if (HOST->cookies) HOST->cookies(&text); return bufferToText(context, &text); }
 enum { TakeCookie, SayText, AskText, NoteText };
 static JSValue passText(JSContext *context, JSValueConst this, int count, JSValueConst *values, int what) {
     Scripts *scripts = scriptsOf(context);
     const char *text = textOf(context, values[0]);
     int answer = 0;
     if (!text) return JS_EXCEPTION;
-    if (what == TakeCookie) scripts->host.takeCookie(text);
+    if (what == TakeCookie) { if (HOST->takeCookieAt) HOST->takeCookieAt(scripts->address, text); else if (HOST->takeCookie) HOST->takeCookie(text); }
     if (what == SayText) scripts->host.say(text);
     if (what == AskText) { answer = scripts->host.ask(text); scripts->start = scripts->host.milliseconds(); }
     if (what == NoteText) scripts->host.note(text);
     JS_FreeCString(context, text);
     return what == AskText ? JS_NewBool(context, answer) : JS_UNDEFINED;
 }
-ASK(readStore) { Buffer text = { 0 }; HOST->readStore(&text); return bufferToText(context, &text); }
-ASK(writeStore) { size_t length; const char *text = JS_ToCStringLen(context, &length, values[0]); if (!text) return JS_EXCEPTION; HOST->writeStore(text, length); JS_FreeCString(context, text); return JS_UNDEFINED; }
+ASK(readStore) { Buffer text = { 0 }; Scripts *scripts = scriptsOf(context); if (HOST->readStoreAt) HOST->readStoreAt(scripts->address, &text); else if (HOST->readStore) HOST->readStore(&text); return bufferToText(context, &text); }
+ASK(writeStore) { size_t length; const char *text = JS_ToCStringLen(context, &length, values[0]); if (!text) return JS_EXCEPTION; Scripts *scripts = scriptsOf(context); if (HOST->writeStoreAt) HOST->writeStoreAt(scripts->address, text, length); else if (HOST->writeStore) HOST->writeStore(text, length); JS_FreeCString(context, text); return JS_UNDEFINED; }
 ASK(encode) { size_t length; const char *text = JS_ToCStringLen(context, &length, values[0]); if (!text) return JS_EXCEPTION; JSValue bytes = JS_NewUint8ArrayCopy(context, (const uint8_t *)text, length); JS_FreeCString(context, text); return bytes; }
 ASK(decode) {
     size_t length;
