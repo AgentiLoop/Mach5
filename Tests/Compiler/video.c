@@ -388,6 +388,102 @@ static void checkLongStreamingPlayback(const uint8_t *bytes, size_t length, void
         if (prefetch) puts("guest long prefetch: 96 fragments, 288 exact pictures, stable dual buffers, full/partial swaps, cleanup OK");
         else puts("guest long stream: 96 fragments, 288 exact pictures, stable buffers, bounded queues, starvation, cleanup OK");
     }
+    // Exercise the actual mailbox, worker thread and presentation-context transfer path.
+    CHECK(appendMp4Stream(&parser, bytes, length, &first) == 1);
+    uint64_t decodeSpan = parser.fragment->continuation.decodeEnd;
+    uint32_t timescale = parser.fragment->timescale;
+    double fragmentDuration = (double)decodeSpan / timescale;
+    CHECK(decodeSpan && fragmentDuration > 0);
+    closeMp4Stream(&parser);
+    VideoWorker *worker = openStreamingVideoWorker(descriptor, 100);
+    CHECK(worker);
+    size_t offset = 0;
+    uint32_t until = x51Milliseconds() + 10000;
+    while (offset < initializationLength && (int32_t)(until - x51Milliseconds()) > 0) {
+        int result = appendVideoWorker(worker, bytes + offset, initializationLength - offset, &consumed);
+        CHECK(result >= 0 && consumed <= VIDEO_WORKER_INPUT);
+        offset += consumed;
+        if (!result) x51Sleep(1);
+    }
+    CHECK(offset == initializationLength);
+    pauseVideoWorker(worker, 0);
+    unsigned frames = 0, backpressure = 0;
+    double previousPosition = 0;
+    uint8_t *mailbox = worker->bytes;
+    for (unsigned batch = 0; batch < 6; batch++) {
+        unsigned segment = batch * 16;
+        offset = 0;
+        int lastPicture = -1, finished = 0;
+        unsigned batchFrames = frames;
+        until = x51Milliseconds() + 15000;
+        do {
+            if (segment < (batch + 1) * 16) {
+                if (!offset) {
+                    for (unsigned byte = 0; byte < 4; byte++)
+                        ((uint8_t *)sequence.bytes)[4 + byte] = (uint8_t)((segment + 1) >> (24 - byte * 8));
+                    uint64_t clock = decodeSpan * segment;
+                    for (unsigned byte = 0; byte < 8; byte++)
+                        ((uint8_t *)decode.bytes)[4 + byte] = (uint8_t)(clock >> (56 - byte * 8));
+                }
+                size_t chunk = fragmentLength - offset;
+                if (segment % 2 && chunk > 37) chunk = 37;
+                int result = appendVideoWorker(worker, fragment + offset, chunk, &consumed);
+                CHECK(result >= 0 && consumed <= chunk && consumed <= VIDEO_WORKER_INPUT);
+                CHECK((result == 1) == (consumed != 0));
+                if (!result) backpressure++;
+                offset += consumed;
+                if (offset == fragmentLength) { segment++; offset = 0; }
+            } else if (batch == 5 && !finished) {
+                CHECK(finishVideoWorkerInput(worker));
+                CHECK(appendVideoWorker(worker, fragment, 1, &consumed) == -1 && !consumed);
+                finished = 1;
+            }
+            VideoWorkerState state = pollVideoWorker(worker);
+            CHECK(!state.error && state.position >= previousPosition);
+            previousPosition = state.position;
+            pthread_mutex_lock(&worker->mutex);
+            CHECK(worker->bytes == mailbox && worker->length <= VIDEO_WORKER_INPUT && worker->offset <= worker->length);
+            pthread_mutex_unlock(&worker->mutex);
+            if (state.texture) {
+                shownTexture = state.texture;
+                CHECK(hasVideoTexture(state.texture));
+                lastPicture = -1;
+                for (unsigned picture = 0; picture < 3; picture++)
+                    if (!memcmp(memory + 128, pictures[picture], 64 * 64 * 4)) lastPicture = (int)picture;
+                CHECK(lastPicture >= 0);
+                frames++;
+                if (frames == batchFrames + 1) {
+                    pauseVideoWorker(worker, 1);
+                    VideoWorkerState held = pollVideoWorker(worker);
+                    x51Sleep(5);
+                    VideoWorkerState after = pollVideoWorker(worker);
+                    CHECK(after.paused && after.position == held.position && after.texture == held.texture);
+                    readPicture(pictures[lastPicture]);
+                    pauseVideoWorker(worker, 0);
+                }
+                releaseVideoFrame(worker);
+            }
+            double expected = fragmentDuration * (batch + 1) * 16;
+            if (segment == (batch + 1) * 16 && fabs(state.duration - expected) < 0.000001 &&
+                state.position == state.duration && !state.texture && (batch < 5 || state.ended)) {
+                CHECK(frames > batchFrames && lastPicture == 2);
+                CHECK(state.ended == (batch == 5));
+                if (batch < 5) {
+                    x51Sleep(20);
+                    VideoWorkerState starved = pollVideoWorker(worker);
+                    CHECK(!starved.error && !starved.ended && !starved.texture && starved.position == state.position);
+                } else CHECK(state.paused && finished);
+                break;
+            }
+            x51Sleep(1);
+        } while ((int32_t)(until - x51Milliseconds()) > 0);
+        CHECK((int32_t)(until - x51Milliseconds()) > 0);
+    }
+    CHECK(backpressure);
+    closeVideoWorker(worker);
+    waitVideoTextureGone(100);
+    printf("THREADED_STREAM frames=%u backpressure=%u fragments=96\n", frames, backpressure);
+    puts("guest long worker: 96 fragments, mailbox bounds, GPU pixels, pause, starvation recovery, EOF OK");
     free(fragment);
 }
 static void checkWorkerPrefetch(const uint8_t *bytes, size_t length, void **pictures) {
