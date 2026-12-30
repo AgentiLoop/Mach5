@@ -520,6 +520,10 @@ final class VideoDecoderTests: DesktopTestCase {
         try fullResolutionVideoThroughDesktop(slowMediaTimer: false, phased: true)
     }
 
+    func testThirtySecondPhasedVideoThroughDesktop() throws {
+        try fullResolutionVideoThroughDesktop(slowMediaTimer: false, phased: true, seconds: 30)
+    }
+
     private final class MovieSegments: NSObject, AVAssetWriterDelegate, @unchecked Sendable {
         let lock = NSLock()
         var bytes = Data()
@@ -528,7 +532,7 @@ final class VideoDecoderTests: DesktopTestCase {
         }
     }
 
-    private func fullResolutionVideoThroughDesktop(slowMediaTimer: Bool, phased: Bool = false) throws {
+    private func fullResolutionVideoThroughDesktop(slowMediaTimer: Bool, phased: Bool = false, seconds: Int = 3) throws {
         guard Self.buildFolder.lastPathComponent == "Arm64" else { throw XCTSkip("run with Tests/arm64.sh VideoDecoderTests") }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("desktop-video-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -543,7 +547,9 @@ final class VideoDecoderTests: DesktopTestCase {
         }
         try FileManager.default.copyItem(at: Self.buildFolder.appendingPathComponent("BootROM.bin"), to: folder.appendingPathComponent("BootROM.bin"))
         for (width, height, rate): (Int, Int, Int32) in [(1920, 1080, 60), (3840, 2160, 30)] {
-            let input = try samples(count: Int(rate) * 3, width: width, height: height, rate: rate, frameIDs: true, fragmented: phased)
+            let frameCount = Int(rate) * seconds, idBits = seconds > 3 ? 12 : 8
+            let idMask = (1 << idBits) - 1
+            let input = try samples(count: frameCount, width: width, height: height, rate: rate, frameIDs: true, fragmented: phased, idBits: idBits)
             let movie = folder.appendingPathComponent("\(height).mp4")
             let segments = MovieSegments()
             let writer: AVAssetWriter
@@ -658,7 +664,7 @@ final class VideoDecoderTests: DesktopTestCase {
             var earlyFrames: [Int] = []
             var invalid = 0, repeats = 0, copySeconds = 0.0
             let start = ProcessInfo.processInfo.systemUptime
-            let steps = 6 * 240
+            let steps = (seconds + 3) * 240
             computer.input.movePointer(x: shown.x + width / 2, y: top + height / 2)
             computer.input.button(0, down: true)
             for tick in 0..<steps {
@@ -673,13 +679,13 @@ final class VideoDecoderTests: DesktopTestCase {
                 copySeconds += now - copyStart
                 func pixel(_ x: Int, _ y: Int, _ channel: Int = 1) -> Int { Int(pixels[((top + y) * width + shown.x + x) * 4 + channel]) }
                 var encoded = 0, valid = true
-                for bit in 0..<16 {
+                for bit in 0..<idBits * 2 {
                     let shade = pixel(40 + bit * 16, height / 4 + 16)
                     if shade < 10 || (shade > 60 && shade < 170) || shade > 230 { valid = false }
                     if shade > 128 { encoded |= 1 << bit }
                 }
-                let id = (encoded & 255) - 1
-                valid = valid && ((encoded >> 8) ^ (encoded & 255)) == 255 && id >= 0 && id < Int(rate) * 3
+                let id = (encoded & idMask) - 1
+                valid = valid && ((encoded >> idBits) ^ (encoded & idMask)) == idMask && id >= 0 && id < frameCount
                 if !valid { invalid += 1; continue }
                 if id == frames.last?.id { repeats += 1; continue }
                 XCTAssertGreaterThan(id, frames.last?.id ?? -1, "frame order at \(height)")
@@ -706,15 +712,19 @@ final class VideoDecoderTests: DesktopTestCase {
                 print("PHASED_DESKTOP \(width)x\(height) pre_eof_ids=\(earlyFrames)")
             }
             // Frame-delivery regression gates, not physical-display presentation measurements.
-            XCTAssertGreaterThanOrEqual(frames.count, Int(rate) * 3 * 9 / 10, "at least 90% of source frames must reach the desktop")
+            XCTAssertGreaterThanOrEqual(frames.count, frameCount * 9 / 10, "at least 90% of source frames must reach the desktop")
             let first = try XCTUnwrap(frames.first), last = try XCTUnwrap(frames.last)
             XCTAssertLessThanOrEqual(first.id, 2)
-            XCTAssertEqual(last.id, Int(rate) * 3 - 1)
-            XCTAssertEqual(wall, 6, accuracy: 0.5, "the paced guest must keep up")
+            XCTAssertEqual(last.id, frameCount - 1)
+            XCTAssertEqual(wall, Double(seconds + 3), accuracy: 0.5, "the paced guest must keep up")
             XCTAssertEqual(last.wall - first.wall, Double(last.id - first.id) / Double(rate), accuracy: 0.2)
             let gaps = zip(frames, frames.dropFirst()).map { $1.wall - $0.wall }
             XCTAssertLessThan(gaps.max() ?? 0, 0.1, "native presentation must not stall between observed frames")
-            print("DESKTOP_VIDEO \(width)x\(height) slow_timer=\(slowMediaTimer) phased=\(phased) target=\(rate) unique=\(frames.count) unobserved=\(Int(rate) * 3 - frames.count) repeated_samples=\(repeats) invalid_samples=\(invalid) span_s=\(last.wall - first.wall) gap_max_s=\(gaps.max() ?? 0) wall_s=\(wall) copy_s=\(copySeconds)")
+            for second in 0..<seconds {
+                let delivered = frames.filter { $0.id / Int(rate) == second }.count
+                XCTAssertGreaterThanOrEqual(delivered, Int(rate) * 9 / 10, "frame coverage in source second \(second) at \(height)")
+            }
+            print("DESKTOP_VIDEO \(width)x\(height) slow_timer=\(slowMediaTimer) phased=\(phased) seconds=\(seconds) target=\(rate) unique=\(frames.count) unobserved=\(frameCount - frames.count) repeated_samples=\(repeats) invalid_samples=\(invalid) span_s=\(last.wall - first.wall) gap_max_s=\(gaps.max() ?? 0) wall_s=\(wall) copy_s=\(copySeconds)")
             print("DESKTOP_IDS \(height) " + frames.map { "\($0.id):\($0.wall):\($0.guest)" }.joined(separator: " "))
             computer.discardProcessor()
             if let disk { try FileManager.default.removeItem(at: disk); self.disk = nil }
@@ -1262,8 +1272,8 @@ let longStreamRuns = output.components(separatedBy: "guest long stream: 96 fragm
     /// Original silent footage, compressed locally; distinct levels identify short guest sequences.
     private func samples(codec: CMVideoCodecType = kCMVideoCodecType_H264, count: Int = 12,
                          width: Int = 64, height: Int = 64, rate: Int32 = 30, frameIDs: Bool = false,
-                         distinctFrames: Bool = false, fragmented: Bool = false) throws -> [CMSampleBuffer] {
-        if frameIDs { precondition(count < 256 && width >= 320 && height >= 128) }
+                         distinctFrames: Bool = false, fragmented: Bool = false, idBits: Int = 8) throws -> [CMSampleBuffer] {
+        if frameIDs { precondition((8...12).contains(idBits) && count < (1 << idBits) && width >= 32 + idBits * 32 && height >= 128) }
         if distinctFrames { precondition(count <= 10) }
         let output = Encoded()
         var made: VTCompressionSession?
@@ -1289,12 +1299,12 @@ let longStreamRuns = output.components(separatedBy: "guest long stream: 96 fragm
                     CVPixelBufferGetBytesPerRowOfPlane(pixels, plane) * CVPixelBufferGetHeightOfPlane(pixels, plane))
             }
             if frameIDs {
-                // Eight ID bits and their complement distinguish frames from a blank page.
+                // ID bits and their complement distinguish frames from a blank page.
                 let address = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(pixels, 0))
                 let stride = CVPixelBufferGetBytesPerRowOfPlane(pixels, 0)
-                let encoded = (index + 1) | (((index + 1) ^ 255) << 8)
+                let encoded = (index + 1) | (((index + 1) ^ ((1 << idBits) - 1)) << idBits)
                 for row in height / 4..<height / 4 + 32 {
-                    for bit in 0..<16 {
+                    for bit in 0..<idBits * 2 {
                         memset(address + row * stride + 32 + bit * 16, encoded & (1 << bit) == 0 ? 32 : 192, 16)
                     }
                 }
