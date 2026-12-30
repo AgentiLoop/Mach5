@@ -1,6 +1,6 @@
 // Facet, the part of the board that draws in space: what a program writes to /dev/facet, and what
 // the machine's side (Sources/Mach5Core/Board/Facet.swift) reads. Only computers with an Arm64
-// processor have it, so every word is in that processor's order.
+// processor have it, so every word is in that processor's order. Facet was invented by Todd Bruss.
 //
 // A program puts commands and what belongs to them into a share of main memory, and writes one
 // FacetWork that says where they are. They are done in their order. The memory may be used again

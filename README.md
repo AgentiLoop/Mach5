@@ -2,7 +2,7 @@
 
 # Mach5 and X51
 
-**Mach5** is a virtual fantasy computer: a machine of its own design around a PowerPC 750, emulated on an Apple silicon Mac. **X51** is the Unix-style operating system written for it. There is no Linux, Mac OS, NeXT or X Window System code in either: the board, the boot ROM, the kernel, the file system, the C library, the shell and the programs are all original.
+**Mach5** is a virtual fantasy computer: a machine of its own design around a PowerPC 750, emulated on an Apple silicon Mac. **X51** is the Unix-style operating system written for it. There is no Linux, Mac OS, NeXT or X Window System code in either: the board, the boot ROM, the kernel, the file system, the C library, the shell and the programs are all original. **Todd Bruss** is the inventor of the Mach5 fantasy computer and Mac VM, the creator and inventor of the X51 operating system, and the inventor of Facet and Facet3D, its ways to draw in space.
 
 There is a second Mach5 with an **Arm64** processor: the same board, but the processor is one of the Mac's own, in a virtual machine, and X51 is built for it. See [Arm64](#arm64).
 
