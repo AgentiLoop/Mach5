@@ -147,7 +147,7 @@ def watch_page(guide, duration):
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>''' + title + ''' — Vidz</title><style>
 *{box-sizing:border-box}body{margin:0;background:#101923;color:#f3f7fa;font:17px/1.65 system-ui,sans-serif}main{max-width:1000px;margin:auto;padding:24px}a{color:#80dbd1}h1{line-height:1.15}video{width:100%;background:#000;height:auto}button{background:#80dbd1;color:#101923;font:inherit;border:0;border-radius:6px;padding:10px 18px;margin:12px 8px 10px 0;cursor:pointer}.quiet{color:#abc1d2;font-size:14px}section{border-top:1px solid #355469;margin-top:24px;padding-top:12px}code{white-space:pre-wrap;overflow-wrap:anywhere}a:focus-visible,button:focus-visible{outline:3px solid white;outline-offset:3px}#status{min-height:1.7em}
-</style></head><body><main><nav><a href="/">Vidz / all guides</a> · <a href="https://x51.xcf.ai">X51 home</a></nav>
+</style></head><body><main><nav><a href="/">Vidz / all guides</a> · <a href="/#youtube-test">YouTube test (not working in StrataSphere)</a> · <a href="https://x51.xcf.ai">X51 home</a></nav>
 <h1>''' + title + '''</h1><p>''' + html.escape(guide['description']) + '''</p>
 <video id="video" width="960" height="540" controls playsinline preload="metadata" poster="/media/''' + slug + '''.jpg" src="/media/''' + slug + '''.mp4"><track kind="captions" src="/media/''' + slug + '''.vtt" srclang="en" label="English">Use the direct MP4 link below.</video>
 <div><button id="play" type="button">Play</button><button id="pause" type="button">Pause</button><button id="restart" type="button">Restart</button></div><p id="status" role="status">Ready. Press Play.</p>
@@ -195,7 +195,7 @@ def main():
             listing = work / (slug + '.list')
             listing.write_text(''.join("file '" + str(clip) + "'\n" for clip in segments))
             output = media / (slug + '.mp4')
-            run('ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', listing, '-c', 'copy', '-movflags', '+faststart', output)
+            run('ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', listing, '-c', 'copy', '-use_editlist', '0', '-movflags', '+faststart', output)
             assert output.stat().st_size < 24 * 1024 * 1024, 'Keep each guide small enough for static asset delivery'
             run('ffmpeg', '-hide_banner', '-loglevel', 'error', '-i', output, '-f', 'null', '-')
             actual = float(subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', str(output)]))
