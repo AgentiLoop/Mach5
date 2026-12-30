@@ -92,7 +92,7 @@ static void sendOne(void) {
 // MARK: Orders to the programs that fetch, and what comes of them
 
 typedef struct Frame {
-    Node *node;
+    Node *node, *over, *pressedOn;
     Document *parent, *document;
     Scripts *owner, *scripts;
     Page page;
@@ -1137,6 +1137,8 @@ static void clearFrameDocument(Frame *frame) {
     freePage(&frame->page);
     freeDocument(frame->document);
     frame->document = NULL;
+    frame->over = frame->pressedOn = NULL;
+    frame->page.focus = NULL;
     frame->isComplete = frame->triedScripts = 0;
     frame->width = frame->height = frame->scroll = 0;
     Image *image = frame->node->image;
@@ -1787,6 +1789,8 @@ static void moveButton(int x, int y) {
     }
 }
 
+static int useFramePointer(const struct X51WebMessage *message);
+
 static void usePointer(const struct X51WebMessage *message) {
     pointerX = message->x;
     pointerY = message->y;
@@ -1794,6 +1798,7 @@ static void usePointer(const struct X51WebMessage *message) {
     isStateOld = 1;
     if (message->kind == X51WebButtonUp) heldOn = NULL;
     if (!document) return;
+    if (useFramePointer(message)) return;
     if (message->kind == X51WebPointerMoved && !isPointerIn) return;
     if (message->kind == X51WebButtonDown) { heldOn = elementAt(message->x, message->y); pressButton(message->x, message->y, (int)message->value); return; }
     if (message->kind == X51WebPointerMoved) {
@@ -2366,16 +2371,14 @@ static void sendIn(Document *owner, Node *form, Node *button) {
     frame->navigation = sent;
     frame->wantsNavigation = 1;
 }
-static void clickIn(Document *owner, Node *node) {
-    if (owner == document) { clickFor(node); return; }
-    Frame *frame = frameOf(owner);
-    if (!frame) return;
+static void clickFrame(Frame *frame, Node *node, const ScriptEvent *event) {
+    Document *owner = frame->document;
     Node *thing = thingAt(node);
     Control *control = thing ? thing->control : NULL, *before = NULL;
     if (control && isDisabled(thing)) return;
     int isBox = control && (control->kind == ControlCheck || control->kind == ControlRadio), wasOn = isBox && control->isOn;
     if (isBox) before = check(owner, control);
-    int prevented = tellScripts(frame->scripts, node, "click", &(ScriptEvent){ .clicks = 1 });
+    int prevented = tellScripts(frame->scripts, node, "click", event);
     if (isBox) {
         if (prevented) { control->isOn = wasOn; if (before) before->isOn = 1; }
         if (owner->hasCheckRules) { noteStyles(owner, thing); if (before) noteStyles(owner, before->node); }
@@ -2402,6 +2405,97 @@ static void clickIn(Document *owner, Node *node) {
         if (reference && strncmp(reference, "javascript:", 11) == 0) runLink(frame->scripts, reference + 11);
         else if (reference && resolveAddress(owner->address, reference, address, sizeof address)) leadIn(owner, address, 0);
     }
+}
+static void clickIn(Document *owner, Node *node) {
+    if (owner == document) { clickFor(node); return; }
+    Frame *frame = frameOf(owner);
+    if (frame) clickFrame(frame, node, &(ScriptEvent){ .clicks = 1 });
+}
+
+// Use the same inverse transform and clips as nodeAt, but enter only the iframe's content box.
+static int placeInFrame(const Frame *frame, double *x, double *y) {
+    const Item *item = frameItem(frame);
+    if (!item) return 0;
+    *y += scrollFor(item, scroll);
+    if (item->turned && !placeInTurned(item->turned, x, y)) return 0;
+    if (item->clip && (*x < item->clip->left || *x >= item->clip->right || *y < item->clip->top || *y >= item->clip->bottom)) return 0;
+    *x -= item->x; *y -= item->y;
+    return *x >= 0 && *x < item->width && *y >= 0 && *y < item->height;
+}
+
+static void moveInFrame(Frame *frame, Node *node, const ScriptEvent *event) {
+    Document *owner = frame->document;
+    Node *old = frame->over;
+    if (old && !isInDocument(owner, old)) old = NULL;
+    frame->over = node;
+    if (old == node) return;
+    owner->hovered = node;
+    noteState(owner, ":hover", old, node);
+    ScriptEvent leave = *event, enter = *event;
+    leave.other = node; enter.other = old;
+    if (old) {
+        tellScripts(frame->scripts, old, "mouseout", &leave);
+        for (Node *left = old; left; left = left->parent) { const Node *around = node; while (around && around != left) around = around->parent; if (around) break; tellScripts(frame->scripts, left, "mouseleave", &leave); }
+    }
+    if (node) {
+        tellScripts(frame->scripts, node, "mouseover", &enter);
+        for (Node *entered = node; entered; entered = entered->parent) { const Node *around = old; while (around && around != entered) around = around->parent; if (around) break; tellScripts(frame->scripts, entered, "mouseenter", &enter); }
+    }
+}
+
+static int useFramePointer(const struct X51WebMessage *message) {
+    pageNow();
+    Scroller scroller = scrollerOf(&page, scroll, height);
+    Node *under = !choices.rows && hold == HoldNothing && isPointerIn && pointerX < width && pointerY < height &&
+        !(scroller.height > 0 && pointerX >= width - SCROLLER_WIDTH) ? elementAt(pointerX, pointerY) : NULL;
+    int used = 0;
+    for (Frame *frame = frames; frame; frame = frame->next) {
+        if (!frame->document || frame->wantsNavigation || !isInDocument(document, frame->node)) continue;
+        pageIn(frame->document);
+        double x = pointerX, y = pointerY;
+        int inside = placeInFrame(frame, &x, &y) && under == frame->node;
+        Node *target = inside ? nodeAt(&frame->page, x, y + frame->scroll, frame->scroll) : NULL;
+        while (target && (target->kind != NodeElement || !target->name[0])) target = target->parent;
+        if (inside && !target) target = frame->document->body;
+        ScriptEvent event = { .x = x, .y = y, .clicks = message->value ? (int)message->value : 1 };
+        moveInFrame(frame, target, &event);
+        Node *before = frame->pressedOn;
+        if (before && !isInDocument(frame->document, before)) before = NULL;
+        if (message->kind == X51WebButtonDown || message->kind == X51WebButtonUp) {
+            frame->pressedOn = message->kind == X51WebButtonDown ? target : NULL;
+            const Node *old = frame->document->pressed;
+            frame->document->pressed = frame->pressedOn;
+            noteState(frame->document, ":active", old, frame->pressedOn);
+        }
+        if (message->kind == X51WebButtonUp && before) used = 1;
+        if (!target) continue;
+        used = 1;
+        if (message->kind == X51WebButtonDown) {
+            forgetPointer();
+            heldOn = frame->node;
+            setFocus(frame->node, 0);
+            tellScripts(frame->scripts, target, "pointerdown", &event);
+            if (!tellScripts(frame->scripts, target, "mousedown", &event)) {
+                Node *focus = target;
+                while (focus && !takesFocus(focus) && !attributeOf(focus, "tabindex")) focus = focus->parent;
+                focusIn(frame->document, focus);
+            }
+        } else if (message->kind == X51WebPointerMoved) {
+            event.clicks = message->value != 0;
+            tellScripts(frame->scripts, target, "pointermove", &event);
+            tellScripts(frame->scripts, target, "mousemove", &event);
+        } else {
+            tellScripts(frame->scripts, target, "pointerup", &event);
+            tellScripts(frame->scripts, target, "mouseup", &event);
+            for (; before; before = before->parent) { const Node *around = target; while (around && around != before) around = around->parent; if (around) break; }
+            if (before) {
+                clickFrame(frame, before, &event);
+                if (event.clicks == 2) tellScripts(frame->scripts, target, "dblclick", &event);
+            }
+        }
+        showAgain();
+    }
+    return used;
 }
 // A secret of this user, made at first use, by which compiled scripts are known to be this program's own. It is not on the shelf:
 // what is kept there comes from pages, too. NULL: this computer has none.
