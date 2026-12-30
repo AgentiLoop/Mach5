@@ -857,6 +857,7 @@ enum ScriptVideoOperation { ScriptVideoOpen = 1, ScriptVideoPoll, ScriptVideoPla
     ScriptVideoOpenStream, ScriptVideoAppend, ScriptVideoFinish };
 typedef struct {
     double position, duration;
+    double gain;                    // input: effective media volume 0..1; NAN leaves it unchanged
     uint32_t width, height;
     int ready, paused, ended, error; // ready: 0..4, error: media error code 1..4 or zero
     size_t consumed;                // Append only: exact copied prefix, never more than length
