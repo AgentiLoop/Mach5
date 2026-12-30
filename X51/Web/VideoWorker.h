@@ -55,6 +55,26 @@ static inline int forgetVideoWorkerTexture(VideoWorker *worker, uint32_t texture
     FacetWork work = { worker->share, sizeof command, sizeof command, 0, 0, 0, 0 };
     return write(worker->presentation, &work, sizeof work) == sizeof work && !work.failed;
 }
+// Poll unavailable decoder output at 4 ms, but do not sleep past a known presentation deadline.
+static inline unsigned videoWorkerDelay(const VideoPlayer *player, double now) {
+    if (!player->movie || player->paused || player->ended || player->failed || player->reanchor) return 4;
+    double due = player->duration;
+    if (player->presented < player->movie->count) {
+        int64_t wanted = player->order[player->presented].time;
+        unsigned slot = 0;
+        for (; slot <= VIDEO_PLAYER_AHEAD; slot++) if (player->frames[slot].ready &&
+            videoPlayerTimeMatches(player->frames[slot].reply.presentationTime, player->frames[slot].reply.timescale,
+                                   wanted, player->movie->timescale)) break;
+        if (slot > VIDEO_PLAYER_AHEAD) return 4;
+        due = (double)wanted / player->movie->timescale;
+    }
+    double milliseconds = (due - player->position - fmax(0, now - player->anchor)) * 1000;
+    if (milliseconds <= 0) return 0;
+    if (milliseconds >= 4) return 4;
+    return milliseconds < 1 ? 1 : (unsigned)milliseconds;
+}
+
+
 
 static void *runVideoWorker(void *argument) {
     VideoWorker *worker = argument;
@@ -146,8 +166,10 @@ static void *runVideoWorker(void *argument) {
         }
         if (!worker->stopped && !worker->leased && !worker->wantsPause && !player.ended && !worker->state.error &&
             !(worker->streaming && !player.movie && !player.inputEnded && (worker->length || worker->inputEnded))) {
+            clockVideoWorker(worker);
+            unsigned delay = videoWorkerDelay(&player, worker->clock);
             pthread_mutex_unlock(&worker->mutex);
-            x51Sleep(4);
+            if (delay) x51Sleep(delay);
             pthread_mutex_lock(&worker->mutex);
         }
     }
