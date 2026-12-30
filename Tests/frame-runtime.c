@@ -18,6 +18,14 @@ int sendWish(int pipe, const Wish *wish, int isAgain) {
     return 1;
 }
 void serveWishes(void) { abort(); }
+Jar jar;
+void readCookies(void) { abort(); }
+uint32_t universalTime(void) { abort(); }
+void keepOnShelf(uint64_t name, const void *bytes, size_t length) { abort(); }
+char *takeFromShelf(uint64_t name, size_t *length) { abort(); }
+const JSRuntimeOptions *machineForScripts(void) { abort(); }
+int x51Poll(struct X51PollEntry *entries, uint32_t count, int timeoutMilliseconds) { abort(); }
+int x51Random(void *memory, size_t byteCount) { abort(); }
 int presentationFacet(void) { return -1; }
 void *x51CreateShare(uint32_t count, enum X51ShareKind kind, uint32_t *share) { abort(); }
 int x51GetAttribute(const char *path, const char *name, void *value, size_t capacity) { abort(); }
@@ -109,6 +117,59 @@ static void checkPresentation(Scripts *runtime) {
     paintFrames();
     assert(image->bitmap.pixels);
     free(picture.pixels);
+}
+static void pointerAt(enum X51WebMessageKind kind, int x, int y) {
+    usePointer(&(struct X51WebMessage){ .kind = kind, .x = x, .y = y, .value = 1 });
+}
+static void checkPointer(Scripts *runtime) {
+    pagesHaveScripts = 1;
+    runLink(scripts, "document.body.style.cssText='margin:0;height:1000px';document.body.onclick=()=>document.body.setAttribute('data-parent-click','yes');document.body.removeAttribute('data-parent-click');document.getElementById('player').style.cssText='display:block;width:120px;height:80px;border:4px solid red;padding:6px;margin:20px';");
+    runLink(runtime, "let hit=document.createElement('button');hit.id='hit';hit.style.cssText='position:absolute;left:0;top:100px;width:100px;height:40px';document.body.appendChild(hit);let events=[];for(let type of ['pointerdown','mousedown','pointerup','mouseup','click'])hit.addEventListener(type,e=>{events.push(type);hit.setAttribute('data-events',events.join(','));if(type==='click'){hit.setAttribute('data-point',e.clientX+','+e.clientY);hit.setAttribute('data-clicks',String(+(hit.getAttribute('data-clicks')||0)+1))}});hit.addEventListener('mouseleave',()=>hit.setAttribute('data-left','yes'));");
+    settle();
+    frames->scroll = 100;
+    scroll = 10;
+    pointerAt(X51WebPointerMoved, 50, 40);
+    pointerAt(X51WebButtonDown, 50, 40);
+    Node *hit = nodeWithIdentity(frames->document, "hit");
+    assert(frames->pressedOn == hit && frames->document->pressed == hit);
+    assert(frames->page.focus == hit);
+    pointerAt(X51WebButtonUp, 50, 40);
+    assert(!frames->pressedOn && !frames->document->pressed);
+    assert(strcmp(attributeOf(hit, "data-events"), "pointerdown,mousedown,pointerup,mouseup,click") == 0);
+    assert(strcmp(attributeOf(hit, "data-point"), "20,20") == 0);
+    assert(strcmp(attributeOf(hit, "data-clicks"), "1") == 0);
+    assert(!attributeOf(document->body, "data-parent-click"));
+    pointerAt(X51WebPointerMoved, 21, 21);
+    assert(strcmp(attributeOf(hit, "data-left"), "yes") == 0);
+    assert(!frames->over && !frames->document->hovered);
+    pointerAt(X51WebButtonDown, 27, 17); // padding, not the child viewport
+    pointerAt(X51WebButtonUp, 27, 17);
+    assert(strcmp(attributeOf(hit, "data-clicks"), "1") == 0);
+    runLink(scripts, "{let cover=document.createElement('div');cover.id='cover';cover.style.cssText='position:absolute;left:30px;top:30px;width:120px;height:80px;background:black;z-index:10';document.body.appendChild(cover);}");
+    settle();
+    pointerAt(X51WebButtonDown, 50, 40);
+    pointerAt(X51WebButtonUp, 50, 40);
+    assert(strcmp(attributeOf(hit, "data-clicks"), "1") == 0);
+    runLink(scripts, "document.getElementById('cover').remove();document.getElementById('player').style.cssText+=';transform:scale(2);transform-origin:0 0';");
+    settle();
+    const Item *item = frameItem(frames);
+    assert(item && item->turned);
+    double x = item->x + 20, y = item->y + 20;
+    for (const Turned *turn = item->turned; turn; turn = turn->outer) assert(placeOnFlat(&turn->forth, &x, &y));
+    y -= scrollFor(item, scroll);
+    pointerAt(X51WebButtonDown, (int)x, (int)y);
+    pointerAt(X51WebButtonUp, (int)x, (int)y);
+    assert(strcmp(attributeOf(hit, "data-clicks"), "2") == 0);
+    assert(strcmp(attributeOf(hit, "data-point"), "20,20") == 0);
+    pointerAt(X51WebButtonDown, (int)x, (int)y);
+    pointerAt(X51WebButtonUp, 500, 300); // releasing outside must not click the child
+    assert(strcmp(attributeOf(hit, "data-clicks"), "2") == 0);
+    assert(!frames->pressedOn);
+    runLink(scripts, "document.body.onclick=null;document.getElementById('player').style.cssText='display:block;width:120px;height:80px';");
+    runLink(runtime, "document.getElementById('hit').remove();");
+    scroll = frames->scroll = 0;
+    forgetPointer();
+    settle();
 }
 static uint8_t cardMemory[(1u << 20) + 4096];
 static int readbacks, forgotten, failReadback;
@@ -261,6 +322,7 @@ int main(void) {
         assert(strcmp(attributeOf(child, "data-ack"), "ack") == 0);
         assert(strcmp(attributeOf(nodeWithIdentity(document, "status"), "data-message"), "ready") == 0);
         checkPresentation(runtime);
+        checkPointer(runtime);
         checkVideo(runtime);
         runLink(runtime, "fetch('https://child.test/pending').catch(()=>{});");
         assert(requests && requests->owner == runtime);
