@@ -535,8 +535,9 @@ static void checkWorkerPrefetch(const uint8_t *bytes, size_t length, void **pict
                 CHECK(changed == 1 && player.presented == frame + 1 && picture < 9);
                 shownTexture = player.texture; readPicture(pictures[picture++]);
             }
-            now += player.duration - player.position + 0.000001;
+            now += player.duration - player.position + 0.007;
             CHECK(stepVideoPlayer(&player, now) == 0 && !player.movie);
+            CHECK(player.position == duration); // Public time stays within the current input.
             fragments++;
             Mp4Video *prefetched = ahead.fragment;
             uint8_t *prefetchedBytes = ahead.bytes;
@@ -556,7 +557,7 @@ static void checkWorkerPrefetch(const uint8_t *bytes, size_t length, void **pict
             double held = player.position;
             now += 0.005; // A ready prefetch must charge handoff work, unlike input starvation.
             CHECK(clockVideoPlayer(&player, now));
-            CHECK(fabs(player.position - (held + (prefetched ? 0.005 : 0))) < 0.000000001);
+            CHECK(fabs(player.position - (held + (prefetched ? 0.012 : 0))) < 0.000000001);
             CHECK(pauseVideoPlayer(&player, 1, now));
             held = player.position;
             now += 0.05;

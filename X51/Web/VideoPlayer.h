@@ -23,7 +23,7 @@ typedef struct {
     uint32_t submitted, presented, pending, used, texture, backend;
     struct { int ready; FacetVideoReply reply; } frames[VIDEO_PLAYER_AHEAD + 1];
     int64_t presentationEnd;
-    double position, anchor, duration;
+    double position, anchor, duration, overshoot;
 } VideoPlayer;
 
 static inline int videoOrderCompare(const void *a, const void *b) {
@@ -165,8 +165,12 @@ static inline int finishVideoPlayerInput(VideoPlayer *player) {
 // next clock call so time spent waiting for input is not charged to its frames.
 static inline int clockVideoPlayer(VideoPlayer *player, double now) {
     if (!player || (!player->opened && !player->streaming) || player->failed || !isfinite(now) || now < player->anchor) return 0;
-    if (!player->paused && !player->ended && !player->reanchor) {
-        player->position = fmin(player->duration, player->position + (now - player->anchor));
+    if (player->reanchor || !player->movie) player->overshoot = 0;
+    if (!player->paused && !player->ended && !player->reanchor && player->movie) {
+        double position = player->position + player->overshoot + (now - player->anchor);
+        player->position = fmin(player->duration, position);
+        // A ready prefetch keeps this time; starvation/reanchoring discards it.
+        player->overshoot = player->streaming ? fmax(0, position - player->duration) : 0;
     }
     player->reanchor = 0;
     player->anchor = now;
