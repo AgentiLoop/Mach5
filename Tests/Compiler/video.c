@@ -125,7 +125,110 @@ static void checkPresentedWorker(const void *bytes, size_t length, void **pictur
     closeVideoWorker(worker); // cancellation before opening the decoder or publishing a frame
     puts("guest publication: retained context, ownership, GPU pixels, release, cancellation OK");
 }
+static void checkStreamingWorker(const uint8_t *bytes, size_t length, void **pictures) {
+    Mp4Stream parser = { 0 };
+    size_t first = 0;
+    CHECK(appendMp4Stream(&parser, bytes, length, &first) == 1 && first < length);
+    closeMp4Stream(&parser);
+    for (unsigned pass = 0; pass < 3; pass++) {
+        VideoWorker *worker = openStreamingVideoWorker(descriptor, 100);
+        CHECK(worker);
+        size_t offset = 0, consumed;
+        uint32_t until = x51Milliseconds() + 10000;
+        while (offset < first && (int32_t)(until - x51Milliseconds()) > 0) {
+            size_t chunk = pass == 0 ? 1 : pass == 1 ? 37 : first;
+            if (chunk > first - offset) chunk = first - offset;
+            uint8_t *copy = malloc(chunk);
+            CHECK(copy);
+            memcpy(copy, bytes + offset, chunk);
+            int result = appendVideoWorker(worker, copy, chunk, &consumed);
+            memset(copy, 0, chunk); free(copy);
+            CHECK(result >= 0 && consumed <= chunk && consumed <= VIDEO_WORKER_INPUT);
+            CHECK((result == 1) == (consumed != 0));
+            offset += consumed;
+            if (!result) x51Sleep(1);
+        }
+        CHECK(offset == first);
+        VideoWorkerState state;
+        do { state = pollVideoWorker(worker); CHECK(!state.error); if (!state.ready) x51Sleep(1); }
+        while (!state.ready && (int32_t)(until - x51Milliseconds()) > 0);
+        CHECK(state.ready == 1 && state.paused && !state.texture && state.width == 64 && state.height == 64);
+        // A complete paused fragment prevents consumption of the next mailbox chunk.
+        CHECK(appendVideoWorker(worker, bytes + offset, length - offset, &consumed) == 1);
+        CHECK(consumed && consumed <= VIDEO_WORKER_INPUT);
+        offset += consumed;
+        CHECK(appendVideoWorker(worker, bytes, 1, &consumed) == 0 && !consumed);
+        pauseVideoWorker(worker, 0);
+        int last = -1, frames = 0;
+        until = x51Milliseconds() + 10000;
+        do {
+            if (offset < length) {
+                int result = appendVideoWorker(worker, bytes + offset, length - offset, &consumed);
+                CHECK(result >= 0 && consumed <= VIDEO_WORKER_INPUT);
+                offset += consumed;
+            }
+            state = pollVideoWorker(worker);
+            CHECK(!state.error && !state.ended);
+            if (state.texture) {
+                CHECK(hasVideoTexture(state.texture));
+                int matched = -1;
+                for (int i = 0; i < 9; i++) if (!memcmp(memory + 128, pictures[i], 64 * 64 * 4)) matched = i;
+                if (matched <= last) printf("worker pixels: pass=%u frame=%d matched=%d last=%d time=%.9g duration=%.9g\n", pass, frames, matched, last, state.position, state.duration);
+                CHECK(matched > last);
+                last = matched; frames++;
+                if (frames == 1) {
+                    pauseVideoWorker(worker, 1);
+                    VideoWorkerState held = pollVideoWorker(worker);
+                    x51Sleep(20);
+                    VideoWorkerState after = pollVideoWorker(worker);
+                    CHECK(after.paused && after.texture == held.texture && after.position == held.position);
+                    pauseVideoWorker(worker, 0);
+                }
+                releaseVideoFrame(worker);
+            }
+            x51Sleep(1);
+        } while ((offset < length || last != 8 || state.position < state.duration) && (int32_t)(until - x51Milliseconds()) > 0);
+        CHECK(offset == length && last == 8 && frames >= 2 && state.position == state.duration);
+        // Exhausted input is starvation, not EOF, and must not advance the media position.
+        double held = state.position;
+        x51Sleep(30);
+        state = pollVideoWorker(worker);
+        if (state.error || state.ended || state.position != held || state.texture) printf("worker starvation: pass=%u error=%d ended=%d position=%.17g held=%.17g texture=%u duration=%.17g\n", pass, state.error, state.ended, state.position, held, state.texture, state.duration);
+        CHECK(!state.error && !state.ended && state.position == held && !state.texture);
+        CHECK(finishVideoWorkerInput(worker) && finishVideoWorkerInput(worker));
+        CHECK(appendVideoWorker(worker, bytes, 1, &consumed) == -1 && !consumed);
+        until = x51Milliseconds() + 10000;
+        do { state = pollVideoWorker(worker); CHECK(!state.error); if (!state.ended) x51Sleep(1); }
+        while (!state.ended && (int32_t)(until - x51Milliseconds()) > 0);
+        CHECK(state.ended && state.paused && state.position == state.duration);
+        closeVideoWorker(worker);
+        waitVideoTextureGone(100);
+    }
+    for (unsigned pass = 0; pass < 4; pass++) {
+        VideoWorker *worker = openStreamingVideoWorker(descriptor, 100);
+        CHECK(worker);
+        size_t consumed;
+        if (pass == 1) CHECK(appendVideoWorker(worker, bytes, 1, &consumed) == 1 && consumed == 1);
+        if (pass < 2) {
+            CHECK(finishVideoWorkerInput(worker));
+            uint32_t until = x51Milliseconds() + 10000;
+            VideoWorkerState state;
+            do { state = pollVideoWorker(worker); if (!state.error) x51Sleep(1); }
+            while (!state.error && (int32_t)(until - x51Milliseconds()) > 0);
+            CHECK(state.error == 4 && !state.ready && state.paused && !state.ended);
+        }
+        if (pass == 3) {
+            CHECK(appendVideoWorker(worker, bytes, first, &consumed) == 1 && consumed == first);
+            pauseVideoWorker(worker, 0);
+            CHECK(waitVideoTexture(worker).texture == 100);
+        }
+        closeVideoWorker(worker);
+        waitVideoTextureGone(100);
+    }
+    puts("guest streaming worker: chunks, owned input, backpressure, pixels, pause, starvation, EOF, cancellation OK");
+}
 static void checkStreamingPlayback(const uint8_t *bytes, size_t length, void **pictures) {
+    checkStreamingWorker(bytes, length, pictures);
     for (unsigned pass = 0; pass < 3; pass++) {
         VideoPlayer player = { 0 };
         CHECK(openStreamingVideoPlayer(&player, descriptor, share, memory, ROOM, 1, 20, 709));
