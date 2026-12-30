@@ -94,7 +94,13 @@ static void sendOne(void) {
 typedef struct Frame {
     Node *node;
     Document *parent, *document;
-    Scripts *owner;
+    Scripts *owner, *scripts;
+    Page page;
+    double width, height, scroll;
+    uint32_t started;
+    int isComplete, triedScripts;
+    Submission navigation;
+    int wantsNavigation;
     char *source, *inlineText;
     char address[ADDRESS_LIMIT];
     enum { FrameWanted, FrameLoading, FrameHere, FrameFailed } state;
@@ -1096,10 +1102,28 @@ static void finishFrame(Load *load) {
     takeFrameDocument(frame, taken);
 }
 
-static void dropFrame(Frame *frame) {
+static ScriptHost frameHost;
+
+static Frame *frameOf(Document *owner) {
+    for (Frame *frame = frames; frame; frame = frame->next) if (frame->document == owner) return frame;
+    return NULL;
+}
+
+static void clearFrameDocument(Frame *frame) {
     for (int index = 0; index <= TOGETHER; index++)
         if (loads[index].frame == frame || (frame->document && loads[index].document == frame->document)) endLoad(&loads[index]);
+    endScripts(frame->scripts);
+    frame->scripts = NULL;
+    freePage(&frame->page);
     freeDocument(frame->document);
+    frame->document = NULL;
+    frame->isComplete = frame->triedScripts = 0;
+    frame->width = frame->height = frame->scroll = 0;
+}
+
+static void dropFrame(Frame *frame) {
+    clearFrameDocument(frame);
+    freeBuffer(&frame->navigation.body);
     free(frame->source);
     free(frame->inlineText);
     free(frame);
@@ -1154,12 +1178,28 @@ static void fetchFrames(void) {
                      (strncmp(frame->address, "file://", 7) == 0 && strncmp(history[visit].address, "file:", 5) == 0))) frame->state = FrameFailed;
     }
     for (Frame *frame = frames; frame; frame = frame->next) {
+        if (frame->wantsNavigation) {
+            clearFrameDocument(frame);
+            strlcpy(frame->address, frame->navigation.address, sizeof frame->address);
+            frame->wantsNavigation = 0;
+            frame->state = FrameWanted;
+        }
         if (frame->state == FrameWanted) {
-            Load *load = startLoad(&(Wish){ .address = frame->address, .from = history[visit].address });
+            Load *load = startLoad(&(Wish){ .address = frame->address, .from = history[visit].address, .form = frame->navigation.isPost ? &frame->navigation : NULL });
             if (!load) return;
             load->frame = frame;
             load->owner = frame->owner;
             frame->state = FrameLoading;
+            freeBuffer(&frame->navigation.body);
+            memset(&frame->navigation, 0, sizeof frame->navigation);
+        }
+        if (frame->state == FrameHere && !frame->triedScripts && scripts && runsScripts) {
+            frame->owner = scripts;
+            frame->triedScripts = 1;
+            ScriptHost host = frameHost;
+            host.referrer = history[visit].address;
+            frame->scripts = startFrameScripts(frame->owner, frame->node, frame->document, frame->address, &host);
+            frame->started = x51Milliseconds();
         }
     }
 }
@@ -2125,6 +2165,137 @@ static void sendFor(Node *form, Node *button) {
     wanted.what = WantSend;
 }
 static void clickFor(Node *node) { int before = isInScript; isInScript = 1; clickNode(node, 0, 0, 1, 0); isInScript = before; }
+
+static const Page *pageIn(Document *owner) {
+    if (owner == document) return pageNow();
+    Frame *frame = frameOf(owner);
+    if (!frame) return NULL;
+    pageNow();
+    const Item *item = itemOf(frame->node);
+    double wide = item ? item->width : 300, high = item ? item->height : 150;
+    int resized = frame->width != wide || frame->height != high || owner->scale != scale;
+    frame->width = wide; frame->height = high; owner->scale = scale;
+    if (!frame->page.document || resized) styleDocument(owner, wide, high);
+    if (updateLooks(owner, wide, high) || resized || !frame->page.document) {
+        layOutDocument(owner, wide, high, &frame->page);
+        lookAgain(frame->scripts);
+    }
+    return &frame->page;
+}
+static void viewIn(Document *owner, double *wide, double *high, double *place, int *times) {
+    if (owner == document) { giveView(wide, high, place, times); return; }
+    Frame *frame = frameOf(owner);
+    pageIn(owner);
+    *wide = frame ? frame->width : 0; *high = frame ? frame->height : 0;
+    *place = frame ? frame->scroll : 0; *times = scale;
+}
+static void scrollIn(Document *owner, double place) {
+    if (owner == document) { scrollTo(place); return; }
+    Frame *frame = frameOf(owner);
+    if (!frame) return;
+    double most = frame->page.height - frame->height;
+    place = fmax(0, fmin(place, most));
+    if (frame->scroll == place) return;
+    frame->scroll = place;
+    lookAgain(frame->scripts);
+    tellWindow(frame->scripts, "scroll");
+}
+static int mayFrameLead(Frame *frame, const char *address) {
+    return strncmp(address, "https://", 8) == 0 ||
+        (strncmp(address, "http://", 7) == 0 && strncmp(frame->address, "https:", 6) != 0 && strncmp(history[visit].address, "https:", 6) != 0) ||
+        (strncmp(address, "file://", 7) == 0 && strncmp(frame->address, "file:", 5) == 0);
+}
+static void leadIn(Document *owner, const char *address, int isInstead) {
+    if (owner == document) { lead(address, isInstead); return; }
+    Frame *frame = frameOf(owner);
+    if (!frame || !mayFrameLead(frame, address)) return;
+    freeBuffer(&frame->navigation.body);
+    memset(&frame->navigation, 0, sizeof frame->navigation);
+    strlcpy(frame->navigation.address, address, sizeof frame->navigation.address);
+    frame->wantsNavigation = 1;
+}
+static void moveIn(Document *owner, int steps) {
+    if (owner == document) { move(steps); return; }
+    Frame *frame = frameOf(owner);
+    if (frame && !steps) leadIn(owner, frame->address, 1);
+}
+static void visitIn(Document *owner, const char *address, int isInstead) {
+    if (owner == document) { visitAs(address, isInstead); return; }
+    Frame *frame = frameOf(owner);
+    if (frame) strlcpy(frame->address, address, sizeof frame->address);
+}
+static int visitsIn(Document *owner) { return owner == document ? countVisits() : 1; }
+static void focusIn(Document *owner, Node *node) {
+    if (owner == document) { focusOn(node); return; }
+    Frame *frame = frameOf(owner);
+    if (!frame || (node && !takesFocus(node) && !attributeOf(node, "tabindex"))) return;
+    Node *old = (Node *)frame->page.focus;
+    if (old == node) return;
+    frame->page.focus = node;
+    owner->focused = node;
+    noteState(owner, ":focus", old, node);
+    noteState(owner, ":focus-within", old, node);
+    if (old) {
+        tellScripts(frame->scripts, old, "blur", &(ScriptEvent){ .other = node });
+        tellScripts(frame->scripts, old, "focusout", &(ScriptEvent){ .other = node });
+    }
+    if (node) {
+        tellScripts(frame->scripts, node, "focus", &(ScriptEvent){ .other = old });
+        tellScripts(frame->scripts, node, "focusin", &(ScriptEvent){ .other = old });
+    }
+}
+static const Node *focusedIn(Document *owner) {
+    if (owner == document) return focusedNode();
+    Frame *frame = frameOf(owner);
+    return frame ? frame->page.focus : NULL;
+}
+static void sendIn(Document *owner, Node *form, Node *button) {
+    if (owner == document) { sendFor(form, button); return; }
+    Frame *frame = frameOf(owner);
+    if (!frame) return;
+    Submission sent = { 0 };
+    if (!submitForm(owner, form, button ? button->control : NULL, 0, 0, frame->address, &sent) || !mayFrameLead(frame, sent.address)) { freeBuffer(&sent.body); return; }
+    freeBuffer(&frame->navigation.body);
+    frame->navigation = sent;
+    frame->wantsNavigation = 1;
+}
+static void clickIn(Document *owner, Node *node) {
+    if (owner == document) { clickFor(node); return; }
+    Frame *frame = frameOf(owner);
+    if (!frame) return;
+    Node *thing = thingAt(node);
+    Control *control = thing ? thing->control : NULL, *before = NULL;
+    if (control && isDisabled(thing)) return;
+    int isBox = control && (control->kind == ControlCheck || control->kind == ControlRadio), wasOn = isBox && control->isOn;
+    if (isBox) before = check(owner, control);
+    int prevented = tellScripts(frame->scripts, node, "click", &(ScriptEvent){ .clicks = 1 });
+    if (isBox) {
+        if (prevented) { control->isOn = wasOn; if (before) before->isOn = 1; }
+        if (owner->hasCheckRules) { noteStyles(owner, thing); if (before) noteStyles(owner, before->node); }
+        if (!prevented && control->isOn != wasOn) {
+            tellScripts(frame->scripts, thing, "input", &plainEvent);
+            tellScripts(frame->scripts, thing, "change", &plainEvent);
+        }
+        return;
+    }
+    if (prevented || !thing) return;
+    if (control) {
+        const char *named = attributeOf(thing, "form");
+        Node *form = named ? nodeWithIdentity(owner, named) : control->form;
+        if ((control->kind == ControlSend || control->kind == ControlPicture) && form) {
+            Control *missing = attributeOf(form, "novalidate") || attributeOf(thing, "formnovalidate") ? NULL : missingAnswer(owner, form);
+            if (missing) focusIn(owner, missing->node);
+            else if (!tellScripts(frame->scripts, form, "submit", &(ScriptEvent){ .other = thing })) sendIn(owner, form, thing);
+        } else if (control->kind == ControlReset && form && !tellScripts(frame->scripts, form, "reset", &plainEvent)) {
+            resetForm(owner, form); noteStyles(owner, owner->root); owner->wantsLayout = 1;
+        }
+    } else {
+        const char *reference = attributeOf(thing, "href");
+        char address[ADDRESS_LIMIT];
+        if (reference && strncmp(reference, "javascript:", 11) == 0) runLink(frame->scripts, reference + 11);
+        else if (reference && resolveAddress(owner->address, reference, address, sizeof address)) leadIn(owner, address, 0);
+    }
+}
 // A secret of this user, made at first use, by which compiled scripts are known to be this program's own. It is not on the shelf:
 // what is kept there comes from pages, too. NULL: this computer has none.
 static const uint8_t *keyForScripts(void) {
@@ -2298,7 +2469,9 @@ static int videoForPage(Document *owner, Node *node, enum ScriptVideoOperation o
 
 static void beginScripts(void) {
     memset(heldKeys, 0, sizeof heldKeys);
-    if (!runsScripts || !hasScripts(document)) { dropEarly(); return; }
+    int hasFrames = 0;
+    for (Node *node = document->root; node && !hasFrames; node = nodeAfter(node, document->root)) hasFrames = strcmp(node->name, "iframe") == 0;
+    if (!runsScripts || (!hasScripts(document) && !hasFrames)) { dropEarly(); return; }
     struct X51SystemInformation system;
     ScriptHost host = {
         .machine = machineForScripts(), .memory = 48u << 20, .patience = 60000, .milliseconds = x51Milliseconds, .isUnwanted = isUnwanted, .layOut = pageNow, .view = giveView, .scroll = scrollTo, .leadTo = lead, .move = move,
@@ -2308,6 +2481,13 @@ static void beginScripts(void) {
     if (hasCard() && presentationFacet() >= 0) host.video = videoForPage;
     uint64_t most = x51SystemInformation(&system) >= 0 ? system.freeMemoryBytes / 4 * 3 : 0;       // games need hundreds of megabytes
     if (most > host.memory) host.memory = most > 1024u << 20 ? 1024u << 20 : (size_t)most;
+    frameHost = host;
+    frameHost.layOutIn = pageIn; frameHost.viewIn = viewIn; frameHost.scrollIn = scrollIn;
+    frameHost.leadToIn = leadIn; frameHost.moveIn = moveIn; frameHost.visitIn = visitIn; frameHost.visitCountIn = visitsIn;
+    frameHost.focusIn = focusIn; frameHost.focusedIn = focusedIn; frameHost.sendIn = sendIn; frameHost.clickIn = clickIn;
+    frameHost.files = NULL;
+    frameHost.memory = 48u << 20;
+    frameHost.video = NULL; // child presentation is not yet connected to the parent picture
     scripts = startScripts(document, history[visit].address, &host);
     if (!scripts) dropEarly();
     early = NULL;       // they have them now
@@ -2340,6 +2520,15 @@ static void fetchForScripts(void) {
         if (!load) return;
         load->owner = scripts;
     }
+    for (Frame *frame = frames; frame; frame = frame->next) if (frame->document && frame->scripts && !frame->wantsNavigation) {
+        if (!arriving) fetchSheets(frame->document, frame->address, frame->scripts);
+        for (ScriptFile *file = scriptFiles(frame->scripts); file; file = file->next) if (file->state == FileWanted) {
+            Load *load = startLoad(&(Wish){ .address = file->address, .from = frame->address, .file = file });
+            if (!load) return;
+            load->owner = frame->scripts;
+            load->document = frame->document;
+        }
+    }
     int count = 0;
     for (Request *request = requests; request && count < REQUEST_LIMIT; request = request->next, count++) if (!request->isStarted && !startLoad(&(Wish){ .address = request->address, .from = request->from, .request = request })) return;
 }
@@ -2355,6 +2544,34 @@ static int arePicturesDone(void) {
 #define SHORT_LAYOUT 5                  // likewise
 #define FIRST_PATIENCE 150
 #define KEEP_PATIENCE 3000
+static int serveFrameScripts(void) {
+    int pause = -1;
+    for (Frame *frame = frames; frame; frame = frame->next) {
+        if (!frame->scripts || frame->wantsNavigation) continue;
+        frame->document->holdsFrames = document->holdsFrames;
+        int next = runScripts(frame->scripts);
+        if (next >= 0 && (pause < 0 || next < pause)) pause = next;
+        if (frame->wantsNavigation) { pause = 0; continue; }
+        if (!frame->isComplete && areScriptsDone(frame->scripts)) {
+            int pending = 0;
+            for (int index = 0; index < TOGETHER; index++)
+                pending |= loads[index].pipe && loads[index].document == frame->document && (loads[index].sheet || loads[index].image || loads[index].file);
+            for (Image *image = frame->document->images; image; image = image->next)
+                pending |= image->isNeeded && image->state != ImageHere && image->state != ImageFailed;
+            int left = (int)(LOAD_PATIENCE - (x51Milliseconds() - frame->started));
+            if (!pending || isStopped || left <= 0) {
+                frame->isComplete = 1;
+                tellWindow(frame->scripts, "complete");
+                tellWindow(frame->scripts, "load");
+                tellWindow(frame->scripts, "pageshow");
+                tellScripts(frame->owner, frame->node, "load", &plainEvent);
+                pause = 0;
+            } else if (pause < 0 || left < pause) pause = left;
+        }
+    }
+    return pause;
+}
+
 static int serveScripts(void) {
     retireVideoTextures();
     if (!scripts) return -1;
@@ -2378,6 +2595,8 @@ static int serveScripts(void) {
             videoPause = 4;
     }
     int pause = runScripts(scripts);
+    int framePause = serveFrameScripts();
+    if (framePause >= 0 && (pause < 0 || framePause < pause)) pause = framePause;
     if (videoPause >= 0 && (pause < 0 || videoPause < pause)) pause = videoPause;
     if (patience > 0 && (pause < 0 || patience < pause)) pause = patience;
     uint32_t now = x51Milliseconds();
@@ -2445,6 +2664,8 @@ static void hear(struct X51WebMessage *message) {
 // MARK: - A page as text
 
 static int isIdle(void) {
+    for (Frame *frame = frames; frame; frame = frame->next)
+        if (frame->state == FrameWanted || frame->state == FrameLoading || frame->wantsNavigation || (frame->scripts && !frame->isComplete)) return 0;
     for (int index = 0; index < TOGETHER; index++) if (loads[index].pipe) return 0;
     return !arriving && document && !requests && areScriptsDone(scripts);
 }
