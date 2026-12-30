@@ -4,7 +4,7 @@ import Metal
 
 /// One of those who draw in space: what they have on the GPU, and the drawing itself.
 final class FacetContext {
-    private struct Texture { let texture: MTLTexture, format: UInt32, shape: UInt32, slices: Int, samples: Int; var views: [String: MTLTexture] = [:]; var single: MTLTexture?, isSingleNew = false }     // single: its samples together, of a canvas that is shown; isSingleNew: as they are now
+    private struct Texture { let texture: MTLTexture, format: UInt32, shape: UInt32, slices: Int, samples: Int; var views: [String: MTLTexture] = [:]; var single: MTLTexture?, isSingleNew = false; var isVideo = false }     // single: its samples together, of a canvas that is shown; isSingleNew: as they are now
     private struct Target: Hashable { var name: UInt32, slice: UInt32, level: UInt32 }
     /// What a pass draws into; another one needs another pass.
     private struct Targets: Equatable { var colors: [Target?], depth: Target?, stencil: Target? = nil }        // stencil: only if that is another picture than depth
@@ -379,7 +379,23 @@ final class FacetContext {
         conversion.commit { _ in room.signal() }
         videoWork.append(conversion)
         clears = clears.filter { $0.key.name != name }
-        textures[name] = Texture(texture: texture, format: FacetBytes.rawValue, shape: 0, slices: 1, samples: 1)
+        textures[name] = Texture(texture: texture, format: FacetBytes.rawValue, shape: 0, slices: 1, samples: 1, isVideo: true)
+        return true
+    }
+
+    /// Move a finished video frame, not a shared writable alias. Called only between batches.
+    func exportVideo(_ name: UInt32) -> MTLTexture? {
+        guard gpu == nil, pass == nil, let texture = textures[name], texture.isVideo,
+              !clears.keys.contains(where: { $0.name == name }), finish() else { return nil }
+        textures[name] = nil
+        return texture.texture
+    }
+
+    /// The sender has already waited for conversion. Adoption itself has no GPU wait.
+    func adoptVideo(_ texture: MTLTexture, name: UInt32) -> Bool {
+        guard name != 0, textures[name] == nil, gpu == nil, pass == nil,
+              texture.device.registryID == renderer.device.registryID else { return false }
+        textures[name] = Texture(texture: texture, format: FacetBytes.rawValue, shape: 0, slices: 1, samples: 1, isVideo: true)
         return true
     }
 
