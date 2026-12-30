@@ -401,9 +401,9 @@ static int countLayers(const PowerVR *chip) {
 
 #define SCORE_DEPTH 3.4f                // what is flat and as near as this is the score; the scene ends at 3.34
 #define MOST_PIECES 512
-typedef struct { float left, top, right, bottom; uint32_t triangle; int group; } Piece;
+typedef struct { float left, top, right, bottom; uint32_t triangle; int group, stays; } Piece;
 static Piece pieceOf(const Corner *three, uint32_t triangle) {
-    Piece piece = { three->x, three->y, three->x, three->y, triangle, 0 };
+    Piece piece = { three->x, three->y, three->x, three->y, triangle, 0, 0 };
     for (int index = 1; index < 3; index++) {
         if (three[index].x < piece.left) piece.left = three[index].x;
         if (three[index].x > piece.right) piece.right = three[index].x;
@@ -416,19 +416,26 @@ static int isFlat(const Corner *three) { return three[0].z == three[1].z && thre
 static int coversAll(const Piece *piece) { return piece->left <= 0 && piece->right >= 639 && piece->top <= 0 && piece->bottom >= 479; }
 static void narrow(Corner *three, float middle) { for (int index = 0; index < 3; index++) three[index].x = middle + (three[index].x - middle) * 0.75f; }
 
-// While something is played: what is above and below goes to the side that it is nearer to, all pieces that touch each other together; the rest
-// stays in the middle. What covers everything, as when it gets dark, still does.
+// While something is played, which the gear at the right below says: what is above and below, and small text, goes to the side that it is nearer to,
+// all pieces that touch each other together; the rest, as signs over somebody in the scene, stays where it is. All of a table is in the middle. What covers everything, as when it gets dark, still does.
 static void pinScore(PowerVR *chip) {
     static Piece pieces[MOST_PIECES];
-    int count = 0;
-    for (uint32_t index = chip->starts[Transparent]; index < chip->starts[Transparent] + chip->counts[Transparent]; index++) {
+    uint32_t first = chip->starts[Transparent], end = first + chip->counts[Transparent];
+    int count = 0, isPlayed = 0;
+    for (uint32_t index = first; index < end && !isPlayed; index++) {
+        const Corner *three = chip->corners + chip->triangles[index].first;
+        if (!isFlat(three) || three->z < SCORE_DEPTH) continue;
+        Piece piece = pieceOf(three, index);
+        isPlayed = piece.top > 360 && piece.left > 427 && piece.right <= 640 && piece.bottom <= 480 && piece.right - piece.left >= 50 && piece.bottom - piece.top >= 50;     // letters are smaller
+    }
+    for (uint32_t index = first; index < end; index++) {
         Corner *three = chip->corners + chip->triangles[index].first;
         if (!isFlat(three) || three->z < SCORE_DEPTH) continue;
         Piece piece = pieceOf(three, index);
         float middle = (piece.top + piece.bottom) / 2;
         if (coversAll(&piece)) continue;
-        if ((middle >= 120 && middle <= 360) || piece.right - piece.left > 300 || count == MOST_PIECES) { narrow(three, 320); continue; }
-        piece.group = count;
+        if (!isPlayed || piece.right - piece.left > 300 || count == MOST_PIECES) { narrow(three, 320); continue; }
+        piece.group = count; piece.stays = middle >= 120 && middle <= 360 && piece.bottom - piece.top > 24;
         pieces[count++] = piece;
     }
     for (int one = 0; one < count; one++) for (int other = 0; other < one; other++) {
@@ -439,12 +446,14 @@ static void pinScore(PowerVR *chip) {
     }
     for (int one = 0; one < count; one++) {
         float left = 1e9f, right = -1e9f;
+        int stays = 0;
         for (int other = 0; other < count; other++) if (pieces[other].group == pieces[one].group) {
             if (pieces[other].left < left) left = pieces[other].left;
             if (pieces[other].right > right) right = pieces[other].right;
+            stays |= pieces[other].stays;
         }
         float middle = (left + right) / 2;
-        narrow(chip->corners + chip->triangles[pieces[one].triangle].first, right - left > 400 ? 320 : middle < 213 ? 0 : middle > 427 ? 640 : 320);
+        narrow(chip->corners + chip->triangles[pieces[one].triangle].first, right - left > 400 ? 320 : stays ? middle : middle < 213 ? 0 : middle > 427 ? 640 : 320);
     }
 }
 // A menu is as on a television, in the middle, with nothing of it beside that; the scene in it has that shape already.
