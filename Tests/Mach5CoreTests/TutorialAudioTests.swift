@@ -32,8 +32,19 @@ final class TutorialAudioTests: DesktopTestCase {
             if (step === 3) { film.muted = false; document.title = 'unmuted'; }
             if (step === 4) { film.pause(); document.title = 'paused'; }
             if (step === 5) { film.play().catch(() => { document.title = 'failed'; }); document.title = 'resumed'; }
-            if (step === 6) { film.src = 'film.mp4?replacement'; film.play().catch(() => { document.title = 'failed'; }); document.title = 'replaced'; }
-            if (step === 7) { film.pause(); film.removeAttribute('src'); film.load(); document.title = 'closed'; }
+            if (step === 6) {
+                if (film.currentTime <= 1) { document.title = 'failed'; return; }
+                film.currentTime = 0;
+                if (film.currentTime !== 0 || film.ended) { document.title = 'failed'; return; }
+                document.title = 'restarting';
+                film.play().then(() => {
+                    const timer = setInterval(() => {
+                        if (film.currentTime > 0.25) { clearInterval(timer); document.title = 'restarted'; }
+                    }, 50);
+                }, () => { document.title = 'failed'; });
+            }
+            if (step === 7) { film.src = 'film.mp4?replacement'; film.play().catch(() => { document.title = 'failed'; }); document.title = 'replaced'; }
+            if (step === 8) { film.pause(); film.removeAttribute('src'); film.load(); document.title = 'closed'; }
         });
         </script></body></html>
         """
@@ -97,6 +108,13 @@ final class TutorialAudioTests: DesktopTestCase {
         try measure("paused", audible: false, writes: false)
         try advance("resumed")
         try measure("resumed", audible: true)
+        try click((browser.x + 100, browser.y + 100), computer)
+        for _ in 0..<100 {
+            if try windows(computer).contains(where: { $0.title == "restarted" || $0.title == "failed" }) { break }
+            try run(0.1)
+        }
+        XCTAssertTrue(try windows(computer).contains { $0.title == "restarted" }, "Restart must reset and advance playback")
+        try measure("restarted", audible: true)
         try advance("replaced")
         try run(2)
         try measure("replaced", audible: true)
