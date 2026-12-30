@@ -70,12 +70,22 @@ static void checkPresentedWorker(const void *bytes, size_t length, void **pictur
     CHECK(other >= 0);
     pauseVideoWorker(worker, 0);
     VideoWorkerState state = waitVideoTexture(worker);
-    CHECK(state.texture == 100 && state.paused && hasVideoTexture(100));
+    CHECK(state.texture == 100 && state.paused && state.position == 0 && hasVideoTexture(100));
     uint8_t first[64 * 64 * 4];
     memcpy(first, memory + 128, sizeof first);
-    int matched = 0;
-    for (int i = 0; i < 9; i++) if (!memcmp(first, pictures[i], sizeof first)) matched = 1;
-    CHECK(matched);
+    CHECK(!memcmp(first, pictures[0], sizeof first));
+    // Keep the first publication leased while play calls advance the worker clock.
+    // Even when later frames are due, neither the mailbox nor its GPU pixels may change.
+    for (unsigned turn = 0; turn < 32; turn++) {
+        pauseVideoWorker(worker, 0);
+        x51Sleep(4);
+        VideoWorkerState held = pollVideoWorker(worker);
+        CHECK(!held.error && !held.ended && !held.paused && held.ready == 3);
+        CHECK(held.texture == state.texture && held.position == state.position);
+        CHECK(hasVideoTexture(100) && !memcmp(first, memory + 128, sizeof first));
+        CHECK(!takeVideoWorkerFrame(worker, turn & 1 ? 0 : 100).texture);
+    }
+    pauseVideoWorker(worker, 1);
     FacetTexelsCommand texels = { FacetTakeTexels, sizeof texels / 4, 100, 0, 0, 0, 64, 128 };
     memcpy(memory, &texels, sizeof texels);
     FacetWork work = { share, 128 + sizeof first, sizeof texels, 0, 0, 0, 0 };
@@ -85,8 +95,9 @@ static void checkPresentedWorker(const void *bytes, size_t length, void **pictur
     CHECK(!takeVideoWorkerFrame(worker, 100).texture);
     CHECK(pollVideoWorker(worker).texture == 100);
     state = takeVideoWorkerFrame(worker, 101);
-    CHECK(state.texture == 100 && !pollVideoWorker(worker).texture);
+    CHECK(state.texture == 100 && state.position == 0 && state.paused && !pollVideoWorker(worker).texture);
     CHECK(!takeVideoWorkerFrame(worker, 102).texture);
+    puts("guest startup publication: exact first frame, repeated play, delayed pickup, single transfer OK");
     uint32_t aim;
     uint8_t *pixels = x51CreateShare(sizeof first, X51ShareVideo, &aim);
     CHECK(pixels);
