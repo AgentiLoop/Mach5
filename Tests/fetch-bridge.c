@@ -154,8 +154,75 @@ static void exerciseOwners(void) {
     assert(ownedEnds == 2);
     freeDocument(documents[1]); freeDocument(documents[0]);
 }
+static Document *uiDocument;
+static Page uiPage;
+static Node *uiFocus;
+static int uiCalls[11], legacyCalls;
+static const Page *layoutIn(Document *document) { assert(document == uiDocument); uiCalls[0]++; return &uiPage; }
+static void viewIn(Document *document, double *width, double *height, double *scroll, int *scale) { assert(document == uiDocument); uiCalls[1]++; *width = 320; *height = 180; *scroll = 7; *scale = 2; }
+static void scrollIn(Document *document, double place) { assert(document == uiDocument && place == 23); uiCalls[2]++; }
+static void leadIn(Document *document, const char *address, int instead) { assert(document == uiDocument && strcmp(address, "https://child.test/next") == 0 && instead); uiCalls[3]++; }
+static void moveIn(Document *document, int steps) { assert(document == uiDocument && steps == -1); uiCalls[4]++; }
+static void visitIn(Document *document, const char *address, int instead) { assert(document == uiDocument && strcmp(address, "https://child.test/next") == 0 && !instead); uiCalls[5]++; }
+static int visitsIn(Document *document) { assert(document == uiDocument); uiCalls[6]++; return 4; }
+static void focusIn(Document *document, Node *node) { assert(document == uiDocument && (!node || node == document->body)); uiFocus = node; uiCalls[7]++; }
+static const Node *focusedIn(Document *document) { assert(document == uiDocument); uiCalls[8]++; return uiFocus; }
+static void sendIn(Document *document, Node *form, Node *button) { assert(document == uiDocument && form == document->body && button == NULL); uiCalls[9]++; }
+static void clickIn(Document *document, Node *node) { assert(document == uiDocument && node == document->body); uiCalls[10]++; }
+static const Page *legacyLayout(void) { legacyCalls++; return layoutIn(uiDocument); }
+static void legacyView(double *width, double *height, double *scroll, int *scale) { legacyCalls++; viewIn(uiDocument, width, height, scroll, scale); }
+static void legacyScroll(double place) { legacyCalls++; scrollIn(uiDocument, place); }
+static void legacyLead(const char *address, int instead) { legacyCalls++; leadIn(uiDocument, address, instead); }
+static void legacyMove(int steps) { legacyCalls++; moveIn(uiDocument, steps); }
+static void legacyVisit(const char *address, int instead) { legacyCalls++; visitIn(uiDocument, address, instead); }
+static int legacyVisits(void) { legacyCalls++; return visitsIn(uiDocument); }
+static void legacyFocus(Node *node) { legacyCalls++; focusIn(uiDocument, node); }
+static const Node *legacyFocused(void) { legacyCalls++; return focusedIn(uiDocument); }
+static void legacySend(Node *form, Node *button) { legacyCalls++; sendIn(uiDocument, form, button); }
+static void legacyClick(Node *node) { legacyCalls++; clickIn(uiDocument, node); }
+
+static void exerciseUI(int owned) {
+    const char *html = "<html><body><iframe></iframe></body></html>";
+    Document *documents[2] = { readDocument(html, strlen(html), "utf-8"), readDocument(html, strlen(html), "utf-8") };
+    ScriptHost host = { .memory = 32u << 20, .patience = 5000, .milliseconds = milliseconds,
+        .isUnwanted = isUnwanted, .readStore = hostReadStore, .cookies = hostReadStore, .note = note,
+        .layOut = legacyLayout, .view = legacyView, .scroll = legacyScroll, .leadTo = legacyLead,
+        .move = legacyMove, .visit = legacyVisit, .visitCount = legacyVisits, .focus = legacyFocus,
+        .focused = legacyFocused, .send = legacySend, .click = legacyClick };
+    if (owned) {
+        host.layOutIn = layoutIn; host.viewIn = viewIn; host.scrollIn = scrollIn; host.leadToIn = leadIn;
+        host.moveIn = moveIn; host.visitIn = visitIn; host.visitCountIn = visitsIn; host.focusIn = focusIn;
+        host.focusedIn = focusedIn; host.sendIn = sendIn; host.clickIn = clickIn;
+    }
+    uiPage.height = 600;
+    uiDocument = documents[0];
+    Scripts *parent = startScripts(documents[0], "https://parent.test/page", &host);
+    exposeBridge(parent);
+    uiDocument = documents[1];
+    Scripts *child = startFrameScripts(parent, documents[0]->body->first, documents[1], "https://child.test/frame", &host);
+    exposeBridge(child);
+    Scripts *owners[] = { parent, child, parent, child };
+    for (int index = 0; index < 4; index++) {
+        uiDocument = owners[index]->document;
+        memset(uiCalls, 0, sizeof uiCalls); legacyCalls = 0; uiFocus = NULL;
+        evaluate(owners[index],
+            "function check(ok) { if (!ok) throw Error('UI routing'); }"
+            "check(bridge.view().join() === '320,180,7,2'); check(bridge.pageHeight() === 600);"
+            "bridge.scrollTo(23); bridge.focus(document.body); check(bridge.focused() === document.body);"
+            "bridge.focus(null); check(bridge.focused() === null); bridge.send(document.body); bridge.click(document.body);"
+            "bridge.lead('https://child.test/next', true); bridge.visit('https://child.test/next', false);"
+            "bridge.move(-1); check(bridge.visitCount() === 4);");
+        for (int operation = 0; operation < 11; operation++) assert(uiCalls[operation] > 0);
+        assert(owned ? legacyCalls == 0 : legacyCalls > 0);
+    }
+    assert(!notes);
+    endScripts(parent);
+    freeDocument(documents[1]); freeDocument(documents[0]);
+}
 
 int main(void) {
+    exerciseUI(0);
+    exerciseUI(1);
     exerciseOwners();
     exercise(0);
     exercise(1);
