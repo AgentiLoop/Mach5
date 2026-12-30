@@ -553,7 +553,15 @@ static void checkWorkerPrefetch(const uint8_t *bytes, size_t length, void **pict
                 CHECK(appendVideoPlayer(&player, bytes + offset, length - offset, &consumed) == 1 && consumed);
                 offset += consumed;
             }
+            double held = player.position;
+            now += 0.005; // A ready prefetch must charge handoff work, unlike input starvation.
             CHECK(clockVideoPlayer(&player, now));
+            CHECK(fabs(player.position - (held + (prefetched ? 0.005 : 0))) < 0.000000001);
+            CHECK(pauseVideoPlayer(&player, 1, now));
+            held = player.position;
+            now += 0.05;
+            CHECK(clockVideoPlayer(&player, now) && player.position == held);
+            CHECK(pauseVideoPlayer(&player, 0, now));
         }
         if (pass < 2) {
             CHECK(picture == 9 && fragments >= 2 && offset == length);

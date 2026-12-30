@@ -100,7 +100,10 @@ static inline int advanceVideoWorkerInput(VideoPlayer *player, Mp4Stream *ahead)
     *ahead = previous;
     if (!player->stream.fragment) return 0; // partial input continues in the active parser
     player->movie = player->stream.fragment;
-    if (prepareVideoPlayerMovie(player)) return 1;
+    if (prepareVideoPlayerMovie(player)) {
+        player->reanchor = 0; // Complete prefetch: charge handoff time to the existing clock.
+        return 1;
+    }
     player->failed = 1;
     return -1;
 }
