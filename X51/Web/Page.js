@@ -1073,7 +1073,7 @@ const readAll = async stream => {
     finally { reader.releaseLock(); }
     return new Blob(parts)[hidden];
 };
-const takeBody = from => { const own = from[hidden]; if (from.bodyUsed || own.source?.locked) return Promise.reject(new TypeError("It was read already or is locked")); own.isUsed = true; if (own.source) return readAll(own.source); return Promise.resolve(own.bytes ?? new Uint8Array(0)); };
+const takeBody = from => { const own = from[hidden]; if (from.bodyUsed || own.source?.locked) return Promise.reject(new TypeError("It was read already or is locked")); own.isUsed = true; const stream = from.body; return stream ? readAll(stream) : Promise.resolve(new Uint8Array(0)); };
 const asBytes = body => typeof body === "string" ? new TextEncoder().encode(body) : body;
 class Request {
     constructor(from, init = {}) {
