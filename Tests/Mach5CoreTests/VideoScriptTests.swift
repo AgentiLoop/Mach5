@@ -268,6 +268,61 @@ final class VideoScriptTests: XCTestCase {
         host.run("check(results.join() === 'NotSupportedError'); check(v.error.code === 4 && v.paused && events.includes('error'))")
         XCTAssertTrue(host.requests.isEmpty)
     }
+    func testVideoCapabilitiesAreConservativeAndDoNotStartPlayback() {
+        let host = Host()
+        host.run(#"""
+            for (const type of ['video/mp4', ' VIDEO/MP4 ', 'video/mp4; codecs="avc1"',
+                'video/mp4; codecs="avc1.42E01E"', 'video/mp4;codecs=avc1.640028',
+                'video/mp4; CODECS = " hvc1.1.6.L93.B0 "', 'video/mp4;codecs=hvc1']) {
+                check(v.canPlayType(type) === 'maybe');
+            }
+            for (const type of ['', 'video/webm', 'audio/mp4', 'application/octet-stream',
+                'video/mp4x', 'video/mp4; codecs=""', 'video/mp4; codecs="avc1.bad"',
+                'video/mp4; codecs="avc1.42E01E, mp4a.40.2"', 'video/mp4; codecs="mp4a.40.2"',
+                'video/mp4; codecs="vp09.00.10.08"', 'video/mp4; codecs="av01.0.04M.08"',
+                'video/mp4; codecs="avc3.42E01E"', 'video/mp4; codecs="hev1.1.6.L93.B0"',
+                'video/mp4; codecs="AVC1.42E01E"', 'video/mp4; codecs="avc1',
+                'video/mp4; codecs="avc1"; codecs="mp4a.40.2"']) {
+                check(v.canPlayType(type) === '');
+            }
+            check(v.canPlayType({ toString() { return 'video/mp4'; } }) === 'maybe');
+            check(v.paused && v.networkState === 0 && v.readyState === 0 && v.currentSrc === '');
+            check(events.length === 0);
+            """#)
+        XCTAssertTrue(host.requests.isEmpty)
+        XCTAssertTrue(host.operations.isEmpty)
+        XCTAssertTrue(host.jobs.isEmpty)
+        host.run(#"""
+            const choices = [['video/webm; codecs="vp9"', '/unsupported.webm'],
+                ['video/mp4; codecs="avc1.640028"', '/selected.mp4']];
+            const choice = choices.find(one => v.canPlayType(one[0]));
+            check(choice[1] === '/selected.mp4'); v.src = choice[1];
+            v.play().catch(e => results.push(e.name));
+            """#)
+        XCTAssertEqual(host.requests.count, 1)
+        XCTAssertEqual(host.requests.first?.1, "https://example.test/selected.mp4")
+        host.state.ready = 3
+        host.answer(0)
+        host.pump()
+        host.run("check(v.readyState === 3 && events.includes('playing'))")
+        host.finish()
+        XCTAssertTrue(host.jobs.isEmpty)
+    }
+
+    func testVideoCapabilitiesWithoutHostStayUnavailable() {
+        let host = Host(supported: false)
+        host.run(#"""
+            for (const type of ['video/mp4', 'video/mp4;codecs=avc1.42E01E',
+                'video/mp4;codecs=hvc1.1.6.L93.B0']) check(v.canPlayType(type) === '');
+            check(v.paused && v.networkState === 0 && v.readyState === 0 && v.error === null);
+            check(events.length === 0);
+            """#)
+        XCTAssertTrue(host.requests.isEmpty)
+        XCTAssertTrue(host.operations.isEmpty)
+        XCTAssertTrue(host.jobs.isEmpty)
+    }
+
+
 
     func testMetadataPendingPlayPauseResumeAndEnd() {
         let host = Host()
