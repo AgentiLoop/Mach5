@@ -119,6 +119,88 @@ final class WebEngineTests: DesktopTestCase {
             XCTAssertEqual(String(try page.style(word).color, radix: 16), String(color, radix: 16), word)
         }
     }
+    func testAttributeRuleCandidatesPreserveMatchingAndCascade() throws {
+        let page = LaidOut("""
+            <style>
+            [data-key="Aa"]{color:#123456} [data-key="B@"]{color:#abcdef}
+            [data-empty=""]{color:#112233} [type="button"]{color:#223344}
+            [data-case="Yes"]{color:#334455}
+            [data-key="Aa"][data-extra="yes"]{color:#445566}
+            [data-order="yes"]{color:red}.chosen{color:blue}[data-order="yes"]{color:lime}
+            [data-force="yes"]{color:teal!important}
+            [data-list="one"],[data-list="two"]{color:#556677}
+            [data-parent="yes"]>[data-child="yes"]{color:#667788}
+            [data-before="yes"]+[data-after="yes"]{color:#778899}
+            [data-key="Aa"]::before{content:'prefix';color:#8899aa}
+            :is([data-nested="yes"]){color:#99aabb}
+            [data-token~="two"]{color:#aabbcc}
+            @media(min-width:500px){[data-media="yes"]{color:#bbccdd}}
+            @media(max-width:500px){[data-media="yes"]{color:red}}
+            </style>
+            <p data-key="Aa">first</p><p data-key="B@">collision</p>
+            <p data-key="none">miss</p><p data-other="Aa">other</p>
+            <p data-empty="">empty</p><p>absent</p><p type="BUTTON">type</p>
+            <p data-case="yes">lower</p><p data-case="Yes">upper</p>
+            <p data-key="Aa" data-extra="yes">compound</p>
+            <p class="chosen" data-order="yes">order</p>
+            <p data-force="yes" style="color:red">important</p>
+            <p data-list="one">listone</p><p data-list="two">listtwo</p>
+            <section data-parent="yes"><p data-child="yes">child</p></section>
+            <div data-before="yes"></div><p data-after="yes">sibling</p>
+            <p data-nested="yes">nested</p><p data-token="one two">token</p>
+            <p data-media="yes">media</p>
+            """)
+        // Aa and B@ collide in the value hash; the full selector must still be checked.
+        for (word, color) in [("first", 0xFF123456), ("collision", 0xFFABCDEF), ("miss", 0xFF000000), ("other", 0xFF000000),
+                              ("empty", 0xFF112233), ("absent", 0xFF000000), ("type", 0xFF223344), ("lower", 0xFF000000),
+                              ("upper", 0xFF334455), ("compound", 0xFF445566), ("order", 0xFF00FF00), ("important", 0xFF008080),
+                              ("listone", 0xFF556677), ("listtwo", 0xFF556677), ("child", 0xFF667788), ("sibling", 0xFF778899),
+                              ("prefix", 0xFF8899AA), ("nested", 0xFF99AABB), ("token", 0xFFAABBCC), ("media", 0xFFBBCCDD)] as [(String, UInt32)] {
+            XCTAssertEqual(try page.style(word).color, color, word)
+        }
+    }
+
+    func testAttributeRuleMutationsAgreeWithFullRestyling() throws {
+        let page = LaidOut("""
+            <style>
+            [data-key="Aa"]{color:#123456}[data-key="B@"]{color:#abcdef}
+            [data-key="Aa"][data-extra="yes"]{color:#445566}
+            [data-parent="yes"]>[data-child="yes"]{color:#667788}
+            [data-before="yes"]+[data-after="yes"]{color:#778899}
+            [data-key="Aa"]::before{content:'prefix';color:#8899aa}
+            </style>
+            <p id="own">own</p><section id="parent"><p id="child" data-child="yes">child</p></section>
+            <div id="before"></div><p id="after" data-after="yes">after</p>
+            """)
+        func change(_ identity: String, _ attribute: String, _ value: String?, word: String, color: UInt32, prefix: Bool = false) throws {
+            var candidate = page.document.pointee.body
+            while let node = candidate, node.pointee.identity.map({ String(cString: $0) }) != identity {
+                candidate = nodeAfter(node, page.document.pointee.body)
+            }
+            let node = try XCTUnwrap(candidate, "no element \(identity)")
+            if let value { changeAttribute(page.document, node, attribute, value) }
+            else { changeAttribute(page.document, node, attribute, nil) }
+            _ = updateStyles(page.document, 600, 600)
+            layOutDocument(page.document, 600, 600, &page.page)
+            XCTAssertEqual(try page.style(word).color, color, "\(identity) \(attribute)=\(value ?? "absent")")
+            XCTAssertEqual(page.words.contains { page.text($0) == "prefix" }, prefix)
+            let incremental = page.words.map { "\(page.text($0)):\($0.style.pointee.color)" }
+            styleDocument(page.document, 600, 600)
+            layOutDocument(page.document, 600, 600, &page.page)
+            XCTAssertEqual(page.words.map { "\(page.text($0)):\($0.style.pointee.color)" }, incremental)
+        }
+        try change("own", "data-key", "Aa", word: "own", color: 0xFF123456, prefix: true)
+        try change("own", "data-extra", "yes", word: "own", color: 0xFF445566, prefix: true)
+        try change("own", "data-extra", nil, word: "own", color: 0xFF123456, prefix: true)
+        try change("own", "data-key", "B@", word: "own", color: 0xFFABCDEF)
+        try change("own", "data-key", nil, word: "own", color: 0xFF000000)
+        try change("parent", "data-parent", "yes", word: "child", color: 0xFF667788)
+        try change("parent", "data-parent", nil, word: "child", color: 0xFF000000)
+        try change("before", "data-before", "yes", word: "after", color: 0xFF778899)
+        try change("before", "data-before", nil, word: "after", color: 0xFF000000)
+    }
+
+
 
     func testLengthsAndVariables() throws {
         let page = LaidOut("""
