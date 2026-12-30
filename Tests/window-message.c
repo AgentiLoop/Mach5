@@ -40,6 +40,10 @@ static void testChildScripts(Scripts *parent, const ScriptHost *host) {
     assert(!startChildScripts(child, parent->document, "https://bad.test", host));
     assert(!startChildScripts(parent, first, "https://bad.test", host));
     assert(!startChildScripts(sibling, nested, "https://bad.test", host));
+    assert(!startChildScripts(NULL, first, "https://bad.test", host));
+    assert(!startChildScripts(parent, NULL, "https://bad.test", host));
+    assert(!startChildScripts(parent, first, NULL, host));
+    assert(!startChildScripts(parent, first, "https://bad.test", NULL));
     settle(child); settle(sibling); settle(grandchild);
     evaluate(parent, "var parentOnly = 1; Object.prototype.parentOnly = 1;");
     evaluate(child,
@@ -121,6 +125,6 @@ int main(void) {
         "check(messages[0].origin === 'https://example.test', 'retain sender origin from send time');");
     testChildScripts(scripts, &host);
     freeDocument(document);
-    puts("window messages: target origins, overloads, asynchronous order, cloning, transfer, and navigation passed");
+    puts("window messages and child runtimes: origin filtering, cloning, transfer, document/global/host isolation, task routing, duplicate ownership, and teardown passed");
     return 0;
 }
