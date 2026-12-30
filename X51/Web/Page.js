@@ -658,14 +658,13 @@ const loadFilm = (node, film) => {
                 if (!probe) { bytes = new Uint8Array(length); let at = 0; for (const one of parts) { bytes.set(one, at); at += one.length; } }
                 openFilm(node, film, bytes, fragmentedFilm(bytes)); return;
             }
-            if (probe && bytes.length + part.value.length <= 262144) {
+            if (probe) {
                 const joined = new Uint8Array(bytes.length + part.value.length); joined.set(bytes); joined.set(part.value, bytes.length); bytes = joined;
-                const fragmented = fragmentedFilm(bytes, false);
+                const fragmented = fragmentedFilm(bytes.subarray(0, 262144), false);
                 if (fragmented) { openFilm(node, film, bytes, true); return; }
-                if (fragmented === null) continue;
+                if (fragmented === null && bytes.length < 262144) continue;
                 parts = [bytes]; length = bytes.length; probe = false;
             } else {
-                if (probe) { parts = [bytes]; length = bytes.length; probe = false; }
                 parts.push(part.value); length += part.value.length;
             }
         }

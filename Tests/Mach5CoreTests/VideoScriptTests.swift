@@ -476,6 +476,44 @@ final class VideoScriptTests: XCTestCase {
         XCTAssertEqual(host.finishedInputs, [bytes])
         XCTAssertEqual(host.pulls.count, 4)
     }
+    func testPhasedFragmentProbeCrossingLimitOpensBeforeEOF() {
+        let host = Host(streaming: true)
+        var bytes = [UInt8](repeating: 0, count: 230000)
+        var size = UInt32(bytes.count).bigEndian
+        withUnsafeBytes(of: &size) { bytes.replaceSubrange(0..<4, with: $0) }
+        bytes.replaceSubrange(4..<8, with: [102, 114, 101, 101]) // free
+        bytes += fragmentedInput(100000)
+        host.appendLimit = 0
+        host.run("v.play().catch(e => results.push(e.name))")
+        host.answer(0, phase: ScriptFetchHeaders)
+        for start in stride(from: 0, to: 200000, by: 65536) {
+            host.answer(0, phase: ScriptFetchPart, bytes: Array(bytes[start..<min(start + 65536, 200000)]))
+        }
+        XCTAssertFalse(host.operations.contains(ScriptVideoOpenStream))
+        let end = 200000 + 65536
+        host.answer(0, phase: ScriptFetchPart, bytes: Array(bytes[200000..<end]))
+        XCTAssertEqual(host.operations.filter { $0 == ScriptVideoOpenStream }.count, 1)
+        XCTAssertTrue(host.opened.isEmpty)
+        XCTAssertTrue(host.finishedInputs.isEmpty)
+        XCTAssertTrue(host.accepted.isEmpty)
+        let pulls = host.pulls.count
+        host.pump()
+        XCTAssertEqual(host.pulls.count, pulls)
+        host.appendLimit = 65536
+        for _ in 0..<3 { host.pump() }
+        XCTAssertEqual(host.accepted, Array(bytes.prefix(end)))
+        XCTAssertEqual(host.pulls.count, pulls + 1)
+        host.answer(0, phase: ScriptFetchPart, bytes: Array(bytes.dropFirst(end)))
+        host.pump()
+        XCTAssertEqual(host.accepted, bytes)
+        XCTAssertTrue(host.finishedInputs.isEmpty)
+        host.answer(0, phase: ScriptFetchEnd)
+        XCTAssertEqual(host.finishedInputs, [bytes])
+        XCTAssertTrue(host.opened.isEmpty)
+        host.finish()
+        XCTAssertTrue(host.jobs.isEmpty)
+    }
+
     func testLongPhasedVideoInputUnderScriptMemoryLimit() {
         let host = Host(streaming: true)
         host.state.ready = 3
