@@ -1,0 +1,84 @@
+// Window messaging through the production QuickJS bridge, without network or media.
+#include <assert.h>
+#include "../X51/Web/Script.c"
+
+static uint32_t milliseconds(void) { return 0; }
+static int isUnwanted(void) { return 0; }
+static void hostView(double *width, double *height, double *scroll, int *scale) { *width = 640; *height = 480; *scroll = 0; *scale = 1; }
+static void emptyStore(Buffer *text) { (void)text; }
+static void note(const char *text) { fprintf(stderr, "Unexpected script report: %s\n", text); abort(); }
+static void evaluate(Scripts *scripts, const char *source) {
+    JSContext *context = scripts->context;
+    JSValue result = JS_Eval(context, source, strlen(source), "window-message-test", JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(result)) {
+        JSValue exception = JS_GetException(context);
+        const char *text = JS_ToCString(context, exception);
+        fprintf(stderr, "Test failed: %s\n", text ? text : "exception");
+        abort();
+    }
+    JS_FreeValue(context, result);
+}
+static void settle(Scripts *scripts) {
+    for (int turn = 0; turn < 1000; turn++) if (runScripts(scripts) < 0) return;
+    fprintf(stderr, "Message tasks failed to settle\n"); abort();
+}
+int main(void) {
+    const char *html = "<html><body></body></html>";
+    Document *document = readDocument(html, strlen(html), "utf-8");
+    ScriptHost host = { .memory = 32u << 20, .patience = 5000, .milliseconds = milliseconds,
+        .isUnwanted = isUnwanted, .view = hostView, .readStore = emptyStore, .cookies = emptyStore, .note = note };
+    Scripts *scripts = startScripts(document, "https://example.test/page", &host);
+    assert(scripts && !scripts->isStopped);
+    settle(scripts);
+    evaluate(scripts,
+        "function check(ok, label) { if (!ok) throw Error(label); }"
+        "var messages = []; addEventListener('message', e => messages.push(e));"
+        "postMessage('wrong host', 'https://other.test');"
+        "postMessage('wrong scheme', 'http://example.test');"
+        "postMessage('wrong port', 'https://example.test:444');"
+        "postMessage('wrong options', {targetOrigin: 'https://other.test'});");
+    settle(scripts);
+    evaluate(scripts, "check(messages.length === 0, 'messages for another origin must not echo to the sender');"
+        "postMessage('default'); postMessage('slash', '/'); postMessage('wildcard', '*');"
+        "postMessage('same', 'https://example.test');"
+        "postMessage('normalized', 'https://EXAMPLE.test:443/path?query#fragment');"
+        "postMessage('options', {targetOrigin: 'https://example.test'});"
+        "postMessage('options default', {}); postMessage('null options', null);"
+        "check(messages.length === 0, 'message delivery must be asynchronous');");
+    settle(scripts);
+    evaluate(scripts,
+        "check(messages.length === 8, 'same-origin and wildcard deliveries');"
+        "check(messages.map(e => e.data).join('|') === 'default|slash|wildcard|same|normalized|options|options default|null options', 'message order');"
+        "for (const e of messages) { check(e.origin === 'https://example.test', 'sender origin'); check(e.source === window, 'sender identity'); }"
+        "messages.length = 0;"
+        "for (const target of ['', 'not an origin', '/relative', 'https://[']) {"
+        " let error; try { postMessage('invalid', target); } catch(e) { error = e; }"
+        " check(error && error.name === 'SyntaxError', 'invalid target origin must throw: ' + target); }"
+        "var payload = {nested: {value: 7}}; postMessage(payload, '*'); payload.nested.value = 9;");
+    settle(scripts);
+    evaluate(scripts,
+        "check(messages.length === 1 && messages[0].data.nested.value === 7, 'clone at send time');"
+        "check(messages[0].data !== payload && messages[0].data.nested !== payload.nested, 'independent clone');"
+        "messages.length = 0;"
+        "var failure; try { postMessage(() => {}, 'https://other.test'); } catch(e) { failure = e; }"
+        "check(failure && failure.name === 'DataCloneError', 'clone errors precede target filtering');"
+        "var first = new ArrayBuffer(3), second = new ArrayBuffer(2);"
+        "new Uint8Array(first)[0] = 42; new Uint8Array(second)[0] = 19;"
+        "postMessage(first, '*', [first]); postMessage(second, {targetOrigin: '/', transfer: [second]});"
+        "check(first.byteLength === 0 && second.byteLength === 0, 'both transfer overloads detach');");
+    settle(scripts);
+    evaluate(scripts,
+        "check(messages.length === 2 && new Uint8Array(messages[0].data)[0] === 42 && new Uint8Array(messages[1].data)[0] === 19, 'transferred contents');"
+        "messages.length = 0;"
+        "postMessage('before navigation', '*'); postMessage('old target', '/');");
+    // Simulate a target changing origins before the queued tasks are delivered.
+    moveScripts(scripts, "https://other.test/page", "");
+    settle(scripts);
+    evaluate(scripts,
+        "check(messages.length === 1 && messages[0].data === 'before navigation', 'recheck target at delivery');"
+        "check(messages[0].origin === 'https://example.test', 'retain sender origin from send time');");
+    endScripts(scripts);
+    freeDocument(document);
+    puts("window messages: target origins, overloads, asynchronous order, cloning, transfer, and navigation passed");
+    return 0;
+}

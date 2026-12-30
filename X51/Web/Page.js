@@ -1032,7 +1032,7 @@ class URL {
         if (!found) throw new TypeError("Invalid URL: " + address);
         const [, scheme, user = "", place = "", path, search = "", hash = ""] = found, isWeb = scheme in usualPorts, port = /:(\d*)$/.exec(place);
         const parts = { protocol: scheme, username: user.split(":")[0], password: user.split(":").slice(1).join(":"), hostname: small(port ? place.slice(0, port.index) : place), port: port && port[1] !== usualPorts[scheme] ? port[1] : "", pathname: encodeSome(isWeb && !path ? "/" : path, /[{}]/g), search: search === "?" ? "" : encodeSome(search, /'/g), hash: hash === "#" ? "" : encodeSome(hash, /[]/g), hasPlace: isWeb || scheme === "file:" || /^[a-z0-9+.-]+:\/\//i.test(whole) };
-        if (isWeb && (!parts.hostname || /[\s<>^|%]/.test(parts.hostname))) throw new TypeError("Invalid URL: " + address);
+        if (isWeb && (!parts.hostname || /[\s<>^|%]/.test(parts.hostname) || (/[\[\]]/.test(parts.hostname) && !/^\[[0-9a-f:.]+\]$/i.test(parts.hostname)))) throw new TypeError("Invalid URL: " + address);
         define(this, hidden, { value: parts });
     }
     static canParse(address, base) { try { new URL(address, base); return true; } catch { return false; } } static parse(address, base) { try { return new URL(address, base); } catch { return null; } } static createObjectURL(blob) { if (!(blob instanceof Blob || blob instanceof MediaSource)) throw new TypeError("An object URL needs a Blob or MediaSource"); const name = "blob:" + location.origin + "/" + crypto.randomUUID(); blobs.set(name, blob); return name; } static revokeObjectURL(name) { blobs.delete(String(name)); }
@@ -2009,7 +2009,15 @@ expose({
     console, navigator, Navigator: class Navigator {}, clientInformation: navigator, MediaQueryList, matchMedia: media => new MediaQueryList(media), getComputedStyle, CSS, getSelection: () => selection,
     scrollTo: scrollWindow, scroll: scrollWindow, scrollBy(x, y) { scrollWindow(0, window.scrollY + ((typeof x === "object" && x ? x.top : y) || 0)); },
     alert(text = "") { native.say(String(text)); }, confirm: text => native.ask(String(text ?? "")), prompt: () => null, print() {}, open(address) { if (address) location.href = address; return null; }, close() {}, focus() {}, blur() {}, stop() {}, moveTo() {}, resizeTo() {},
-    postMessage(data, where, moved) { const copied = structuredClone(data, { transfer: movedOf(typeof where === "string" ? moved : where) }); setTimeout(() => fire(window, new MessageEvent("message", { data: copied, origin: location.origin, source: window })), 0); },
+    postMessage(data, where, moved) {
+        const options = where == null || typeof where === "object" || typeof where === "function";
+        const origin = location.origin;
+        let target = String(options ? where?.targetOrigin === undefined ? "/" : where.targetOrigin : where);
+        if (target === "/") target = origin;
+        else if (target !== "*") { try { target = new URL(target).origin; } catch { fail("SyntaxError", "The target origin is not a URL"); } }
+        const copied = structuredClone(data, { transfer: movedOf(options ? where : moved) });
+        setTimeout(() => { if (target === "*" || target === location.origin) fire(window, new MessageEvent("message", { data: copied, origin, source: window })); }, 0);
+    },
     name: "", status: "", closed: false, length: 0, opener: null, frameElement: null, isSecureContext: native.address().startsWith("https:"), origin: location.origin, devicePixelRatio: native.view()[3], screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0, external: {}, chrome: undefined, scrollbars: { visible: true }, visualViewport: Object.assign(new EventTarget(), { scale: 1, offsetLeft: 0, offsetTop: 0, get width() { return window.innerWidth; }, get height() { return window.innerHeight; }, get pageTop() { return window.scrollY; } })
 });
 delete window.chrome;
