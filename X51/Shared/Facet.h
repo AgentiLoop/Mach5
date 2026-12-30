@@ -28,8 +28,22 @@ enum FacetCommand {
     FacetTakeBuffer, FacetMakeKernel, FacetCompute, FacetCopy, FacetUnwanted,
     FacetCountNext, FacetTakeCount, FacetForgetCount, FacetCapture,
     FacetMakeState, FacetForgetState, FacetSetTargets, FacetDrawState,
-    FacetVideo, FacetTransfer
+    FacetVideo, FacetTransfer, FacetAudio
 };
+
+// Synchronous bounded AAC-LC decoder, not a host player. Open takes 2/5 ASC bytes;
+// Decode takes one access unit (<=65536 bytes), returns 1024 interleaved Int16 frames
+// at the source rate. The guest owns timestamps, resampling, volume and /dev/sound.
+// Close has no packet/output. All offsets exclude the command and each other;
+// replyPlace is 8-byte aligned, outputPlace is 2-byte aligned. No deferred batches.
+// At most four sessions per context; context close/reset releases them all.
+// status: 0 success, 1 invalid/missing, 2 decoder failure. Other reply words zero on failure.
+enum FacetAudioOperation { FacetAudioOpen = 1, FacetAudioDecode, FacetAudioClose };
+typedef struct {
+    uint32_t command, wordCount, operation, session, packetPlace, packetBytes,
+        outputPlace, outputBytes, reserved, replyPlace;
+} FacetAudioCommand;
+typedef struct { uint32_t status, frames, sampleRate, channels; } FacetAudioReply;
 
 // One transfer per synchronous batch. Export moves a completed video texture out of this context
 // and writes a single-use 128-bit handle at replyPlace (8-byte aligned, outside the command).
