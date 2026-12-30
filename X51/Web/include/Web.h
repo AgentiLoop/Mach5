@@ -863,6 +863,8 @@ typedef struct {
     size_t inputPending;            // streaming mailbox bytes not yet consumed by the parser
 } ScriptVideoState;
 
+typedef struct Scripts Scripts;
+
 // What scripts can have done outside of their document.
 typedef struct {
     const struct JSRuntimeOptions *machine;             // NULL: as it is on this computer
@@ -906,13 +908,18 @@ typedef struct {
     void (*takeCookieAt)(const char *address, const char *line);
     void (*readStoreAt)(const char *address, Buffer *text);
     void (*writeStoreAt)(const char *address, const char *text, size_t length);
+    // Runtime-aware callbacks take precedence; request numbers are local to their owner.
+    void (*fetchIn)(Scripts *owner, const char *from, const ScriptRequest *request);
+    void (*stopFetchingIn)(Scripts *owner, int number);
+    void (*pullFetchingIn)(Scripts *owner, int number);
+    char *(*fetchNowFrom)(const char *from, const char *address, size_t *length, int isOpen);
+    void (*endFetchingIn)(Scripts *owner);                // detach requests and file loads before the runtime is freed
 } ScriptHost;
 
 typedef struct { double x, y; int button, clicks, modifiers; const char *key, *code, *text; double down; Node *other; } ScriptEvent;
 
 #define KEPT_KEY_BYTES 16
 void keepCompiled(int isWaitedFor);                     // writes, on a thread, what was compiled since the last time
-typedef struct Scripts Scripts;
 int hasScripts(Document *document);                     // whether there is anything to run
 int earlyScript(const Document *document, const char *pageAddress, const Node *node, char *address, size_t capacity);      // whether this <script> or <link> will want a file, and which
 Scripts *startScripts(Document *document, const char *address, const ScriptHost *host);     // NULL: there is no memory for them
