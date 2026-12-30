@@ -137,6 +137,15 @@ static void writeKeptPanic(void) {
     forgetKeptPanic();
 }
 
+static void openToAll(const char *name) { // a device that everybody may write to now
+    uint32_t directory, node;
+    StrataNodeInformation information;
+    lockVolume();
+    if (strataLookup(volume, 0, STRATA_ROOT_NODE, "dev", 3, &directory) == 0 && strataLookup(volume, 0, directory, name, (uint32_t)strlen(name), &node) == 0
+        && strataNodeInformation(volume, 0, node, &information) == 0 && (information.mode & 0777) != 0666) strataSetPermissions(volume, node, 0666);
+    unlockVolume();
+}
+
 // Runs in the first process, since mounting sleeps.
 void initializeFiles(void) {
     uint32_t started = uptimeMilliseconds();
@@ -151,7 +160,7 @@ void initializeFiles(void) {
                 (unsigned)information.freeBlockCount, (unsigned)information.blockCount, (unsigned)(uptimeMilliseconds() - started));
     chooseSystem();
     writeKeptPanic();
-    addDeviceNode("controllers", X51DeviceControllers, 0444);       // a volume made before there were any lacks it
+    if (addDeviceNode("controllers", X51DeviceControllers, 0666) == -X51ErrorExists) openToAll("controllers");     // a volume made before there were any lacks it; and once it was only read
     currentProcess->workingDirectory = volumeRoot;
     holdNode(volumeRoot);
     startKernelProcess("volume saver", commitRegularly);
@@ -479,6 +488,7 @@ void releaseFile(OpenFile *file) {
         if (file->deviceNumber == X51DeviceWeb) closeWebView(file->webView);
         if (file->deviceNumber == X51DeviceFacet) closeFacet(file->facet);
         if (file->deviceNumber == X51DeviceClipboard && file->flags & X51_OPEN_WRITE && file->offset) finishClipboard();
+        if (file->deviceNumber == X51DeviceControllers && file->offset) stopRumbling();
         if (file->driverDevice) closeDriverDevice(file->driverDevice);
         break;
     case FilePipe: closePipeEnd(file->pipe, (file->flags & X51_OPEN_WRITE) != 0); break;
@@ -713,6 +723,7 @@ int writeDescriptor(int32_t descriptor, UserAddress address, uint32_t byteCount)
         if (file->deviceNumber == X51DeviceFacet) return writeFacet(file->facet, address, byteCount);
         if (file->deviceNumber == X51DeviceSound) return playSound(address, byteCount, (file->flags & X51_OPEN_APPEND) != 0);
         if (file->deviceNumber == X51DeviceClipboard) return useClipboard(file, address, byteCount, 1);
+        if (file->deviceNumber == X51DeviceControllers) { int status = writeControllers(address, byteCount); if (status > 0) file->offset = 1; return status; }     // offset: it has to be stopped at the end
         return file->deviceNumber == X51DeviceNull || file->deviceNumber == X51DeviceZero ? (int)byteCount : -X51ErrorDevice;
     case FilePipe: return writePipe(file->pipe, bytes, byteCount, isNonblocking);
     case FileTerminal: return writeTerminal(file->terminal, bytes, byteCount, isNonblocking);

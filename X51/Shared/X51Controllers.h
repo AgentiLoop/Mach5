@@ -26,5 +26,9 @@ struct X51Controller {
     int32_t turned[3];          // to the right, down, and a wheel or a dial
     char name[36];              // in UTF-8, with a 0 at the end
 };
+// Written to /dev/controllers: the motors of one run so strongly for so long, in place of what they did before. All of them stop when whoever
+// wrote closes it, also by ending. One that has no motors does nothing.
+#define X51_LONGEST_RUMBLE 10000u       // milliseconds
+struct X51Rumble { uint32_t number, low, high, milliseconds; };     // number: X51Controller's, or 0 for all; low, high: of the heavy and of the light motor, 0 to 65535
 
 #endif

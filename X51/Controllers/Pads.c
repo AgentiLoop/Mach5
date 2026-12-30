@@ -216,6 +216,19 @@ uint32_t startPad(const PadSet *set, uint32_t step, uint8_t message[PAD_LONGEST_
     return PAD_LONGEST_MESSAGE;
 }
 
+uint32_t rumblePad(const PadSet *set, uint32_t low, uint32_t high, uint32_t count, uint8_t message[PAD_LONGEST_MESSAGE]) {
+    memset(message, 0, PAD_LONGEST_MESSAGE);
+    if (set->language == PadXbox360) {
+        message[1] = 8; message[3] = (uint8_t)(low >> 8); message[4] = (uint8_t)(high >> 8);
+        return 8;
+    }
+    if (set->language != PadXboxOne) return 0;
+    // The two in the handles, in hundredths; for 2.55 seconds, without a pause, again and again.
+    const uint8_t both[13] = { 0x09, 0x00, (uint8_t)count, 0x09, 0x00, 0x03, 0x00, 0x00, (uint8_t)(low * 100 / 65535), (uint8_t)(high * 100 / 65535), 0xFF, 0x00, 0xEB };
+    memcpy(message, both, sizeof both);
+    return sizeof both;
+}
+
 static uint32_t buttonsOf(uint32_t bits, const uint8_t *order, uint32_t count) { // order: for each bit, from the lowest on
     uint32_t buttons = 0;
     for (uint32_t bit = 0; bit < count; bit++) if (bits >> bit & 1 && order[bit] < 32) buttons |= bitOf(order[bit]);

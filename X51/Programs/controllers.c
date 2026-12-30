@@ -1,5 +1,6 @@
 // controllers       the game controllers there are, and what they do now
 // controllers -w    says so again whenever something changes, until control-C
+// controllers -r    their motors run, for a second each: the heavy one, the light one, and both
 #include <stdio.h>
 #include <string.h>
 #include "X51.h"
@@ -19,8 +20,15 @@ static void show(int place, const struct X51Controller *one) {
 
 int main(int count, char **arguments) {
     struct X51Controller now[X51_CONTROLLER_LIMIT], before[X51_CONTROLLER_LIMIT];
+    if (count == 2 && strcmp(arguments[1], "-r") == 0) {
+        for (int turn = 1; turn < 4; turn++) {
+            if (x51RumbleController(0, turn & 1 ? 65535 : 0, turn & 2 ? 65535 : 0, 1000) < 0) { fprintf(stderr, "controllers: /dev/controllers cannot be written to\n"); return 1; }
+            x51Sleep(1500);
+        }
+        return 0;
+    }
     int watches = count == 2 && strcmp(arguments[1], "-w") == 0, found = 0;
-    if (count > 1 && !watches) { fprintf(stderr, "usage: controllers [-w]\n"); return 2; }
+    if (count > 1 && !watches) { fprintf(stderr, "usage: controllers [-w | -r]\n"); return 2; }
     memset(before, 0, sizeof before);
     do {
         if (x51ReadControllers(now, X51_CONTROLLER_LIMIT) < 0) { fprintf(stderr, "controllers: /dev/controllers cannot be read\n"); return 1; }

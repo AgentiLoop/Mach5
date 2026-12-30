@@ -132,6 +132,17 @@ int readControllers(UserAddress address, uint32_t byteCount) {
     int status = copyToUser(address, controllers, byteCount);
     return status < 0 ? status : (int)byteCount;
 }
+int writeControllers(UserAddress address, uint32_t byteCount) {
+    struct X51Rumble rumble;
+    if (byteCount != sizeof rumble) return -X51ErrorInvalid;
+    int status = copyFromUser(&rumble, address, sizeof rumble);
+    if (status < 0) return status;
+    if (rumble.low > 65535 || rumble.high > 65535) return -X51ErrorInvalid;
+    if (rumble.milliseconds > X51_LONGEST_RUMBLE) rumble.milliseconds = X51_LONGEST_RUMBLE;
+    rumbleBoardController(&rumble);
+    return (int)byteCount;
+}
+void stopRumbling(void) { rumbleBoardController(&(struct X51Rumble){ 0 }); }
 
 // MARK: - Start
 

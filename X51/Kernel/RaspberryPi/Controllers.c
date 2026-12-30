@@ -8,8 +8,19 @@
 
 static struct X51Controller controllers[X51_CONTROLLER_LIMIT];
 static uint32_t controllerCount;    // that there ever were
+static struct { uint32_t low, high, until; int isNew, isOn; } rumbles[X51_CONTROLLER_LIMIT];      // of the motors, for tendPads
 
 void readBoardControllers(struct X51Controller *to) { memcpy(to, controllers, sizeof controllers); }
+
+void rumbleBoardController(const struct X51Rumble *rumble) {
+    for (uint32_t place = 0; place < X51_CONTROLLER_LIMIT; place++) {
+        if (!controllers[place].kind || (rumble->number && rumble->number != controllers[place].number)) continue;
+        rumbles[place].low = rumble->milliseconds ? rumble->low : 0;
+        rumbles[place].high = rumble->milliseconds ? rumble->high : 0;
+        rumbles[place].until = uptimeMilliseconds() + rumble->milliseconds;
+        rumbles[place].isNew = 1;
+    }
+}
 
 // What the device calls itself. It is asked, so not while a report is taken.
 void nameController(UsbReader *reader, uint32_t place) {
@@ -37,7 +48,7 @@ static uint32_t takePlace(const struct X51Controller *like) {
     return 0;
 }
 
-void leaveController(uint32_t place) { if (place) memset(&controllers[place - 1], 0, sizeof controllers[0]); }
+void leaveController(uint32_t place) { if (place) { memset(&controllers[place - 1], 0, sizeof controllers[0]); memset(&rumbles[place - 1], 0, sizeof rumbles[0]); } }
 
 // MARK: - Pointers
 
@@ -54,7 +65,7 @@ void movePointerController(uint32_t *place, int32_t x, int32_t y, int32_t wheel,
 
 // MARK: - Pads and levers
 
-typedef struct { PadSet set; uint32_t places[PADS_TOGETHER], step, stepTime; int isStarted; } PadReader;
+typedef struct { PadSet set; uint32_t places[PADS_TOGETHER], step, stepTime, rumbleCount; int isStarted; } PadReader;
 
 static void takeReport(UsbReader *reader, const uint8_t *report, uint32_t byteCount) {
     PadReader *pads = reader->state;
@@ -70,10 +81,25 @@ static void takeReport(UsbReader *reader, const uint8_t *report, uint32_t byteCo
     }
 }
 
+// Only pads with a language of their own have motors that X51 knows, and those are alone behind their plug.
+static void tendMotors(UsbReader *reader) {
+    PadReader *pads = reader->state;
+    uint8_t message[PAD_LONGEST_MESSAGE];
+    if (!pads->places[0]) return;
+    uint32_t place = pads->places[0] - 1;
+    if (rumbles[place].isOn && !rumbles[place].isNew && (int32_t)(uptimeMilliseconds() - rumbles[place].until) >= 0) { rumbles[place].low = rumbles[place].high = 0; rumbles[place].isNew = 1; }
+    if (!rumbles[place].isNew) return;
+    rumbles[place].isNew = 0;
+    rumbles[place].isOn = (rumbles[place].low | rumbles[place].high) != 0;
+    uint32_t length = rumblePad(&pads->set, rumbles[place].low, rumbles[place].high, pads->rumbleCount++, message);
+    if (length) tellUsbDevice(reader->device, message, length);
+}
+
 static void tendPads(UsbReader *reader) {
     PadReader *pads = reader->state;
     uint8_t message[PAD_LONGEST_MESSAGE];
-    if (pads->isStarted || uptimeMilliseconds() - pads->stepTime < START_PAUSE) return;
+    if (pads->isStarted) { tendMotors(reader); return; }
+    if (uptimeMilliseconds() - pads->stepTime < START_PAUSE) return;
     uint32_t length = startPad(&pads->set, pads->step++, message);
     pads->stepTime = uptimeMilliseconds();
     if (length) tellUsbDevice(reader->device, message, length); else pads->isStarted = 1;
@@ -99,7 +125,7 @@ int openPad(UsbReader *reader, uint32_t kind, uint32_t subclass, uint32_t protoc
         if (status == 0) {
             tellUsb("USB: %d game controllers, %04x:%04x\n", pads->set.count, (unsigned)maker, (unsigned)model);
             for (int index = 0; index < pads->set.count; index++) nameController(reader, pads->places[index] = takePlace(&pads->set.states[index]));
-            reader->isWriter = pads->set.language == PadXboxOne || pads->set.language == PadSwitch;
+            reader->isWriter = pads->set.language != PadDescribed;
             reader->state = pads;
             reader->stateSize = sizeof *pads;
             reader->take = takeReport;

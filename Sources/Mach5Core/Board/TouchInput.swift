@@ -14,7 +14,14 @@ public final class TouchInput: RegisterDevice {
     private var pointerX: UInt32 = 0, pointerY: UInt32 = 0, buttons: UInt32 = 0
 
     private var controllers = [X51Controller](repeating: X51Controller(), count: Int(X51_CONTROLLER_LIMIT)), chosen: [UInt32] = []
-    private var controllerNumber: UInt32 = 0
+    private var controllerNumber: UInt32 = 0, rumbled: UInt32 = 0, strength: UInt32 = 0
+
+    /// The motors of the controller at a place are to run: the heavy and the light one, from 0 to 1, for so many seconds. Called by whoever runs the guest.
+    public var onRumble: ((_ place: Int, _ low: Float, _ high: Float, _ seconds: Double) -> Void)?
+    private func rumble(_ number: UInt32, _ strength: UInt32, _ milliseconds: UInt32) {
+        let places = lock.withLock { controllers.indices.filter { controllers[$0].kind != 0 && (number == 0 || controllers[$0].number == number) } }
+        for place in places { onRumble?(place, Float(strength & 0xFFFF) / 65535, Float(strength >> 16) / 65535, Double(min(milliseconds, X51_LONGEST_RUMBLE)) / 1000) }
+    }
 
     /// A place for a game controller that was plugged in; nil if there is none left.
     public func addController(_ kind: X51ControllerKind, name: String, maker: UInt32 = 0, model: UInt32 = 0) -> Int? {
@@ -34,7 +41,7 @@ public final class TouchInput: RegisterDevice {
 
     var raisesInterrupt: Bool { interruptEnabled && lock.withLock { !events.isEmpty } }
 
-    func reset() { lock.withLock { events.removeAll(); buttons = 0 }; interruptEnabled = false }
+    func reset() { lock.withLock { events.removeAll(); buttons = 0 }; interruptEnabled = false; rumble(0, 0, 0) }
 
     /// `usage` is the USB HID keyboard usage of the key; `modifiers` has bit 0 shift, 1
     /// control, 2 option, 3 command and 4 caps lock.
@@ -91,6 +98,9 @@ public final class TouchInput: RegisterDevice {
         case 0x0C: lock.withLock { if !events.isEmpty { events.removeFirst() } }
         case 0x10: interruptEnabled = value & 1 != 0
         case 0x104: lock.withLock { chosen = value < X51_CONTROLLER_LIMIT ? withUnsafeBytes(of: controllers[Int(value)]) { Array($0.bindMemory(to: UInt32.self)) } : [] }
+        case 0x108: lock.withLock { rumbled = value }
+        case 0x10C: lock.withLock { strength = value }
+        case 0x110: let (number, strength) = lock.withLock { (rumbled, self.strength) }; rumble(number, strength, value)
         default: break
         }
     }

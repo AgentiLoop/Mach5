@@ -94,5 +94,7 @@ void inputWasAdded(void);
 
 struct X51Controller;
 void readBoardControllers(struct X51Controller *controllers);  // X51_CONTROLLER_LIMIT of them, as they are now; what is not there stays as it is given
+struct X51Rumble;
+void rumbleBoardController(const struct X51Rumble *rumble);
 
 #endif

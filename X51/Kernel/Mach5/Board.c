@@ -140,6 +140,12 @@ void readBoardControllers(struct X51Controller *controllers) {
     }
 }
 
+void rumbleBoardController(const struct X51Rumble *rumble) {
+    writeBoardRegister(TOUCH_BASE, TOUCH_RUMBLE_NUMBER, rumble->number);
+    writeBoardRegister(TOUCH_BASE, TOUCH_RUMBLE_STRENGTH, rumble->low | rumble->high << 16);
+    writeBoardRegister(TOUCH_BASE, TOUCH_RUMBLE_TIME, rumble->milliseconds);
+}
+
 // MARK: - Display: Prism
 
 // The sizes a display has do not change while the computer runs, and which one it shows only here: the board is asked once.

@@ -28,4 +28,8 @@ uint32_t startPad(const PadSet *set, uint32_t step, uint8_t message[PAD_LONGEST_
 // Takes a report into `states`. How many bytes it wants to be answered with, mostly 0.
 uint32_t takePadReport(PadSet *set, const uint8_t *report, uint32_t byteCount, uint8_t answer[PAD_LONGEST_MESSAGE]);
 
+// What makes its motors run until it is told otherwise, the heavy and the light one from 0 to 65535; 0 for both: they stop. count: another
+// number each time. How many bytes; 0: X51 does not know how.
+uint32_t rumblePad(const PadSet *set, uint32_t low, uint32_t high, uint32_t count, uint8_t message[PAD_LONGEST_MESSAGE]);
+
 #endif

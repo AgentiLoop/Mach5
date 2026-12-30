@@ -16,6 +16,13 @@ int x51ReadControllers(struct X51Controller *controllers, int capacity) {
     return capacity;
 }
 
+int x51RumbleController(uint32_t number, uint32_t low, uint32_t high, uint32_t milliseconds) {
+    static int device = -1;
+    const struct X51Rumble rumble = { number, low, high, milliseconds };
+    if (device < 0) device = open("/dev/controllers", O_WRONLY | O_CLOEXEC);
+    return device >= 0 && write(device, &rumble, sizeof rumble) == sizeof rumble ? 0 : -1;
+}
+
 uint32_t x51ControllerDirections(const struct X51Controller *controller) {
     int32_t x = controller->axes[X51AxisLeftX], y = controller->axes[X51AxisLeftY], wide = x < 0 ? -x : x, high = y < 0 ? -y : y;
     uint32_t held = controller->buttons & 15u << X51ButtonUp;

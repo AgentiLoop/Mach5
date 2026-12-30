@@ -37,7 +37,7 @@ static Program *programs;               // and the folders they are in, each bef
 static int programCount, programCapacity, chosenRow, topRow;
 static Window *home, *window;           // the ordinary one, and the one in use: that, or one that is the whole screen
 static Button *homeButton, *playButton;
-static MenuItem *pauseItem, *resetItem, *listItem, *screenItem, *startItem, *soundItem, *windowItem, *originalItem, *smoothItem, *distantItem, *wideItem, *shapeItem, *paceItem, *effectItems[4];
+static MenuItem *pauseItem, *resetItem, *listItem, *screenItem, *startItem, *soundItem, *rumbleItem, *windowItem, *originalItem, *smoothItem, *distantItem, *wideItem, *shapeItem, *paceItem, *effectItems[4];
 static const struct { const char *title, *setting; unsigned option; } effects[4] = { { "Fog", "Fog", PvrFog }, { "Shadows", "Shadows", PvrShadows }, { "Bump Maps", "Bump Maps", PvrBumps }, { "Drawing into Textures", "Drawn Textures", PvrAsides } };
 static Dreamcast *machine;              // NULL while the list is shown
 static PowerVR *chip;
@@ -118,6 +118,24 @@ static int openMachine(const char *path, int scale, char *problem, size_t room) 
     return 1;
 }
 
+static uint32_t padNumbers[4];          // X51's, of each of the Dreamcast's; 0: the keyboard, or nothing
+#define SHORTEST_RUMBLE 100             // milliseconds: a motor needs some to turn at all,
+#define WEAKEST_RUMBLE 16384            // and of 65535 more than this
+static void useMotors(void) {
+    static uint32_t counts[4], running[4];      // running: X51's number of the one that was told to
+    int isMine = hasFocus && !isPaused && rumbleItem->isChecked && !machine->cpu.stopped && !isLeaving;
+    machine->hasPacks = rumbleItem->isChecked;
+    for (int port = 0; port < 4; port++) {
+        uint32_t strength = machine->rumbles[port].strength, length = machine->rumbles[port].milliseconds;
+        int isNew = machine->rumbles[port].count != counts[port];
+        counts[port] = machine->rumbles[port].count;
+        if (running[port] && (!isMine || (isNew && !strength))) { x51RumbleController(running[port], 0, 0, 0); running[port] = 0; }       // programs say so in each field of a menu: once is enough
+        if (!isMine || !isNew || !strength || !padNumbers[port]) continue;
+        strength = WEAKEST_RUMBLE + strength * (65535 - WEAKEST_RUMBLE) / 7;
+        x51RumbleController(running[port] = padNumbers[port], strength, strength, length < SHORTEST_RUMBLE ? SHORTEST_RUMBLE : length);
+    }
+}
+
 static uint8_t stickByte(int32_t value) { int byte = 128 + value / 256; return (uint8_t)(byte < 0 ? 0 : byte > 255 ? 255 : byte); }
 static void usePads(void) {
     static const struct { uint8_t from; uint16_t to; } buttons[] = { { X51ButtonSouth, DcA }, { X51ButtonEast, DcB }, { X51ButtonWest, DcX }, { X51ButtonNorth, DcY }, { X51ButtonStart, DcStart },
@@ -126,9 +144,11 @@ static void usePads(void) {
     struct X51Controller controllers[X51_CONTROLLER_LIMIT];
     int isMine = hasFocus, count = isMine ? x51ReadControllers(controllers, X51_CONTROLLER_LIMIT) : 0, pad = 0, isGuide = 0;
     DcPad pads[4] = { { .isThere = 1, .x = 128, .y = 128 } };
+    memset(padNumbers, 0, sizeof padNumbers);
     for (int place = 0; place < count && pad < 4; place++) {
         const struct X51Controller *one = &controllers[place];
         if (one->kind != X51ControllerPad && one->kind != X51ControllerStick) continue;
+        padNumbers[pad] = one->number;
         DcPad *to = &pads[pad++];
         *to = (DcPad){ .isThere = 1, .x = stickByte(one->axes[X51AxisLeftX]), .y = stickByte(one->axes[X51AxisLeftY]), .left = (uint8_t)(one->axes[X51AxisLeftTrigger] / 129), .right = (uint8_t)(one->axes[X51AxisRightTrigger] / 129) };
         for (size_t index = 0; index < sizeof buttons / sizeof buttons[0]; index++) if (one->buttons >> buttons[index].from & 1) to->buttons |= buttons[index].to;
@@ -179,7 +199,7 @@ static void playSound(int excess) { // /dev/sound has one channel and half as ma
 static void *runMachine(void *nothing) {
     uint64_t due = now();
     while (!isLeaving) {
-        usePads();
+        usePads(); useMotors();
         if (wantsReset) { char problem[100]; wantsReset = 0; begin(problem, sizeof problem); due = now(); }
         if (isPaused || machine->cpu.stopped) { x51Sleep(10); due = now(); continue; }
         uint64_t before = machine->cpu.steps;
@@ -193,6 +213,7 @@ static void *runMachine(void *nothing) {
         uint64_t time = now();
         if (time < due) x51Sleep((uint32_t)((due - time) / 1000)); else if (time > due + MOST_LATE) due = time;
     }
+    useMotors();
     return nothing;
 }
 
@@ -475,6 +496,7 @@ static void chooseResolution(MenuItem *item) {
     saveSetting("Dcast", "Resolution", item == originalItem ? "original" : "window");
     redrawMenu(item->menu); redrawWindow(window);
 }
+static void switchRumble(MenuItem *item) { item->isChecked = !item->isChecked; saveSetting("Dcast", "Vibration", item->isChecked ? "yes" : "no"); redrawMenu(item->menu); }
 static void switchVideo(MenuItem *item) {
     item->isChecked = !item->isChecked;
     saveSetting("Dcast", item == smoothItem ? "Antialiasing" : item == wideItem ? "Widescreen" : item == shapeItem ? "Keep Shapes" : item == paceItem ? "Match Screen" : "Distant Textures", item->isChecked ? "yes" : "no");
@@ -821,6 +843,8 @@ int main(int count, char **arguments) {
     startItem->isChecked = screen >= 0 ? screen : loadSetting("Dcast", "Full Screen", setting, sizeof setting) > 0 && setting[0] == 'y';
     soundItem = addMenuItem(game, "Sound", 's', switchSound);
     soundItem->isChecked = sound >= 0 ? sound : loadSetting("Dcast", "Sound", setting, sizeof setting) <= 0 || setting[0] == 'y';
+    rumbleItem = addMenuItem(game, "Vibration", 0, switchRumble);
+    rumbleItem->isChecked = loadSetting("Dcast", "Vibration", setting, sizeof setting) <= 0 || setting[0] == 'y';
     Menu *video = addSubmenu(menu, "Video");
     windowItem = addMenuItem(video, "Resolution of the Window", 0, chooseResolution);
     originalItem = addMenuItem(video, "Original Pixels (640 x 480)", 0, chooseResolution);

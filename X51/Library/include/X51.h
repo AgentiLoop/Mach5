@@ -26,6 +26,8 @@ int x51VerifyVolume(struct X51VolumeVerification *verification);
 int x51ListProcesses(struct X51ProcessInformation *processes, uint32_t capacity);
 // Game controllers as they are now; how many places there are, of which those with a kind have one, or an error. It never waits.
 int x51ReadControllers(struct X51Controller *controllers, int capacity);
+// Its motors run, the heavy and the light one from 0 to 65535, for at most 10 seconds; 0 for both stops them. number: X51Controller's, or 0 for all. They stop when the program ends. 0 or an error.
+int x51RumbleController(uint32_t number, uint32_t low, uint32_t high, uint32_t milliseconds);
 // The four buttons from X51ButtonUp on, of one with a stick, too: where its first stick leans, that far from the middle.
 uint32_t x51ControllerDirections(const struct X51Controller *controller);
 int x51SystemInformation(struct X51SystemInformation *information);

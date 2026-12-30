@@ -108,6 +108,9 @@
 #define TOUCH_INTERRUPT_ENABLE      0x10
 #define TOUCH_CONTROLLERS           0x100   // which places have a game controller: a bit for each
 #define TOUCH_CONTROLLER            0x104   // writing chooses one of them, and keeps it as it is now for reading at the next
+#define TOUCH_RUMBLE_NUMBER         0x108   // struct X51Rumble: which one; how strongly, low and 65536 times high; and how long, which begins it
+#define TOUCH_RUMBLE_STRENGTH       0x10C
+#define TOUCH_RUMBLE_TIME           0x110
 #define TOUCH_CONTROLLER_WORDS      0x180   // struct X51Controller (X51Controllers.h), word by word; of its name the first letter is in the lowest bits
 
 #define PORTHOLE_BASE       0xF0006000u

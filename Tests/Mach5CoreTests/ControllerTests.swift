@@ -84,6 +84,30 @@ final class ControllerTests: DesktopTestCase {
         XCTAssertEqual(knowPad(&set, 1, 2, 3, 1, 1), 0)
     }
 
+    func testMotorsAreToldInTheirLanguage() {
+        var set = PadSet(), message = [UInt8](repeating: 0, count: Int(PAD_LONGEST_MESSAGE))
+        XCTAssertEqual(knowPad(&set, 0x045E, 0x028E, 0xFF, 0x5D, 1), 1)
+        XCTAssertEqual(rumblePad(&set, 65535, 0x8000, 0, &message), 8)
+        XCTAssertEqual(Array(message.prefix(8)), [0, 8, 0, 255, 128, 0, 0, 0])
+        XCTAssertEqual(knowPad(&set, 0x045E, 0x0B12, 0xFF, 0x47, 0xD0), 1)
+        XCTAssertEqual(rumblePad(&set, 65535, 0, 7, &message), 13)
+        XCTAssertEqual(Array(message.prefix(13)), [0x09, 0, 7, 0x09, 0, 3, 0, 0, 100, 0, 0xFF, 0, 0xEB])
+        XCTAssertEqual(rumblePad(&set, 0, 0, 8, &message), 13)
+        XCTAssertEqual(Array(message[8...9]), [0, 0])
+        XCTAssertEqual(knowPad(&set, 0x057E, 0x2009, 3, 0, 0), 1)
+        XCTAssertEqual(rumblePad(&set, 1, 1, 0, &message), 0, "not known yet")
+    }
+
+    /// Three times, and then an end as the program closes the device.
+    func testProgramsRunMotors() throws {
+        let computer = try startedComputer(), lock = NSLock()
+        var told: [String] = []
+        let first = try XCTUnwrap(computer.input.addController(X51ControllerPad, name: "A pad"))
+        computer.input.onRumble = { place, low, high, seconds in lock.withLock { told.append("\(place) \(low) \(high) \(seconds)") } }
+        XCTAssertFalse(try output(of: "controllers -r", computer).contains("cannot"))
+        XCTAssertEqual(lock.withLock { told }, ["\(first) 1.0 0.0 1.0", "\(first) 0.0 1.0 1.0", "\(first) 1.0 1.0 1.0", "\(first) 0.0 0.0 0.0"])
+    }
+
     /// The same on both processors, though they have their bytes in another order.
     func testProgramsHearOfControllers() throws {
         let computer = try startedComputer()

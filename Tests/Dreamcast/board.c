@@ -51,6 +51,17 @@ int main(void) {
         ASK(0x0200210B, 0x02000000, 0x67000000); isSo("read again", answered[0], 0x82210008, 0x82210008); for (uint32_t index = 0; index < 128; index++) if (answered[3 + index] != 0xCAFE0000 + index) { isSo("a word of it", answered[3 + index], 0xCAFE0000 + index, 0xCAFE0000 + index); break; }
         ASK(0x0200210B, 0x02000000, 0x00010000); isSo("no block 256", answered[0] & 255, 0xFC, 0xFC); ASK(0x0100210C, 0x02000000); isSo("nor half a command", answered[0] & 255, 0xFC, 0xFC);
         ASK(0x00002201); isSo("nothing in the other place", answered[0], 0xFFFFFFFF, 0xFFFFFFFF);
+        // The vibration pack, once it is there: what it is, one time to and fro at 14 a second, on and on until it stops by itself, and an end.
+        machine->hasPacks = 1;
+        ASK(0x00002001); isSo("a controller with both", answered[0], 0x1C230005, 0x1C230005);
+        ASK(0x00002201); isSo("a pack", answered[0], 0x1C220005, 0x1C220005); isSo("that vibrates", answered[1], 0x00010000, 0x00010000);
+        uint32_t told_ = machine->rumbles[0].count;
+        ASK(0x0200220E, 0x00010000, 0x001B7010); isSo("it is taken", answered[0], 0x00220007, 0x00220007); isSo("how strong", machine->rumbles[0].strength, 7, 7); isSo("how long", machine->rumbles[0].milliseconds, 71, 71);
+        ASK(0x0300220C, 0x00010000, 0, 0x00030002); ASK(0x0300220B, 0x00010000, 0); isSo("when it stops", answered[3], 0x00030002, 0x00030002);
+        ASK(0x0200220E, 0x00010000, 0x001B0411); isSo("on and on", machine->rumbles[0].milliseconds, 1000, 1000); isSo("weaker", machine->rumbles[0].strength, 4, 4);
+        ASK(0x0200220E, 0x00010000, 0x04008210); isSo("weaker each time, at most until it stops", machine->rumbles[0].milliseconds, 1000, 1000);
+        ASK(0x0200220E, 0x00010000, 0x00000010); isSo("it is told to stop", machine->rumbles[0].strength, 0, 0); isSo("told so often", machine->rumbles[0].count - told_, 4, 4);
+        ASK(0x0100220E, 0x00010000); isSo("half a command", answered[0] & 255, 0xFC, 0xFC); ASK(0x0100220E, 0x02000000); isSo("no memory card", answered[0] & 255, 0xFE, 0xFE);
         isSo("it is formatted", (uint64_t)dcIsCard(machine->card), 1, 1); isSo("free blocks", machine->card[254 * 512 + 199 * 2], 0xFC, 0xFC); isSo("the names' next block", machine->card[254 * 512 + 253 * 2], 252, 252);
         uint32_t random = 1;
         for (int turn = 0; turn < 20000; turn++) { for (int index = 0; index < 37; index++) { random = random * 1103515245 + 12345; part[index] = random >> 3 ^ random << 17; } part[0] = (part[0] & 0xFF00000F) | 0x2100; if (turn & 1) part[1] = 0x02000000; card(machine, part, 35); }

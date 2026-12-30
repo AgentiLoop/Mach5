@@ -258,6 +258,8 @@ void startProcessorTimer(void);     // each processor has its own
 extern StrataDevice storageDevice;
 int readInputEvents(UserAddress address, uint32_t byteCount, int isNonblocking);
 int readControllers(UserAddress address, uint32_t byteCount);
+int writeControllers(UserAddress address, uint32_t byteCount);
+void stopRumbling(void);
 int inputIsWaiting(void);
 int readRandomBytes(uint8_t *bytes, uint32_t byteCount);    // how many, or an error; may sleep
 uint32_t nextRandomNumber(void);                            // as good as it can be at once

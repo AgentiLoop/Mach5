@@ -43,6 +43,8 @@ typedef struct Dreamcast {
     uint32_t line, fields;
     uint32_t clock;                     // the seconds since 1950 when the program began
     DcPad pads[4];
+    int hasPacks;                       // each controller has a vibration pack in its second place
+    struct { uint32_t strength, milliseconds, count, stop; } rumbles[4];       // what the packs were told last: strength 0 to 7, 0 stops it; count: how often; stop: when it ends by itself, in quarters of a second and one more
     uint8_t *card;                      // the memory card in the first controller; it stays from one program to the next
     uint32_t cardChanges;               // counted, for whoever keeps it in a file
     uint8_t *list;                      // what the tile accelerator was told, 32 bytes each

@@ -134,12 +134,39 @@ static uint32_t answerCard(Dreamcast *machine, uint32_t command, const uint32_t 
     answer[0] = what && !(what & (Memory | Screen | Clock)) ? 0xFE : 0xFC;      // it cannot do that, or not so
     return 0;
 }
+// The vibration pack. It is told how strongly each way, how often to and fro, and whether that gets stronger or weaker with each time.
+static uint32_t answerPack(Dreamcast *machine, uint32_t port, uint32_t command, const uint32_t *words, uint32_t count, uint32_t *answer) {
+    enum { Vibration = 0x00010000 };
+    uint32_t what = count ? words[0] : 0;
+    answer[0] = 7;
+    if (command == 1 || command == 2) { answer[1] = Vibration; answer[2] = 0x00000101; return describe(answer, "Puru Puru Pack", 0x064000C8); }
+    if (command == 3 || command == 4) { machine->rumbles[port].strength = 0; machine->rumbles[port].count++; return 0; }
+    if (what != Vibration) { answer[0] = 0xFE; return 0; }
+    switch (command) {
+    case 9: answer[0] = 8; answer[1] = what; return 2;
+    case 10: answer[0] = 8; answer[1] = what; answer[2] = 0x3B07E010; return 2;
+    case 11: answer[0] = 8; answer[1] = what; answer[3] = 2 | machine->rumbles[port].stop << 16; return 3;
+    case 12: if (count < 3) break; machine->rumbles[port].stop = words[2] >> 16 & 255; return 0;
+    case 14: {
+        if (count < 2) break;
+        uint32_t told = words[1], up = told >> 8 & 7, down = told >> 12 & 7, often = (told >> 16 & 255) + 1, steps = told >> 24, strength = up > down ? up : down;       // often: halves of a time a second
+        uint32_t most = machine->rumbles[port].stop * 250 + 250, times = told & 0x8800 && steps ? steps * strength : 1, length = times * 2000 / often;
+        machine->rumbles[port].strength = strength;
+        machine->rumbles[port].milliseconds = told & 1 || length > most ? most : length;
+        machine->rumbles[port].count++;
+        return 0;
+    }
+    }
+    answer[0] = 0xFC;
+    return 0;
+}
 static uint32_t answerPad(Dreamcast *machine, uint32_t port, const uint32_t *question, uint32_t *answer) { // how many words
     const DcPad *pad = &machine->pads[port];
-    uint32_t command = question[0] & 255, to = question[0] >> 8 & 255, from = question[0] >> 16 & 255, words = 0, hasCard = port == 0;
+    uint32_t command = question[0] & 255, to = question[0] >> 8 & 255, from = question[0] >> 16 & 255, words = 0, parts = (port == 0) | (machine->hasPacks ? 2 : 0), part = to & 0x1F;     // parts: what is in its two places, a bit each
     memset(answer, 0, 132 * 4);
-    if (!pad->isThere || (to & 0x1F && !(hasCard && (to & 0x1F) == 1))) { answer[0] = 0xFFFFFFFF; return 1; }
-    if (to & 0x1F) words = answerCard(machine, command, question + 1, question[0] >> 24, answer);
+    if (!pad->isThere || (part && !(part < 3 && parts & part))) { answer[0] = 0xFFFFFFFF; return 1; }
+    if (part == 2) words = answerPack(machine, port, command, question + 1, question[0] >> 24, answer);
+    else if (part) words = answerCard(machine, command, question + 1, question[0] >> 24, answer);
     else if (command == 1 || command == 2) {
         answer[1] = 0x01000000; answer[2] = 0xFE060F00;     // a controller, and what it has
         words = describe(answer, "Dreamcast Controller", 0x01F401AE);
@@ -149,7 +176,7 @@ static uint32_t answerPad(Dreamcast *machine, uint32_t port, const uint32_t *que
         answer[2] = (~pad->buttons & 0xFFFF) | (uint32_t)pad->right << 16 | (uint32_t)pad->left << 24;
         answer[3] = pad->x | (uint32_t)pad->y << 8 | 0x80800000u;
     } else answer[0] = command == 3 || command == 4 ? 7 : 0xFD;
-    answer[0] |= from << 8 | (to | (to & 0x1F ? 0 : hasCard)) << 16 | words << 24;       // a controller also says what is in it
+    answer[0] |= from << 8 | (to | (part ? 0 : parts)) << 16 | words << 24;       // a controller also says what is in it
     return words + 1;
 }
 static void askPads(Dreamcast *machine) {
@@ -461,8 +488,9 @@ void dcClose(Dreamcast *machine) {
 int dcStart(Dreamcast *machine, const void *program, size_t byteCount) {
     static const Sh4Bus bus = { readBoard, writeBoard, burstBoard };
     if (byteCount > DC_RAM - 0x10000) return 0;
-    Dreamcast empty = { .code = machine->code, .ram = machine->ram, .video = machine->video, .sound = machine->sound, .list = machine->list, .draw = machine->draw, .context = machine->context, .flash = machine->flash, .card = machine->card, .cardChanges = machine->cardChanges, .disc = machine->disc, .clock = machine->clock };
+    Dreamcast empty = { .code = machine->code, .ram = machine->ram, .video = machine->video, .sound = machine->sound, .list = machine->list, .draw = machine->draw, .context = machine->context, .flash = machine->flash, .card = machine->card, .cardChanges = machine->cardChanges, .hasPacks = machine->hasPacks, .disc = machine->disc, .clock = machine->clock };
     empty.writes = machine->writes + 1;
+    for (int port = 0; port < 4; port++) { empty.rumbles[port].stop = 19; empty.rumbles[port].count = machine->rumbles[port].count + 1; }     // 5 seconds; and they stand still
     memcpy(empty.pads, machine->pads, sizeof empty.pads);
     *machine = empty;
     memset(machine->ram, 0, DC_RAM); memset(machine->video, 0, DC_VIDEO); memset(machine->sound, 0, DC_SOUND);

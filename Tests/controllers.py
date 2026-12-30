@@ -43,6 +43,7 @@ class Device:
 class Modern(Device):
     def reports(self): return [bytes([1, 255, 0, 0, 255, 255, 0, 5, 1 | (1 << 1 | 1 << 9) << 4 & 0xF0, (1 << 1 | 1 << 9) >> 4 & 255, 0])]      # cross, options, up and to the right
 class Xbox360(Device):
+    def hears(self, data): self.told.append(data)
     def reports(self): return [struct.pack('<BBHBBhhhh', 0, 20, 0x1000 | 0x10 | 0x1, 255, 0, -32768, 32767, 100, -200) + bytes(6)]       # A, start, up
 class XboxOne(Device):
     def hears(self, data):
@@ -66,7 +67,7 @@ class Spinner(Device):
 
 devices = {
     'modern': lambda: Modern('Wireless Controller', 0x054C, 0x0CE6, (3, 0, 0), modern),
-    'xbox360': lambda: Xbox360('Fight Stick', 0x045E, 0x028E, (0xFF, 0x5D, 1), size=32),
+    'xbox360': lambda: Xbox360('Fight Stick', 0x045E, 0x028E, (0xFF, 0x5D, 1), writes=True, size=32),
     'xboxone': lambda: XboxOne('Controller', 0x045E, 0x0B12, (0xFF, 0x47, 0xD0), writes=True),
     'switch': lambda: Switch('Pro Controller', 0x057E, 0x2009, (3, 0, 0), modern, writes=True),
     'board': lambda: Board('Two players', 0x16C0, 0x05E1, (3, 0, 0), lever(1) + lever(2)),

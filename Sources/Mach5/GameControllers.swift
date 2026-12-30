@@ -1,3 +1,4 @@
+import CoreHaptics
 import Foundation
 import GameController
 import IOKit.hid
@@ -11,7 +12,7 @@ final class GameControllers {
     /// It has to stay: macOS calls it whenever something is plugged in or pressed.
     nonisolated(unsafe) static var current: GameControllers?
 
-    private let input: TouchInput
+    private let input: TouchInput, motors = Motors()
     private var places: [ObjectIdentifier: Int] = [:]
     private var others: [IOHIDDevice: Other] = [:]
     private let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
@@ -25,12 +26,13 @@ final class GameControllers {
         watch(.GCControllerDidDisconnect) { [weak self] in self?.remove($0 as AnyObject) }
         watch(.GCMouseDidConnect) { [weak self] in if let one = $0 as? GCMouse { self?.add(one) } }
         watch(.GCMouseDidDisconnect) { [weak self] in self?.remove($0 as AnyObject) }
+        input.onRumble = { [motors] place, low, high, seconds in motors.run(place, low, high, seconds) }
         GCController.controllers().forEach(add)
         GCMouse.mice().forEach(add)
         watchOthers()
     }
 
-    private func remove(_ object: AnyObject) { if let place = places.removeValue(forKey: ObjectIdentifier(object)) { input.removeController(place) } }
+    private func remove(_ object: AnyObject) { if let place = places.removeValue(forKey: ObjectIdentifier(object)) { input.removeController(place); motors.set(place, nil) } }
 
     // MARK: Those macOS knows
 
@@ -46,6 +48,7 @@ final class GameControllers {
         let profile = controller.physicalInputProfile, isPad = profile.dpads[GCInputRightThumbstick] != nil
         guard let place = input.addController(isPad ? X51ControllerPad : X51ControllerStick, name: controller.vendorName ?? controller.productCategory) else { return }
         places[ObjectIdentifier(controller)] = place
+        motors.set(place, controller.haptics)
         // The guide button is macOS's own, unless a game says it wants it.
         profile.buttons[GCInputButtonHome]?.preferredSystemGestureState = .disabled
         profile.valueDidChangeHandler = { [input] profile, _ in input.changeController(place) { Self.read(profile, into: &$0) } }
@@ -67,6 +70,37 @@ final class GameControllers {
         let left = profile.dpads[GCInputLeftThumbstick], right = profile.dpads[GCInputRightThumbstick]
         state.axes = (whole(left?.xAxis.value), -whole(left?.yAxis.value), whole(right?.xAxis.value), -whole(right?.yAxis.value), whole(profile.buttons[GCInputLeftTrigger]?.value), whole(profile.buttons[GCInputRightTrigger]?.value))
         state.buttons = held
+    }
+
+    /// The motors of those macOS knows, on a queue of their own: to start one takes a while, for which nobody waits.
+    private final class Motors {
+        private final class Motor { let engine: CHHapticEngine; var player: CHHapticPatternPlayer?; init(_ engine: CHHapticEngine) { self.engine = engine } }
+        private let queue = DispatchQueue(label: "ai.agentiloop.mach5.motors")
+        private var haptics: [Int: GCDeviceHaptics] = [:], motors: [Int: [GCHapticsLocality: Motor]] = [:]
+
+        func set(_ place: Int, _ one: GCDeviceHaptics?) { queue.async { [self] in motors[place] = nil; haptics[place] = one } }
+        func run(_ place: Int, _ low: Float, _ high: Float, _ seconds: Double) {
+            queue.async { [self] in
+                guard let one = haptics[place] else { return }
+                let handles: [(GCHapticsLocality, Float)] = one.supportedLocalities.isSuperset(of: [.leftHandle, .rightHandle]) ? [(.leftHandle, low), (.rightHandle, high)] : [(.default, max(low, high))]
+                for (part, strength) in handles { do { try run(place, one, part, strength, seconds) } catch { motors[place]?[part] = nil } }      // the next time with a new engine
+            }
+        }
+        private func run(_ place: Int, _ one: GCDeviceHaptics, _ part: GCHapticsLocality, _ strength: Float, _ seconds: Double) throws {
+            let known = motors[place]?[part]
+            try known?.player?.stop(atTime: CHHapticTimeImmediate)
+            known?.player = nil
+            guard strength > 0, seconds > 0, let motor = known ?? one.createEngine(withLocality: part).map(Motor.init) else { return }
+            if known == nil {
+                motor.engine.stoppedHandler = { [weak self] _ in self?.queue.async { self?.motors[place]?[part] = nil } }
+                motor.engine.resetHandler = { [weak self] in self?.queue.async { self?.motors[place]?[part] = nil } }
+                try motor.engine.start()
+                motors[place, default: [:]][part] = motor
+            }
+            let event = CHHapticEvent(eventType: .hapticContinuous, parameters: [CHHapticEventParameter(parameterID: .hapticIntensity, value: strength), CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.5)], relativeTime: 0, duration: seconds)
+            motor.player = try motor.engine.makePlayer(with: CHHapticPattern(events: [event], parameters: []))
+            try motor.player?.start(atTime: CHHapticTimeImmediate)
+        }
     }
 
     /// It says how far it was moved, not where the pointer is, so it goes on where that is at the edge.
