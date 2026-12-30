@@ -131,7 +131,7 @@ static int adoptPicture(const struct X51WebMessage *message) {
     else if (!spares[0].memory && isFull && window->canBeDirect && --swapPause <= 0) startSwapping();
     return 1;
 }
-static void takeNext(Window *shown) { if (isPictureReady && (spares[0].memory || !shown->isStale)) { isPictureReady = 0; takePicture(0); } }
+static void takeNext(Window *shown) { if (isPictureReady && (spares[0].memory || (!shown->needsEverything && isEmpty(arrived)))) { isPictureReady = 0; takePicture(0); } }
 
 static void hearPage(const struct X51WebMessage *message);
 
@@ -360,7 +360,7 @@ static void hearPage(const struct X51WebMessage *message) {
         break;
     case X51WebPictureReady:
         // Without a spare, the window server still reads this share until WindowShown.
-        if (spares[0].memory ? window->awaitsShown && window->isStale : window->awaitsShown || window->isStale) isPictureReady = 1;
+        if (spares[0].memory ? window->awaitsShown && window->isStale : window->awaitsShown || window->needsEverything || !isEmpty(arrived)) isPictureReady = 1;
         else if (window->isOpen) takePicture(0);
         break;
     case X51WebPictureTaken:
