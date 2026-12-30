@@ -1097,6 +1097,10 @@ let longStreamRuns = output.components(separatedBy: "guest long stream: 96 fragm
         let longPrefetchRuns = output.components(separatedBy: "guest long prefetch: 96 fragments, 288 exact pictures, stable dual buffers, full/partial swaps, cleanup OK").count - 1
         XCTAssertEqual(longPrefetchRuns, 2, output)
         print("LONG_PREFETCH completed_codec_runs=\(longPrefetchRuns) fragments_per_run=96 exact_pictures_per_run=288")
+        let longWorkerRuns = output.components(separatedBy: "guest long worker: 96 fragments, mailbox bounds, GPU pixels, pause, starvation recovery, EOF OK").count - 1
+        XCTAssertEqual(longWorkerRuns, 2, output)
+        print("LONG_WORKER completed_codec_runs=\(longWorkerRuns) fragments_per_run=96")
+        for line in output.split(separator: "\n") where line.hasPrefix("THREADED_STREAM ") { print(line) }
 
         XCTAssertEqual(output.components(separatedBy: "guest streaming worker: chunks, owned input, backpressure, pixels, pause, starvation, EOF, cancellation OK").count, 3, output)
 
