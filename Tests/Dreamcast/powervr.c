@@ -84,6 +84,30 @@ static void effects(void) {
     finish(); seen("half of the sum", 150, 150, 112, 64, 32); seen("half of more than white", 250, 150, 160, 64, 32); seen("a texture alone", 350, 150, 255, 255, 255); seen("fog in the shadow", 450, 150, 64, 0, 128);
     set(0x5F80B8, 0);
 
+    // Each way to mix texture and color, with and without the texture's alpha, something that is added, and leaning, has a program of its own: 4444, half to be seen through, orange.
+    pvrOptions(chip, 0);
+    for (uint32_t index = 0; index < 64; index++) machine->cpu.bus.write(machine, 0xA4150000 + index * 2, 0x8F80, 2);
+    polygon(OPAQUE, DEPTH, 0, 0); square(0, 0, 640, 480, 0.01f, 0xFF404040); endList();
+    for (int way = 0; way < 32; way++) {
+        int mix = way & 3, isSolid = way >> 2 & 1, isAdded = way >> 3 & 1, leans = way >> 4 & 1;
+        float left = 20 + (float)(way % 8) * 60, top = 20 + (float)(way / 8) * 60;
+        polygon(TRANSPARENT | 8 | 4, DEPTH, MIXES | (uint32_t)mix << 6 | (uint32_t)isSolid << 19, 2u << 27 | 1u << 26 | 0x150000 >> 3);
+        for (int index = 0; index < 4; index++) corner(index == 3, left + (index & 2 ? 50.0f : 0), top + (index & 1 ? 50.0f : 0), leans && index & 2 ? 0.6f : 0.5f, (float)(index >> 1), (float)(index & 1), 0x80FF8040, isAdded ? 0x00102030 : 0);
+    }
+    endList(); finish();
+    for (int way = 0; way < 32; way++) {
+        const double color[4] = { 255, 128, 64, 128 / 255.0 }, added[3] = { 16, 32, 48 };
+        double texel[4] = { 255, 136, 0, way >> 2 & 1 ? 1 : 136 / 255.0 }, alpha = (way & 3) < 2 ? texel[3] : (way & 3) == 2 ? color[3] : color[3] * texel[3];
+        int is[3];
+        for (int part = 0; part < 3; part++) {
+            double one = (way & 3) == 0 ? texel[part] : (way & 3) == 2 ? color[part] * (1 - texel[3]) + texel[part] * texel[3] : color[part] * texel[part] / 255;
+            if (way >> 3 & 1) one = one + added[part] < 255 ? one + added[part] : 255;
+            is[part] = (int)(one * alpha + 64 * (1 - alpha) + 0.5);
+        }
+        char name[60]; snprintf(name, sizeof name, "way %d to mix, %s%s%s", way & 3, way >> 2 & 1 ? "solid" : "with alpha", way >> 3 & 1 ? ", added" : "", way >> 4 & 1 ? ", leaning" : "");
+        seen(name, 20 + way % 8 * 60 + 25, 20 + way / 8 * 60 + 25, is[0], is[1], is[2]);
+    }
+
     // All is flat and near, as a menu: what is nearer is in front, whatever the order; also where two that lean go through each other, which only pixels can say.
     pvrOptions(chip, 0);
     for (int isCrossed = 0; isCrossed < 2; isCrossed++) {

@@ -14,6 +14,7 @@
 #define MOST_LAYERS 8                       // of what is transparent, behind each other at one pixel
 
 typedef struct { float x, y, z, depth, u, v; uint8_t color[4], offset[4], how[4]; float reach[4]; } Corner;     // z: 1 / distance, as the chip has it. how: see the shader. depth: 0 is the nearest. reach: the least and the most of u and v that are looked at
+enum { NeedsSolid = 8, NeedsOffset = 16, NeedsEnds = 32, NeedsKind = 64, NeedsSorting = 128, NEEDS = 256 };      // of a program; how texture and color are mixed is in the lowest bits
 typedef struct { uint32_t state, shaded, texture; int area[4]; } Look;      // shaded: the state for what of it is in the shadow; 0: that is nothing else
 typedef struct { uint32_t first, look; float depth; } Triangle;
 typedef struct { uint32_t tcw, tsp, stride; uint64_t sum; F3Texture name; uint32_t seen, looked; } Kept;      // looked: when it was last as in the memory (Dreamcast.writes)
@@ -25,7 +26,7 @@ typedef struct { int isThere, front, times, isOpaque; uint32_t start, stride, wi
 #define MOST_SHADED 4096
 struct PowerVR {
     Facet3D *space;
-    F3Program programs[2];                          // the second one has fog, bumps and shadows
+    F3Program programs[NEEDS], rich;                // by what they need, made when they are; rich: fog, bumps and shadows, too
     F3Program volumeProgram, darkProgram;
     F3State darkState;                              // makes what is in the shadow darker
     F3State volumeStates[3];                        // whether something is in one; then what the volume says: in it is the shadow, or outside
@@ -60,21 +61,24 @@ struct PowerVR {
     uint32_t texels[1024 * 1024];
 };
 
-static const char cornerShader[] = "#version 300 es\n"
+// Each surface has a program with only what it needs, which is less than half of all for nearly everything: these say what, each 0 or 1, but MIXES, how texture and
+// color are mixed (4: there is no texture). What is thrown away by its alpha needs a program of its own above all: a GPU cannot keep the depths of such early.
+static const char needsText[] = "#version 300 es\n#define MIXES %u\n#define IS_SOLID %u\n#define HAS_OFFSET %u\n#define HAS_ENDS %u\n#define HAS_KIND %u\n%s";
+static const char cornerShader[] =
     "layout(location = 0) in vec4 place; layout(location = 1) in vec2 at; layout(location = 2) in vec4 color; layout(location = 3) in vec4 offset; layout(location = 4) in vec4 how; layout(location = 5) in vec4 reach;\n"
     "layout(std140) uniform Frame { vec4 far; vec4 near; vec4 screen; };\n"
-    "out vec4 c; out vec4 more; out vec4 kind; out vec2 uv; out vec4 ends;\n"
-    "void main() { c = color; more = offset; kind = how; uv = at; ends = reach; float w = 1.0 / place.z; gl_Position = vec4((place.x / screen.x - 1.0) * w, (1.0 - place.y / screen.y) * screen.z * w, (place.w * 2.0 - 1.0) * w, w); }\n";
-// kind: how texture and color are mixed, whether the texture's alpha counts, and from which alpha on it is seen (0: always)
-static const char pixelShader[] = "#version 300 es\nprecision highp float; uniform sampler2D picture; in vec4 c; in vec4 more; in vec4 kind; in vec2 uv; in vec4 ends; out vec4 o;\n"
-    "void main() { vec4 t = texture(picture, clamp(uv, ends.xy, ends.zw)); int mix_ = int(kind.x * 255.0 + 0.5); if (kind.y < 0.5) t.a = 1.0;\n"
-    "    if (mix_ == 0) o = t; else if (mix_ == 1) o = vec4(c.rgb * t.rgb, t.a); else if (mix_ == 2) o = vec4(mix(c.rgb, t.rgb, t.a), c.a); else o = c * t;\n"
-    "    o.rgb = min(o.rgb + more.rgb, vec3(1.0));\n"
-    "    if (kind.z > 0.0) { if (o.a < kind.z - 0.001) discard; o.a = 1.0; } }\n";
+    "out vec4 c;\n#if MIXES != 4\nout vec2 uv;\n#endif\n#if HAS_OFFSET\nout vec4 more;\n#endif\n#if HAS_KIND\nout vec4 kind;\n#endif\n#if HAS_ENDS\nout vec4 ends;\n#endif\n"
+    "void main() { c = color;\n#if MIXES != 4\nuv = at;\n#endif\n#if HAS_OFFSET\nmore = offset;\n#endif\n#if HAS_KIND\nkind = how;\n#endif\n#if HAS_ENDS\nends = reach;\n#endif\n"
+    "    float w = 1.0 / place.z; gl_Position = vec4((place.x / screen.x - 1.0) * w, (1.0 - place.y / screen.y) * screen.z * w, (place.w * 2.0 - 1.0) * w, w); }\n";
+// kind.z: from which alpha on it is seen
+static const char pixelShader[] = "precision highp float; in vec4 c; out vec4 o;\n#if MIXES != 4\nuniform sampler2D picture; in vec2 uv;\n#endif\n#if HAS_OFFSET\nin vec4 more;\n#endif\n#if HAS_KIND\nin vec4 kind;\n#endif\n#if HAS_ENDS\nin vec4 ends;\n#endif\n"
+    "void main() {\n#if MIXES != 4\n#if HAS_ENDS\nvec4 t = texture(picture, clamp(uv, ends.xy, ends.zw));\n#else\nvec4 t = texture(picture, uv);\n#endif\n#if IS_SOLID\nt.a = 1.0;\n#endif\n#endif\n"
+    "#if MIXES == 0\no = t;\n#elif MIXES == 1\no = vec4(c.rgb * t.rgb, t.a);\n#elif MIXES == 2\no = vec4(mix(c.rgb, t.rgb, t.a), c.a);\n#elif MIXES == 3\no = c * t;\n#else\no = c;\n#endif\n"
+    "#if HAS_OFFSET\no.rgb = min(o.rgb + more.rgb, vec3(1.0));\n#endif\n#if HAS_KIND\nif (o.a < kind.z - 0.001) discard; o.a = 1.0;\n#endif\n}\n";
 
-// The same with all that not everything needs. kind.x: 4 more, and the texture has bumps: which way they look. kind.w: 0 no fog, 1 as the corners say, 2 by
+// All that there is, for what has fog or bumps, or is drawn again in a shadow. kind.x: MIXES, and 4 more, and the texture has bumps: which way they look. kind.w: 0 no fog, 1 as the corners say, 2 by
 // the distance, 3 there is only the fog. Of the fog's 128 numbers there are 16 for each time that something is twice as near.
-static const char richShader[] = "#version 300 es\nprecision highp float; uniform sampler2D picture; uniform sampler2D fogs; layout(std140) uniform Frame { vec4 far; vec4 near; vec4 screen; };\n"
+static const char richShader[] = "precision highp float; uniform sampler2D picture; uniform sampler2D fogs; layout(std140) uniform Frame { vec4 far; vec4 near; vec4 screen; };\n"
     "in vec4 c; in vec4 more; in vec4 kind; in vec2 uv; in vec4 ends; out vec4 o;\n"
     "float fog() { float d = clamp(gl_FragCoord.w * far.w, 1.0, 255.9999), e = floor(log2(d)), m = d / exp2(e) * 16.0 - 16.0, n = floor(m); vec4 t = texelFetch(fogs, ivec2(clamp(int(e * 16.0 + n), 0, 127), 0), 0); return mix(t.r, t.g, m - n); }\n"
     "void main() { vec4 t = texture(picture, clamp(uv, ends.xy, ends.zw)); int mix_ = int(kind.x * 255.0 + 0.5), fog_ = int(kind.w * 255.0 + 0.5); if (kind.y < 0.5) t.a = 1.0;\n"
@@ -95,6 +99,17 @@ static const char gatherShader[] = "#version 300 es\nprecision highp float; unif
     "void main() { vec2 at = (floor(uv * cells.xy) + 0.5) / cells.xy, by = 0.25 / cells.xy;\n"
     "    o = (texture(picture, at - by) + texture(picture, at + by) + texture(picture, at + vec2(by.x, -by.y)) + texture(picture, at + vec2(-by.x, by.y))) * 0.25; }\n";
 
+static F3Program makeProgram(PowerVR *chip, uint32_t needs, const char *pixels, char *problem, size_t room) {
+    static char texts[2][6000];
+    for (int side = 0; side < 2; side++) snprintf(texts[side], sizeof texts[side], needsText, (unsigned)(needs & 7), (unsigned)(needs / NeedsSolid & 1), (unsigned)(needs / NeedsOffset & 1), (unsigned)(needs / NeedsEnds & 1), (unsigned)(needs / NeedsKind & 1), side ? pixels : cornerShader);
+    return f3MakeProgram(chip->space, &(F3ProgramDescription){ .corners = texts[0], .pixels = texts[1], .blocks = { "Frame" }, .textures = { "picture", "fogs" }, .isSorted = (needs & NeedsSorting) != 0 }, problem, room);
+}
+static F3Program programFor(PowerVR *chip, uint32_t needs) {
+    char problem[200];
+    if (!chip->programs[needs] && !(chip->programs[needs] = makeProgram(chip, needs, pixelShader, problem, sizeof problem))) chip->programs[needs] = chip->rich;      // it can do all
+    return chip->programs[needs];
+}
+
 PowerVR *pvrOpen(int scale, char *problem, size_t room) {
     PowerVR *chip = calloc(1, sizeof *chip);
     if (chip) { chip->corners = malloc(MOST_CORNERS * sizeof *chip->corners); chip->triangles = malloc(MOST_CORNERS / 3 * sizeof *chip->triangles); chip->spare = malloc(MOST_CORNERS / 3 * sizeof *chip->spare); chip->looks = malloc(MOST_CORNERS / 3 * sizeof *chip->looks); chip->volumes = malloc(MOST_VOLUME * sizeof *chip->volumes); chip->volumeKinds = malloc(MOST_VOLUME / 3 * sizeof *chip->volumeKinds); }
@@ -102,10 +117,8 @@ PowerVR *pvrOpen(int scale, char *problem, size_t room) {
     chip->width = chip->wantedWidth = 640; chip->height = chip->wantedHeight = 480; chip->scale = chip->wantedScale = scale;
     chip->space = f3Open(640, 480, scale, F3Stencil);
     if (!chip->space) { snprintf(problem, room, "This computer has no GPU that X51 knows."); pvrClose(chip); return NULL; }
-    for (int isRich = 0; isRich < 2; isRich++) {
-        chip->programs[isRich] = f3MakeProgram(chip->space, &(F3ProgramDescription){ .corners = cornerShader, .pixels = isRich ? richShader : pixelShader, .blocks = { "Frame" }, .textures = { "picture", "fogs" }, .isSorted = 1 }, problem, room);
-        if (!chip->programs[isRich]) { pvrClose(chip); return NULL; }
-    }
+    chip->rich = makeProgram(chip, NeedsOffset | NeedsEnds | NeedsKind | NeedsSorting, richShader, problem, room);
+    if (!chip->rich) { pvrClose(chip); return NULL; }
     chip->volumeProgram = f3MakeProgram(chip->space, &(F3ProgramDescription){ .corners = volumeShader, .pixels = nothingShader, .blocks = { "Frame" } }, problem, room);
     if (!chip->volumeProgram) { pvrClose(chip); return NULL; }
     // Of the stencil's bits 128 says that something can be in a shadow, 64 that it has to be drawn again there, 1 that it is, and 2 that it is in the volume of now: that turns with each of its sides before it.
@@ -334,16 +347,16 @@ static F3Texture textureOf(PowerVR *chip, Dreamcast *machine, uint32_t tsp, uint
 
 enum { Opaque, PunchThrough, Transparent, KINDS, Second = KINDS, Volumes };       // Second: polygons once more, as they are where a volume is
 enum { NoShadow, NeverShaded, CanBeDarker, CanBeShaded, IsShaded };       // where there are volumes: what is marked, the second one for castShadows to make darker all at once; and then what is drawn over the third
-static uint32_t stateOf(PowerVR *chip, int kind, uint32_t isp, uint32_t tsp, int isSorted, int hasLevels, int isRich, int shadow) {
+static uint32_t stateOf(PowerVR *chip, int kind, uint32_t isp, uint32_t tsp, int isSorted, int hasLevels, int isRich, int shadow, uint32_t needs) {
     static const enum F3Test tests[8] = { F3Never, F3Greater, F3Equal, F3GreaterEqual, F3Less, F3NotEqual, F3LessEqual, F3Always };      // for the chip more is nearer
     static const enum F3Factor factors[2][8] = { { F3Zero, F3One, F3AimColor, F3OtherAimColor, F3SourceAlpha, F3OtherSourceAlpha, F3AimAlpha, F3OtherAimAlpha }, { F3Zero, F3One, F3SourceColor, F3OtherSourceColor, F3SourceAlpha, F3OtherSourceAlpha, F3AimAlpha, F3OtherAimAlpha } };
     uint32_t test = isSorted ? 6 : isp >> 29, writes = !isSorted && !(isp >> 26 & 1), source = tsp >> 29, aim = tsp >> 26 & 7, blends = kind == Transparent, wraps = tsp >> 15 & 15, isSmooth = (tsp >> 13 & 3) != 0;
-    uint32_t key = test | writes << 3 | blends << 4 | wraps << 11 | isSmooth << 15 | (uint32_t)hasLevels << 16 | (uint32_t)isRich << 17 | (uint32_t)shadow << 18;
+    uint32_t key = test | writes << 3 | blends << 4 | wraps << 11 | isSmooth << 15 | (uint32_t)hasLevels << 16 | (uint32_t)isRich << 17 | (uint32_t)shadow << 18 | (isRich ? 0 : needs << 21);
     if (blends) key |= source << 5 | aim << 8;
     for (int index = 0; index < chip->stateCount; index++) if (chip->states[index].key == key) return chip->states[index].name;
     if (chip->stateCount == MOST_STATES) return chip->states[0].name;
     const F3StencilSide side = shadow == IsShaded ? (F3StencilSide){ .test = F3Equal, .reference = 193, .reads = 193 } : (F3StencilSide){ .test = F3Always, .reference = shadow == CanBeShaded ? 192 : shadow == CanBeDarker ? 128 : 0, .writes = 255, .passes = F3Replace };
-    F3State made = f3MakeState(chip->space, &(F3StateDescription){ .program = chip->programs[isRich],
+    F3State made = f3MakeState(chip->space, &(F3StateDescription){ .program = isRich ? chip->rich : programFor(chip, needs),
         .attributes = { { 0, 0, 4, 0, 0, F3Float, 0 }, { 0, 1, 2, 0, 0, F3Float, 16 }, { 0, 2, 4, 1, 0, F3UnsignedByte, 24 }, { 0, 3, 4, 1, 0, F3UnsignedByte, 28 }, { 0, 4, 4, 1, 0, F3UnsignedByte, 32 }, { 0, 5, 4, 0, 0, F3Float, 36 } }, .attributeCount = 6, .streams = { { sizeof(Corner), 0 } },
         .looks = { { .isSmooth = (int)isSmooth, .levels = !hasLevels ? F3OneLevel : isSmooth ? F3SmoothLevels : F3NearestLevel, .across = wraps & 2 ? F3Clamp : wraps & 8 ? F3Mirror : F3Repeat, .down = wraps & 1 ? F3Clamp : wraps & 4 ? F3Mirror : F3Repeat } },
         .depthTest = shadow == IsShaded ? F3Equal : tests[test], .writesDepth = writes && shadow != IsShaded, .hasStencil = shadow != NoShadow, .front = side, .back = side, .blends = (int)blends,
@@ -361,7 +374,8 @@ static uint32_t part(float value) { return value > 0 ? value < 1 ? (uint32_t)(va
 static uint32_t colorFrom(const uint32_t words[4]) { return part(number(words[0])) << 24 | part(number(words[1])) << 16 | part(number(words[2])) << 8 | part(number(words[3])); }
 static uint32_t lit(const float face[4], float light) { light = light > 0 ? light < 1 ? light : 1 : 0; return part(face[0]) << 24 | part(face[1] * light) << 16 | part(face[2] * light) << 8 | part(face[3] * light); }
 
-typedef struct { uint32_t control, isp, tsp, tcw; int kind, isTextured, isSmooth, hasOffset, isSimple; uint32_t look; uint8_t how[4]; Look bright; } Material;     // isSimple: in the shadow it is darker and nothing else, but for what is `bright`: more than white, which is made darker before it ends at white
+#define NO_LOOK UINT32_MAX
+typedef struct { uint32_t control, isp, tsp, tcw; int kind, isTextured, isSmooth, hasOffset, isSimple; uint32_t looks[2][2][2]; uint8_t how[4]; Look look; uint32_t needs; int hasLevels, isSorting, isRich, shadow, isDarker; } Material;     // looks: whether it is bright, whether it keeps to its texture, and whether anything is added; NO_LOOK: nothing was so yet. isSimple: in the shadow it is darker and nothing else, but for what is bright: more than white, which is made darker before it ends at white
 
 // Pictures are often put together from pieces, each with a texture of its own. At the size they were made for, a pixel is a texel; larger, those at
 // the edge of a piece would be mixed with what is beyond it, which is the texture's other side: lines between the pieces. So what lies flat keeps
@@ -386,27 +400,38 @@ static uint32_t lookAt(PowerVR *chip, const Look *look) {
     return chip->lookCount - 1;
 }
 
-static void addTriangle(PowerVR *chip, const Material *material, const Point *a, const Point *b, const Point *c, int isTurned) {
+static uint32_t lookOf(PowerVR *chip, Material *material, int isBright, int hasEnds, int hasOffset) {
+    uint32_t *look = &material->looks[isBright][hasEnds][hasOffset], needs = material->needs | (hasEnds ? NeedsEnds : 0) | (hasOffset ? NeedsOffset : 0);
+    if (*look != NO_LOOK) return *look;
+    int isAgain = material->isDarker && (isBright || !material->isSimple);
+    Look made = material->look;
+    made.state = stateOf(chip, material->kind, material->isp, material->tsp, material->isSorting, material->hasLevels, material->isRich, isAgain ? CanBeShaded : material->isDarker ? CanBeDarker : material->shadow, needs);
+    if (isAgain) made.shaded = stateOf(chip, material->kind, material->isp, material->tsp, 0, material->hasLevels, 1, IsShaded, 0);
+    return *look = lookAt(chip, &made);
+}
+
+static void addTriangle(PowerVR *chip, Material *material, const Point *a, const Point *b, const Point *c, int isTurned) {
     const Point *three[3] = { a, b, c };
     float area = (b->x - a->x) * (c->y - a->y) - (c->x - a->x) * (b->y - a->y);
     uint32_t culls = material->isp >> 27 & 3;
     if (isTurned) area = -area;
     if ((culls == 2 && area < 0) || (culls == 3 && area > 0) || !(area == area)) return;
     if (chip->cornerCount + 3 > MOST_CORNERS || !(a->z > 0) || !(b->z > 0) || !(c->z > 0) || isinf(a->z) || isinf(b->z) || isinf(c->z)) return;
-    uint32_t number = chip->cornerCount / 3, own = material->look;
+    uint32_t number = chip->cornerCount / 3;
     int isBright = 0;
+    uint32_t added = 0;
     float reach[4];
     setReach(material, three, reach);
     for (int index = 0; index < 3; index++) {
         uint32_t color = (material->isSmooth ? three[index] : c)->color, offset = material->hasOffset ? (material->isSmooth ? three[index] : c)->offset : 0;
         if (!(material->tsp >> 20 & 1)) color |= 0xFF000000u;
+        added |= offset & 0xFFFFFF;
         for (int shift = 0; shift < 24; shift += 8) isBright |= (color >> shift & 255) + (offset >> shift & 255) > 255;
         Corner *to = &chip->corners[chip->cornerCount++];
         *to = (Corner){ three[index]->x, three[index]->y, three[index]->z, 0, three[index]->u, three[index]->v, { (uint8_t)(color >> 16), (uint8_t)(color >> 8), (uint8_t)color, (uint8_t)(color >> 24) }, { (uint8_t)(offset >> 16), (uint8_t)(offset >> 8), (uint8_t)offset, (uint8_t)(offset >> 24) }, { 0 }, { 0 } };
         memcpy(to->how, material->how, 4); memcpy(to->reach, reach, sizeof reach);
     }
-    if (isBright && material->isSimple) own = lookAt(chip, &material->bright);
-    chip->triangles[number] = (Triangle){ number * 3, own, a->z + b->z + c->z };
+    chip->triangles[number] = (Triangle){ number * 3, lookOf(chip, material, isBright && material->isSimple, reach[0] > -1e8f, added != 0), a->z + b->z + c->z };
 }
 
 static void setLook(PowerVR *chip, Dreamcast *machine, Material *material, const int area[4], int isSorted, int isSecond) {
@@ -415,21 +440,17 @@ static void setLook(PowerVR *chip, Dreamcast *machine, Material *material, const
     int hasLevels = material->isTextured && chip->drawing & PvrDistant && hasSmaller(material->tcw), isRich = hasFog || hasBumps;
     material->isSimple = isDarker && !isRich && (!material->isTextured || tsp >> 6 & 1);        // the color times the texture
     chip->isOpaque = 0;
-    Look look = { stateOf(chip, material->kind, material->isp, tsp, (int)isSorting, hasLevels, isRich, material->isSimple ? CanBeDarker : shadow), 0, material->isTextured ? textureOf(chip, machine, tsp, material->tcw) : chip->white, { area[0], area[1], area[2], area[3] } };
-    if (isDarker) {
-        material->bright = look;
-        material->bright.state = stateOf(chip, material->kind, material->isp, tsp, 0, hasLevels, isRich, CanBeShaded);
-        material->bright.shaded = stateOf(chip, material->kind, material->isp, tsp, 0, hasLevels, 1, IsShaded);
-        if (!material->isSimple) look = material->bright;
-    }
-    material->look = lookAt(chip, &look);
+    material->look = (Look){ 0, 0, material->isTextured ? textureOf(chip, machine, tsp, material->tcw) : chip->white, { area[0], area[1], area[2], area[3] } };
+    material->hasLevels = hasLevels; material->isSorting = (int)isSorting; material->isRich = isRich; material->shadow = shadow; material->isDarker = isDarker;
+    material->needs = (material->isTextured ? (tsp >> 6 & 3) | (tsp >> 19 & 1 || chip->isOpaque ? NeedsSolid : 0) : 4) | (material->kind == PunchThrough ? NeedsKind : 0) | (isSorting ? NeedsSorting : 0);
+    memset(material->looks, 0xFF, sizeof material->looks);
     material->how[0] = (uint8_t)((material->isTextured ? tsp >> 6 & 3 : 3) + (hasBumps ? 4 : 0));
     material->how[1] = tsp >> 19 & 1 || chip->isOpaque ? 0 : 255;
     material->how[2] = material->kind == PunchThrough ? (uint8_t)((GRAPHICS(0x5F811C) & 255) ? GRAPHICS(0x5F811C) & 255 : 1) : 0;
     material->how[3] = (uint8_t)(!hasFog ? 0 : fog == 0 ? 2 : fog);
 }
 
-static void addSprite(PowerVR *chip, const Material *material, const uint32_t w[16], uint32_t color, uint32_t offset) {
+static void addSprite(PowerVR *chip, Material *material, const uint32_t w[16], uint32_t color, uint32_t offset) {
     Point p[4];
     for (int index = 0; index < 3; index++) p[index] = (Point){ number(w[1 + index * 3]), number(w[2 + index * 3]), number(w[3 + index * 3]), halfNumber(w[13 + index] >> 16), halfNumber(w[13 + index] & 0xFFFF), color, offset };
     // The fourth lies in the plane of the others.
@@ -783,6 +804,21 @@ static void castShadows(PowerVR *chip, const Dreamcast *machine, const Frame *fr
     drawTriangles(chip, frame, chip->starts[Second], chip->starts[Second] + chip->counts[Second], across, down);
 }
 
+// A GPU's code for a program is made when something is first drawn with it, which can take longer than a picture has. So the usual ones have one triangle without
+// a size each, one in a picture, while the first pictures are shown.
+static void warmUp(PowerVR *chip, const Frame *frame) {
+    uint32_t number = chip->picture - 1, first;
+    if (number >= 28) return;
+    int kind = number < 8 ? Opaque : Transparent;
+    uint32_t bits = kind == Opaque ? number | 8 : number - 8, needs = number >= 24 ? (number - 24 < 2 ? 4 : 2) : (bits & 1 ? 3 : 1) | (bits & 8 ? NeedsSolid : 0);
+    needs |= (bits & 2 ? NeedsOffset : 0) | (bits & 4 && number < 24 ? NeedsEnds : 0) | (kind == Transparent ? NeedsSorting : 0);
+    Corner *to = f3Stream(chip->space, 3, sizeof *to, &first);
+    if (!to) return;
+    for (int index = 0; index < 3; index++) to[index] = (Corner){ .x = -10, .y = -10, .z = 1, .depth = 0.5f };
+    F3Draw draw = { .state = stateOf(chip, kind, 6u << 29, kind == Opaque ? 1u << 29 : 4u << 29 | 5u << 26, 0, 0, 0, NoShadow, needs), .streams = { F3StreamBuffer }, .first = first, .count = 3, .textures = { chip->white, chip->fogs }, .blocks = { frame } };
+    f3Draw(chip->space, &draw);
+}
+
 static void setColor(float to[4], uint32_t color) { to[0] = (float)(color >> 16 & 255) / 255; to[1] = (float)(color >> 8 & 255) / 255; to[2] = (float)(color & 255) / 255; }
 static void setFrame(PowerVR *chip, const Dreamcast *machine, const Aside *aside, Frame *frame) {
     uint32_t density = GRAPHICS(0x5F80B8);
@@ -841,6 +877,7 @@ void pvrDraw(Dreamcast *machine, void *context) {
     setDepths(chip);
     f3Target(chip->space, &(F3Target){ .color = aside ? aside->colors[!aside->front] : isApart ? chip->drawn : 0, .depthTexture = aside ? aside->depth : isApart ? chip->drawnDepth : 0, .clears = F3ClearColor | F3ClearDepth | F3ClearStencil, .clearColor = { (float)(color >> 16 & 255) / 255, (float)(color >> 8 & 255) / 255, (float)(color & 255) / 255, aside ? (float)(color >> 24) / 255 : 1 }, .depth = 1 });
     drawTriangles(chip, &frame, 0, chip->starts[Transparent], across, down);
+    warmUp(chip, &frame);
     if (chip->counts[Volumes]) castShadows(chip, machine, &frame, across, down);
     if (layers > 1) f3Sort(chip->space, layers);
     drawTriangles(chip, &frame, chip->starts[Transparent], chip->starts[Transparent] + chip->counts[Transparent], across, down);
