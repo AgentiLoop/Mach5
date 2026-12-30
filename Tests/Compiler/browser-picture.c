@@ -49,15 +49,45 @@ int main(void) {
     // Pixels ready for WindowChanged must also stay intact before it is sent.
     requests = 0;
     shown.isStale = 1;
+    arrived = (Rectangle){ 0, TOOLBAR_HEIGHT, 640, 100 };
     hearPage(&ready);
     CHECK(requests == 0 && isPictureReady);
-    shown.awaitsShown = 1;
+    shown.awaitsShown = 0;
     takeNext(&shown); // an older WindowShown must not release these newer pixels
     CHECK(requests == 0 && isPictureReady);
+    arrived = (Rectangle){ 0, 0, 0, 0 };
     shown.isStale = 0;
-    shown.awaitsShown = 0;
     takeNext(&shown);
     CHECK(requests == 1 && !isPictureReady);
+
+    // A full redraw must finish before another page picture is requested.
+    requests = 0;
+    shown.isStale = shown.needsEverything = 1;
+    hearPage(&ready);
+    CHECK(requests == 0 && isPictureReady);
+    takeNext(&shown);
+    CHECK(requests == 0 && isPictureReady);
+    shown.needsEverything = 0;
+    shown.isStale = 0;
+    takeNext(&shown);
+    CHECK(requests == 1 && !isPictureReady);
+
+    // Toolbar-only animation must not starve the page at either message gate.
+    requests = 0;
+    for (int turn = 0; turn < 20; turn++) {
+        shown.isStale = 1;
+        hearPage(&ready);
+        CHECK(requests == turn * 2 + 1 && !isPictureReady);
+        shown.awaitsShown = 1;
+        hearPage(&ready);
+        CHECK(requests == turn * 2 + 1 && isPictureReady);
+        shown.awaitsShown = 0;
+        takeNext(&shown);
+        CHECK(requests == turn * 2 + 2 && !isPictureReady);
+        takeNext(&shown);
+        CHECK(requests == turn * 2 + 2);
+    }
+    shown.isStale = 0;
 
     // The existing spare-buffer pipeline can draw while the prior share is shown.
     requests = 0;
