@@ -849,11 +849,16 @@ typedef struct {
 // publishes frames on the browser thread before returning ready >= 2. Close cancels a job and
 // detaches it from the node; worker cleanup must not retain the node or document afterwards.
 // A missing callback means unsupported. No codec capability is implied by this interface.
-enum ScriptVideoOperation { ScriptVideoOpen = 1, ScriptVideoPoll, ScriptVideoPlay, ScriptVideoPause, ScriptVideoClose };
+// OpenStream starts empty. Append copies only state.consumed bytes (zero means retry later);
+// the caller retains the suffix. Finish marks EOF after accepted input; Poll reports validation
+// failures asynchronously. These operations do not wait for parsing, decoding or presentation.
+enum ScriptVideoOperation { ScriptVideoOpen = 1, ScriptVideoPoll, ScriptVideoPlay, ScriptVideoPause, ScriptVideoClose,
+    ScriptVideoOpenStream, ScriptVideoAppend, ScriptVideoFinish };
 typedef struct {
     double position, duration;
     uint32_t width, height;
     int ready, paused, ended, error; // ready: 0..4, error: media error code 1..4 or zero
+    size_t consumed;                // Append only: exact copied prefix, never more than length
 } ScriptVideoState;
 
 // What scripts can have done outside of their document.
