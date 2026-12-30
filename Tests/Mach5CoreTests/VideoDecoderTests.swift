@@ -890,6 +890,9 @@ final class VideoDecoderTests: DesktopTestCase {
         try FileManager.default.removeItem(at: webpage)
         try FileManager.default.copyItem(at: build.appendingPathComponent("Programs/webpage"), to: webpage)
         let home = root.appendingPathComponent("Home")
+        XCTAssertEqual(try start(build.appendingPathComponent("cc"), ["-I", project.appendingPathComponent("X51/Shared").path,
+            "-I", project.appendingPathComponent("X51/Toolkit").path, "-o", home.appendingPathComponent("browser-picture").path,
+            project.appendingPathComponent("Tests/Compiler/browser-picture.c").path]), "")
         let compiled = try start(build.appendingPathComponent("cc"), ["-I", project.appendingPathComponent("X51/Shared").path,
             "-I", project.appendingPathComponent("X51/Web").path, "-o", home.appendingPathComponent("video").path,
             project.appendingPathComponent("Tests/Compiler/video.c").path])
@@ -975,7 +978,9 @@ final class VideoDecoderTests: DesktopTestCase {
         let disk = folder.appendingPathComponent("X51.img")
         _ = try start(program, ["create-volume", "--from", root.path, "--image", disk.path])
         let output = try start(program, ["run", "--rom", build.appendingPathComponent("BootROM.bin").path, "--disk", disk.path,
-            "--seconds", "60", "--type", "cd /Home; ./video h264 h264.mp4; echo h264 $?; ./video hevc hevc.mp4; echo hevc $?; ./video h264 h264-fragmented.mp4; echo fragmented-h264 $?; ./video hevc hevc-fragmented.mp4; echo fragmented-hevc $?; ./mp4 h264.mp4 h264 h264-demux && ./video h264-demux; echo mp4-h264 $?; ./mp4 hevc.mp4 hevc hevc-demux && ./video hevc-demux; echo mp4-hevc $?; webpage -t \(address)/h264.html; webpage -t \(address)/hevc.html; shutdown\\n", "--processors", "1"])
+            "--seconds", "60", "--type", "cd /Home; ./browser-picture; echo browser-picture $?; ./video h264 h264.mp4; echo h264 $?; ./video hevc hevc.mp4; echo hevc $?; ./video h264 h264-fragmented.mp4; echo fragmented-h264 $?; ./video hevc hevc-fragmented.mp4; echo fragmented-hevc $?; ./mp4 h264.mp4 h264 h264-demux && ./video h264-demux; echo mp4-h264 $?; ./mp4 hevc.mp4 hevc hevc-demux && ./video hevc-demux; echo mp4-hevc $?; webpage -t \(address)/h264.html; webpage -t \(address)/hevc.html; shutdown\\n", "--processors", "1"])
+        XCTAssertTrue(output.contains("\nbrowser-picture 0\n"), output)
+        XCTAssertEqual(output.components(separatedBy: "browser picture: single-share ownership, coalescing, pending redraw, spare pipeline OK").count, 2, output)
         XCTAssertFalse(output.contains("panic") || output.contains("video failed") || output.contains("mp4 failed"), output)
         for name in ["h264", "hevc"] { XCTAssertTrue(output.contains("browser \(name): playback, fragmented replacement, close OK"), output) }
         for name in ["h264", "hevc", "fragmented-h264", "fragmented-hevc", "mp4-h264", "mp4-hevc"] { XCTAssertTrue(output.contains("\n\(name) 0\n"), output) }
