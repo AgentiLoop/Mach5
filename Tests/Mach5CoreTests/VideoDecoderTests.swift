@@ -188,6 +188,135 @@ final class VideoDecoderTests: XCTestCase {
         XCTAssertEqual(Array(UnsafeRawBufferPointer(start: work + commandBytes, count: expected.count)), expected)
         XCTAssertEqual(facet.failureCount, 0)
     }
+    func testFacetVideoTransfers() throws {
+        XCTAssertEqual(MemoryLayout<FacetTransferCommand>.size, 40)
+        let sample = try XCTUnwrap(try samples(count: 1).first)
+        let decoder = try VideoDecoder(format: XCTUnwrap(CMSampleBufferGetFormatDescription(sample)), allowSoftwareFallback: false)
+        defer { decoder.close() }
+        XCTAssertTrue(try decoder.submit(sample))
+        try decoder.finish()
+        let frame = try XCTUnwrap(decoder.takeFrame())
+        let bus = try MemoryBus(ramSize: 1 << 20, rom: [UInt8](repeating: 0, count: MemoryBus.romSize))
+        bus.isLittleEndian = true
+        let facet = Facet(bus: bus)
+        defer { facet.reset() }
+        let request = UnsafeMutableRawPointer(bus.ramPointer + 256)
+        let work = UnsafeMutableRawBufferPointer(start: bus.ramPointer + 16384, count: 32768)
+        func run(_ bytes: UInt32, context: UInt32 = 1, later: UInt32 = 0, failed: UInt32 = 0) throws {
+            let words: [UInt32] = [16384, UInt32(work.count), bytes, 0, 0, context, 1, 0, later, 0, 0]
+            for (index, word) in words.enumerated() { request.storeBytes(of: word.littleEndian, toByteOffset: index * 4, as: UInt32.self) }
+            let finished = expectation(description: "video transfer")
+            facet.onDone = { finished.fulfill() }
+            facet.writeRegister(0x10, 256)
+            guard XCTWaiter.wait(for: [finished], timeout: 10) == .completed else {
+                XCTFail("video transfer did not finish")
+                throw VideoDecoder.Failure(status: kVTInvalidSessionErr)
+            }
+            facet.settle(); facet.onDone = {}
+            XCTAssertFalse(facet.isBusy)
+            XCTAssertEqual(request.load(fromByteOffset: 24, as: UInt32.self), 0)
+            XCTAssertEqual(request.load(fromByteOffset: 28, as: UInt32.self), failed)
+            facet.writeRegister(0x1C, 0)
+        }
+        @discardableResult func send(_ operation: FacetTransferOperation, name: UInt32 = 7, token: [UInt32] = [0, 0, 0, 0],
+                                    context: UInt32 = 1, later: UInt32 = 0, failed: UInt32 = 0, bytes: UInt32 = 40,
+                                    change: ((inout FacetTransferCommand) -> Void)? = nil) throws -> [UInt32] {
+            work.initializeMemory(as: UInt8.self, repeating: 0xA5)
+            var command = FacetTransferCommand()
+            command.command = FacetTransfer.rawValue; command.wordCount = 10
+            command.operation = operation.rawValue; command.name = name
+            command.token = (token[0], token[1], token[2], token[3])
+            command.replyPlace = operation == FacetTransferExport ? 64 : 0
+            change?(&command)
+            work.storeBytes(of: command, as: FacetTransferCommand.self)
+            try run(bytes, context: context, later: later, failed: failed)
+            if failed != 0 || operation != FacetTransferExport {
+                XCTAssertTrue(work[64..<80].allSatisfy { $0 == 0xA5 })
+                return []
+            }
+            let handle = (0..<4).map { work.load(fromByteOffset: 64 + $0 * 4, as: UInt32.self) }
+            XCTAssertFalse(handle.allSatisfy { $0 == 0 })
+            return handle
+        }
+        func read(_ context: UInt32, name: UInt32 = 7, failed: UInt32 = 0) throws -> [UInt8] {
+            work.initializeMemory(as: UInt8.self, repeating: 0xA5)
+            var command = FacetTexelsCommand()
+            command.command = FacetTakeTexels.rawValue; command.wordCount = 8
+            command.name = name; command.rowCount = 64; command.place = 128
+            work.storeBytes(of: command, as: FacetTexelsCommand.self)
+            try run(32, context: context, failed: failed)
+            return Array(work[128..<128 + 64 * 64 * 4])
+        }
+        func put(_ name: UInt32 = 7) {
+            XCTAssertTrue(facet.importVideo(frame, context: 1, name: name, matrix: .bt709))
+        }
+        try run(0)
+        put()
+        let expected = try read(1)
+        for change: (inout FacetTransferCommand) -> Void in [
+            { $0.wordCount = 9 }, { $0.reserved = 1 }, { $0.replyPlace = 65 },
+            { $0.replyPlace = 0 }, { $0.replyPlace = 32 }, { $0.replyPlace = 32760 },
+            { $0.replyPlace = UInt32.max }, { $0.token.0 = 1 }, { $0.name = 0 }, { $0.operation = 99 }
+        ] { try send(FacetTransferExport, failed: 1, change: change) }
+        for bytes: UInt32 in [4, 36, 44] { try send(FacetTransferExport, failed: 1, bytes: bytes) }
+        try send(FacetTransferExport, later: 1, failed: 1)
+        XCTAssertEqual(try read(1), expected)
+        let first = try send(FacetTransferExport)
+        try send(FacetTransferExport, failed: 1)
+        _ = try read(1, failed: 1)
+        try send(FacetTransferAdopt, token: [0, 0, 0, 0], context: 2, failed: 1)
+        try send(FacetTransferAdopt, name: 0, token: first, context: 2, failed: 1)
+        try send(FacetTransferAdopt, token: first, context: 2, failed: 1, change: { $0.replyPlace = 64 })
+        try send(FacetTransferAdopt, token: first, context: 2)
+        try send(FacetTransferAdopt, name: 8, token: first, context: 2, failed: 1)
+        try send(FacetTransferDiscard, name: 0, token: first, failed: 1)
+        XCTAssertEqual(try read(2), expected)
+        put()
+        let second = try send(FacetTransferExport)
+        try send(FacetTransferAdopt, token: second, context: 2, failed: 1)
+        try send(FacetTransferAdopt, name: 8, token: second, context: 2)
+        put()
+        let discarded = try send(FacetTransferExport)
+        try send(FacetTransferDiscard, name: 7, token: discarded, failed: 1)
+        try send(FacetTransferDiscard, name: 0, token: discarded, failed: 1, change: { $0.replyPlace = 64 })
+        try send(FacetTransferDiscard, name: 0, token: discarded)
+        try send(FacetTransferDiscard, name: 0, token: discarded, failed: 1)
+        try send(FacetTransferAdopt, token: discarded, context: 3, failed: 1)
+        put()
+        let revoked = try send(FacetTransferExport)
+        facet.writeRegister(0x18, 1)
+        try send(FacetTransferAdopt, token: revoked, context: 3, failed: 1)
+        XCTAssertEqual(try read(2), expected)
+        XCTAssertEqual(try read(2, name: 8), expected)
+        try run(0)
+        var handles: [[UInt32]] = []
+        for _ in 0..<32 {
+            put()
+            handles.append(try send(FacetTransferExport))
+        }
+        XCTAssertEqual(Set(handles).count, 32)
+        put()
+        try send(FacetTransferExport, failed: 1)
+        XCTAssertEqual(try read(1), expected)
+        try send(FacetTransferDiscard, name: 0, token: handles.removeLast())
+        handles.append(try send(FacetTransferExport))
+        facet.reset()
+        for handle in handles { try send(FacetTransferAdopt, token: handle, context: 3, failed: 1) }
+        _ = try read(2, failed: 1)
+        try run(0)
+        put()
+        let afterReset = try send(FacetTransferExport)
+        try send(FacetTransferAdopt, token: afterReset, context: 2)
+        XCTAssertEqual(try read(2), expected)
+        var ordinary = FacetTextureCommand()
+        ordinary.command = FacetMakeTexture.rawValue; ordinary.wordCount = UInt32(MemoryLayout<FacetTextureCommand>.size / 4)
+        ordinary.name = 9; ordinary.format = FacetBytes.rawValue
+        ordinary.width = 64; ordinary.height = 64; ordinary.depth = 1; ordinary.levels = 1; ordinary.samples = 1
+        work.storeBytes(of: ordinary, as: FacetTextureCommand.self)
+        try run(UInt32(MemoryLayout<FacetTextureCommand>.size))
+        try send(FacetTransferExport, name: 9, failed: 1)
+    }
+
     func testFacetVideoServiceRoutingAndLifecycle() throws {
         XCTAssertEqual(MemoryLayout<FacetVideoCommand>.size, 40)
         XCTAssertEqual(MemoryLayout<FacetVideoReply>.size, Int(FACET_VIDEO_REPLY_BYTES))
