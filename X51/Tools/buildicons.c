@@ -162,6 +162,27 @@ static void drawDcast(void) { // the white console from the front and above, wit
     }
 }
 
+static void drawPS2(void) { // the black console standing on its foot, its ribbed side towards the light
+    tile(0x5C8DFF, 0x14207A);
+    box(11, 50, 42, 7, 3.5, paint(0x040823, 0.5), paint(0x040823, 0.5));
+    box(13, 48, 38, 6, 2.5, paint(0x4A9BFF, 1), paint(0x2A62E0, 1));                   // the foot
+    polygon(paint(0x39404F, 1), paint(0x171B25, 1), 4, 31, 9, 48, 12, 48, 47, 31, 50);  // the side
+    for (int rib = 0; rib < 4; rib++) {
+        double x = 34.4 + rib * 3.6, in = (x - 31) * 3 / 17;
+        line(x, 12.5 + in, x, 46.5 - in, 1.5, paint(0x090B11, 1));
+    }
+    box(15, 9, 17, 41, 1.6, paint(0x232936, 1), paint(0x0B0D13, 1));                    // the front
+    box(15, 9, 1.2, 41, 0.6, paint(0x8A97AE, 1), paint(0x39424F, 1));
+    box(18.4, 12.5, 4.2, 25, 1, paint(0x05070B, 1), paint(0x05070B, 1));                // where the disc goes in
+    box(20, 13.8, 1, 22.4, 0.5, paint(0x4B566A, 1), paint(0x4B566A, 1));
+    box(25.6, 12.5, 4, 12, 1, paint(0x3E4859, 1), paint(0x3E4859, 1));                  // two places for controllers, and for cards
+    box(25.6, 26, 4, 12, 1, paint(0x3E4859, 1), paint(0x3E4859, 1));
+    box(26.8, 14, 1.6, 9, 0.8, paint(0x05070B, 1), paint(0x05070B, 1));
+    box(26.8, 27.5, 1.6, 9, 0.8, paint(0x05070B, 1), paint(0x05070B, 1));
+    ring(20.5, 44, 1.3, 2.6, 0, paint(0x5DF0A0, 1));                                    // it is on
+    ring(27.6, 44, 1.3, 2.6, 0, paint(0x63B4FF, 1));
+}
+
 static void drawPower(void) {
     tile(0xE5383B, 0x8E0F1C);
     ring(32, 32, 14, 4.6, 0.62, paint(0xFFFFFF, 1));
@@ -285,7 +306,7 @@ static const struct { const char *name; void (*draw)(void); } icons[] = {
     { "Browser", drawBrowser }, { "StrataSphere", drawStrataSphere }, { "Editor", drawEditor }, { "Settings", drawSettings },
     { "Folder", drawFolder }, { "Layer", drawLayer }, { "Document", drawDocument },
     { "Basket", drawEmptyBasket }, { "FullBasket", drawFullBasket },
-    { "Terminal", drawTerminal }, { "Clock", drawClock }, { "Monitor", drawMonitor }, { "Arcade", drawArcade }, { "GameChanger", drawGameChanger }, { "VCS", drawVCS }, { "Dcast", drawDcast }, { "Power", drawPower }, { "Program", drawProgram }
+    { "Terminal", drawTerminal }, { "Clock", drawClock }, { "Monitor", drawMonitor }, { "Arcade", drawArcade }, { "GameChanger", drawGameChanger }, { "VCS", drawVCS }, { "Dcast", drawDcast }, { "PS2", drawPS2 }, { "Power", drawPower }, { "Program", drawProgram }
 };
 
 static void putWord(FILE *file, uint32_t word) { for (int shift = 24; shift >= 0; shift -= 8) fputc(word >> shift & 255, file); }
