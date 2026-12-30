@@ -335,6 +335,23 @@ int showOnCard(Gl *gl, uint32_t *pixels, int width, int height) {
     return 1;
 }
 
+int takeCardPicture(uint32_t name, uint32_t *pixels, int width, int height) {
+    if (!name || !pixels || width < 1 || height < 1 || !hasCard() || cardHost->isDirect) return 0;
+    size_t row = (size_t)width * 4;
+    if (cardHost->size <= COMMAND_ROOM + 64 || row > cardHost->size - COMMAND_ROOM - 64) return 0;
+    int most = (int)((cardHost->size - COMMAND_ROOM - 64) / row);
+    for (int first = 0, count; first < height; first += count) {
+        count = height - first < most ? height - first : most;
+        FacetPictureCommand command = { .name = name, .isWeakened = 1, .width = (uint32_t)width, .height = (uint32_t)height, .firstRow = (uint32_t)first, .rowCount = (uint32_t)count };
+        if (!makeRoom(sizeof command, row * (size_t)count + 16)) return 0;
+        uint32_t place = command.place = take(row * (size_t)count, 16);
+        ADD(command, FacetTakePicture);
+        if (!flushCard()) return 0;
+        memcpy(pixels + (size_t)first * (size_t)width, cardHost->memory + place, row * (size_t)count);
+    }
+    return 1;
+}
+
 int showStraight(Gl *gl) {
     uint32_t width = (uint32_t)gl->color.width, height = (uint32_t)gl->color.height;
     if (!gl->color.isOnCard || gl->hasAlpha || !hasCard() || !cardHost->isDirect) return 0;
