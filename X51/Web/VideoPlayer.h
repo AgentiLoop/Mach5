@@ -14,12 +14,15 @@
 typedef struct { int64_t time; uint32_t sample; } VideoOrder;
 typedef struct {
     Mp4Video *movie;
+    Mp4Stream stream;
+    int streaming, inputEnded, reanchor;
     VideoOrder *order;
     uint8_t *packet, *memory;
     int descriptor, paused, ended, failed, opened, drained;
     uint32_t share, room, session, firstTexture, matrix, packetRoom;
     uint32_t submitted, presented, pending, used, texture, backend;
     struct { int ready; FacetVideoReply reply; } frames[VIDEO_PLAYER_AHEAD + 1];
+    int64_t presentationEnd;
     double position, anchor, duration;
 } VideoPlayer;
 
@@ -45,59 +48,120 @@ static inline int closeVideoPlayer(VideoPlayer *player) {
         FacetWork work = { player->share, sizeof command, sizeof command, 0, 0, 0, 0 };
         if (write(player->descriptor, &work, sizeof work) != sizeof work || work.failed) ok = 0;
     }
-    closeMp4Video(player->movie); free(player->order); free(player->packet);
+    if (player->streaming) closeMp4Stream(&player->stream);
+    else closeMp4Video(player->movie);
+    free(player->order); free(player->packet);
     memset(player, 0, sizeof *player);
     return ok;
 }
-// The destination must be zero-initialized or closed. Starts paused at media time zero.
-// Rejects duplicate/negative PTS and reorder depth beyond the eight-frame budget, before Open.
-// Configuration retains the parser's hardware-only policy; no implicit software fallback.
-static inline int openVideoPlayer(VideoPlayer *player, const void *bytes, size_t length,
-                                  int descriptor, uint32_t share, void *memory, uint32_t room,
-                                  uint32_t session, uint32_t firstTexture, uint32_t matrix) {
-    if (!player || descriptor < 0 || !share || !memory || room < 128 || room > FACET_LONGEST_WORK ||
-        !session || !firstTexture || firstTexture > UINT32_MAX - VIDEO_PLAYER_AHEAD || (matrix != 601 && matrix != 709)) return 0;
-    *player = (VideoPlayer){ .descriptor = descriptor, .share = share, .memory = memory, .room = room,
-        .session = session, .firstTexture = firstTexture, .matrix = matrix, .paused = 1 };
-    player->movie = openMp4Video(bytes, length);
-    if (!player->movie) goto bad;
+// Validates each complete input before submitting any of its samples. For a stream, the
+// previous fragment has already been presented; presentation intervals must not overlap.
+static inline int prepareVideoPlayerMovie(VideoPlayer *player) {
     Mp4Video *movie = player->movie;
-    player->order = malloc((size_t)movie->count * sizeof *player->order);
-    if (!player->order || movie->configurationBytes > room - 128) goto bad;
+    VideoOrder *order = realloc(player->order, (size_t)movie->count * sizeof *order);
+    if (!order) return 0;
+    player->order = order;
+    if (movie->configurationBytes > player->room - 128) return 0;
     for (uint32_t i = 0; i < movie->count; i++) {
         Mp4Sample *sample = &movie->samples[i];
-        if (sample->presentationTime < 0) goto bad;
+        if (sample->presentationTime < 0 || sample->duration > (uint64_t)(INT64_MAX - sample->presentationTime) ||
+            (player->streaming && sample->presentationTime < player->presentationEnd)) return 0;
         player->order[i] = (VideoOrder){ sample->presentationTime, i };
         uint32_t size = MEDIA_VIDEO_FRAME_BYTES + sample->size;
-        if (size > room - 128) goto bad;
+        if (size > player->room - 128) return 0;
         if (size > player->packetRoom) player->packetRoom = size;
-        double end = ((double)sample->presentationTime + sample->duration) / movie->timescale;
-        if (end > player->duration) player->duration = end;
     }
     qsort(player->order, movie->count, sizeof *player->order, videoOrderCompare);
     uint32_t prefix = 0;
     for (uint32_t i = 0; i < movie->count; i++) {
-        if (i && player->order[i].time == player->order[i - 1].time) goto bad;
+        if (i && player->order[i].time == player->order[i - 1].time) return 0;
         if (player->order[i].sample >= prefix) prefix = player->order[i].sample + 1;
-        if (prefix - i > VIDEO_PLAYER_AHEAD) goto bad;
+        if (prefix - i > VIDEO_PLAYER_AHEAD) return 0;
     }
-    player->packet = malloc(player->packetRoom);
-    if (!player->packet) goto bad;
-    FacetVideoReply reply;
-    if (!videoPlayerRequest(player, FacetVideoOpen, movie->configuration, movie->configurationBytes, 0, &reply) || reply.status != FacetVideoOK) goto bad;
-    player->opened = 1; player->backend = reply.backend;
+    uint8_t *packet = realloc(player->packet, player->packetRoom);
+    if (!packet) return 0;
+    player->packet = packet;
+    if (!player->opened) {
+        FacetVideoReply reply;
+        if (!videoPlayerRequest(player, FacetVideoOpen, movie->configuration, movie->configurationBytes, 0, &reply) || reply.status != FacetVideoOK) return 0;
+        player->opened = 1; player->backend = reply.backend;
+    }
+    for (uint32_t i = 0; i < movie->count; i++) {
+        Mp4Sample *sample = &movie->samples[i];
+        int64_t end = sample->presentationTime + sample->duration;
+        if (end > player->presentationEnd) player->presentationEnd = end;
+    }
+    player->duration = (double)player->presentationEnd / movie->timescale;
+    player->submitted = player->presented = player->pending = 0;
+    player->drained = 0;
+    player->reanchor = player->streaming;
     return 1;
-bad:
+}
+// The destination must be zero-initialized or closed. Starts paused at media time zero.
+// A streaming player opens its decoder only when its first complete fragment is appended.
+static inline int initializeVideoPlayer(VideoPlayer *player, int descriptor, uint32_t share,
+                                       void *memory, uint32_t room, uint32_t session,
+                                       uint32_t firstTexture, uint32_t matrix) {
+    if (!player || descriptor < 0 || !share || !memory || room < 128 || room > FACET_LONGEST_WORK ||
+        !session || !firstTexture || firstTexture > UINT32_MAX - VIDEO_PLAYER_AHEAD || (matrix != 601 && matrix != 709)) return 0;
+    *player = (VideoPlayer){ .descriptor = descriptor, .share = share, .memory = memory, .room = room,
+        .session = session, .firstTexture = firstTexture, .matrix = matrix, .paused = 1 };
+    return 1;
+}
+// Configuration retains the parser's hardware-only policy; no implicit software fallback.
+static inline int openVideoPlayer(VideoPlayer *player, const void *bytes, size_t length,
+                                  int descriptor, uint32_t share, void *memory, uint32_t room,
+                                  uint32_t session, uint32_t firstTexture, uint32_t matrix) {
+    if (!initializeVideoPlayer(player, descriptor, share, memory, room, session, firstTexture, matrix)) return 0;
+    player->movie = openMp4Video(bytes, length);
+    if (player->movie && prepareVideoPlayerMovie(player)) return 1;
     closeVideoPlayer(player);
     return 0;
 }
+static inline int openStreamingVideoPlayer(VideoPlayer *player, int descriptor, uint32_t share,
+                                          void *memory, uint32_t room, uint32_t session,
+                                          uint32_t firstTexture, uint32_t matrix) {
+    if (!initializeVideoPlayer(player, descriptor, share, memory, room, session, firstTexture, matrix)) return 0;
+    player->streaming = 1;
+    return 1;
+}
+// Worker-thread only, serialized with step/close. -1: terminal failure, 0: more bytes needed,
+// 1: fragment ready or backpressured. Retain the unconsumed suffix; no caller bytes are borrowed.
+// One fragment is retained until its frames have been presented, with the last texture kept
+// visible during input starvation. Drain flushes decoder output at each fragment boundary,
+// but the decoder session stays open for the next fragment.
+static inline int appendVideoPlayer(VideoPlayer *player, const void *bytes, size_t length, size_t *consumed) {
+    *consumed = 0;
+    if (!player || !player->streaming || player->failed || player->inputEnded) return -1;
+    if (player->movie) return 1;
+    int state = appendMp4Stream(&player->stream, bytes, length, consumed);
+    if (state < 0) goto bad;
+    if (state == 1) {
+        player->movie = player->stream.fragment;
+        if (!prepareVideoPlayerMovie(player)) goto bad;
+    }
+    return state;
+ bad:
+    player->failed = 1;
+    return -1;
+}
+// 0: present the pending fragment first; 1: clean EOF; -1: empty/truncated/failed input.
+static inline int finishVideoPlayerInput(VideoPlayer *player) {
+    if (!player || !player->streaming || player->failed) return -1;
+    int state = finishMp4Stream(&player->stream);
+    if (state < 0) player->failed = 1;
+    if (state == 1) player->inputEnded = 1;
+    return state;
+}
 // now is a finite monotonic clock in seconds, not wall time. Backwards/invalid clocks leave
-// state unchanged. Pause freezes media time, resume excludes the paused wall-clock interval.
+// state unchanged. Pause freezes media time; a newly appended fragment reanchors on the
+// next clock call so time spent waiting for input is not charged to its frames.
 static inline int clockVideoPlayer(VideoPlayer *player, double now) {
-    if (!player || !player->opened || player->failed || !isfinite(now) || now < player->anchor) return 0;
-    if (!player->paused && !player->ended) {
+    if (!player || (!player->opened && !player->streaming) || player->failed || !isfinite(now) || now < player->anchor) return 0;
+    if (!player->paused && !player->ended && !player->reanchor) {
         player->position = fmin(player->duration, player->position + now - player->anchor);
     }
+    player->reanchor = 0;
     player->anchor = now;
     return 1;
 }
@@ -118,6 +182,10 @@ static inline int stepVideoPlayer(VideoPlayer *player, double now) {
     if (!clockVideoPlayer(player, now)) return -1;
     if (player->paused || player->ended) return 0;
     Mp4Video *movie = player->movie;
+    if (!movie) {
+        if (player->inputEnded && player->position >= player->duration) player->ended = 1;
+        return 0;
+    }
     FacetVideoReply reply;
     for (unsigned turn = 0; turn < VIDEO_PLAYER_AHEAD && player->submitted < movie->count &&
          player->submitted - player->presented < VIDEO_PLAYER_AHEAD; turn++) {
@@ -162,7 +230,12 @@ static inline int stepVideoPlayer(VideoPlayer *player, double now) {
         player->texture = player->firstTexture + slot; player->frames[slot].ready = 0;
         player->presented++; changed = 1;
     }
-    if (player->presented == movie->count && player->position >= player->duration) player->ended = 1;
+    if (player->presented == movie->count && player->position >= player->duration) {
+        if (player->streaming) {
+            releaseMp4StreamFragment(&player->stream);
+            player->movie = NULL;
+        } else player->ended = 1;
+    }
     return changed;
 bad:
     player->failed = 1;
