@@ -1,6 +1,7 @@
 // A worker owns its Facet context and movie bytes. The browser holds no decoder locks while
 // work is in flight. A published texture is leased until releaseVideoFrame: the caller must
-// finish compositing it on this context before releasing it. No Document or Node is retained.
+// finish compositing it before releasing it. With a presentation context, takeVideoWorkerFrame
+// instead transfers ownership to the caller. No Document or Node is retained.
 #ifndef WEB_VIDEO_WORKER_H
 #define WEB_VIDEO_WORKER_H
 #include <fcntl.h>
@@ -18,8 +19,8 @@ typedef struct {
     pthread_cond_t changed;
     uint8_t *bytes;
     size_t length;
-    int stopped, wantsPause, leased, descriptor;
-    uint32_t share, previous;
+    int stopped, wantsPause, leased, descriptor, presentation;
+    uint32_t share, previous, destination, ownedTexture;
     double clock;
     uint8_t *memory;
     VideoWorkerState state;
@@ -36,11 +37,20 @@ static inline void clockVideoWorker(VideoWorker *worker) {
 
 static inline void disposeVideoWorker(VideoWorker *worker) {
     if (worker->descriptor >= 0) close(worker->descriptor);
+    if (worker->presentation >= 0) close(worker->presentation);
     if (worker->memory) x51UnmapShare(worker->memory);
     free(worker->bytes);
     pthread_cond_destroy(&worker->changed);
     pthread_mutex_destroy(&worker->mutex);
     free(worker);
+}
+
+// Only the worker uses its command share, including for the presentation context.
+static inline int forgetVideoWorkerTexture(VideoWorker *worker, uint32_t texture) {
+    FacetForgetCommand command = { FacetForgetTexture, sizeof command / 4, texture };
+    memcpy(worker->memory, &command, sizeof command);
+    FacetWork work = { worker->share, sizeof command, sizeof command, 0, 0, 0, 0 };
+    return write(worker->presentation, &work, sizeof work) == sizeof work && !work.failed;
 }
 
 static void *runVideoWorker(void *argument) {
@@ -60,12 +70,22 @@ static void *runVideoWorker(void *argument) {
     }
     worker->previous = x51Milliseconds();
     while (!worker->stopped) {
+        if (worker->ownedTexture && !worker->leased) {
+            uint32_t texture = worker->ownedTexture;
+            worker->ownedTexture = 0;
+            pthread_mutex_unlock(&worker->mutex);
+            int forgotten = forgetVideoWorkerTexture(worker, texture);
+            pthread_mutex_lock(&worker->mutex);
+            if (!forgotten) worker->state.error = 3;
+            continue;
+        }
         if (!opened || worker->state.error || worker->leased || worker->wantsPause || player.ended) {
             pthread_cond_wait(&worker->changed, &worker->mutex);
             continue;
         }
         clockVideoWorker(worker);
         double now = worker->clock;
+        uint32_t destination = worker->destination, adopted = 0;
         pthread_mutex_unlock(&worker->mutex);
         if (player.paused) pauseVideoPlayer(&player, 0, 0);
         int changed = stepVideoPlayer(&player, now);
@@ -73,13 +93,30 @@ static void *runVideoWorker(void *argument) {
             FacetWork wait = { worker->share, 1, 0, 0, 0, 0, 0 };
             if (write(worker->descriptor, &wait, sizeof wait) != sizeof wait || wait.failed) changed = -1;
         }
+        if (changed > 0 && worker->presentation >= 0) {
+            uint32_t token[4] = { 0 };
+            if (!runVideoTransfer(worker->descriptor, worker->share, worker->memory, FACET_LONGEST_WORK,
+                                  FacetTransferExport, player.texture, token)) changed = -1;
+            else {
+                player.used &= ~(1u << (player.texture - player.firstTexture));
+                player.texture = 0;
+                if (runVideoTransfer(worker->presentation, worker->share, worker->memory, FACET_LONGEST_WORK,
+                                     FacetTransferAdopt, destination, token)) adopted = destination;
+                else {
+                    runVideoTransfer(worker->descriptor, worker->share, worker->memory, FACET_LONGEST_WORK,
+                                     FacetTransferDiscard, 0, token);
+                    changed = -1;
+                }
+            }
+        }
         pthread_mutex_lock(&worker->mutex);
+        worker->ownedTexture = adopted;
         worker->state.position = player.position;
         worker->state.paused = worker->wantsPause || player.ended || changed < 0;
         worker->state.ended = player.ended;
         if (changed < 0) worker->state.error = 3;
         else if (changed > 0 && !worker->stopped) {
-            worker->state.texture = player.texture;
+            worker->state.texture = adopted ? adopted : player.texture;
             worker->state.ready = 3;
             worker->leased = 1;
         }
@@ -90,17 +127,22 @@ static void *runVideoWorker(void *argument) {
         }
     }
     pthread_mutex_unlock(&worker->mutex);
+    if (worker->ownedTexture) forgetVideoWorkerTexture(worker, worker->ownedTexture);
     closeVideoPlayer(&player);
     disposeVideoWorker(worker);
     return NULL;
 }
 
-// Copies the fetch result. No decoder or GPU operation occurs on the calling thread.
-static inline VideoWorker *openVideoWorker(const void *bytes, size_t length) {
-    if (!bytes || !length || length > (256u << 20)) return NULL;
+// Copies the fetch result and retains the presentation descriptor. No decoder or GPU operation
+// occurs on the calling thread. destination is an unused name reserved by the presentation owner.
+// presentation -1 and destination 0 select the original worker-context lease interface.
+static inline VideoWorker *openPresentedVideoWorker(const void *bytes, size_t length, int presentation, uint32_t destination) {
+    if (!bytes || !length || length > (256u << 20) || presentation < -1 ||
+        (presentation >= 0 ? !destination : destination != 0)) return NULL;
     VideoWorker *worker = calloc(1, sizeof *worker);
     if (!worker) return NULL;
-    worker->descriptor = -1;
+    worker->descriptor = worker->presentation = -1;
+    worker->destination = destination;
     worker->wantsPause = worker->state.paused = 1;
     worker->length = length;
     worker->bytes = malloc(length);
@@ -108,6 +150,10 @@ static inline VideoWorker *openVideoWorker(const void *bytes, size_t length) {
     memcpy(worker->bytes, bytes, length);
     if (pthread_mutex_init(&worker->mutex, NULL)) { free(worker->bytes); free(worker); return NULL; }
     if (pthread_cond_init(&worker->changed, NULL)) { pthread_mutex_destroy(&worker->mutex); free(worker->bytes); free(worker); return NULL; }
+    if (presentation >= 0) {
+        worker->presentation = dup(presentation);
+        if (worker->presentation < 0) { disposeVideoWorker(worker); return NULL; }
+    }
     pthread_attr_t attributes;
     pthread_t thread;
     if (pthread_attr_init(&attributes)) { disposeVideoWorker(worker); return NULL; }
@@ -117,11 +163,30 @@ static inline VideoWorker *openVideoWorker(const void *bytes, size_t length) {
     if (failed) { disposeVideoWorker(worker); return NULL; }
     return worker;
 }
+static inline VideoWorker *openVideoWorker(const void *bytes, size_t length) {
+    return openPresentedVideoWorker(bytes, length, -1, 0);
+}
 
 // The owner serializes these calls. A lease survives Pause; release it only after GPU use ends.
 static inline VideoWorkerState pollVideoWorker(VideoWorker *worker) {
     pthread_mutex_lock(&worker->mutex);
     VideoWorkerState state = worker->state;
+    pthread_mutex_unlock(&worker->mutex);
+    return state;
+}
+// Takes an adopted frame without a GPU wait. The caller now owns it, even after worker close,
+// and must eventually forget it on the presentation context. nextTexture is another reserved,
+// unused name, distinct from the frame being taken. An invalid name leaves the mailbox alone.
+static inline VideoWorkerState takeVideoWorkerFrame(VideoWorker *worker, uint32_t nextTexture) {
+    pthread_mutex_lock(&worker->mutex);
+    VideoWorkerState state = worker->state;
+    if (worker->presentation >= 0 && worker->leased && nextTexture && nextTexture != state.texture) {
+        worker->ownedTexture = 0;
+        worker->destination = nextTexture;
+        worker->leased = 0;
+        worker->state.texture = 0;
+        pthread_cond_signal(&worker->changed);
+    } else state.texture = 0;
     pthread_mutex_unlock(&worker->mutex);
     return state;
 }
@@ -140,7 +205,8 @@ static inline void releaseVideoFrame(VideoWorker *worker) {
     pthread_cond_signal(&worker->changed);
     pthread_mutex_unlock(&worker->mutex);
 }
-// After detaching the picture and ending its lease, this relinquishes the owner's pointer.
+// After detaching a leased picture, this relinquishes the owner's pointer. Adopted frames still
+// in the mailbox are discarded; frames taken by takeVideoWorkerFrame belong only to the caller.
 // Cleanup is asynchronous; the caller must never touch worker again.
 static inline void closeVideoWorker(VideoWorker *worker) {
     if (!worker) return;
