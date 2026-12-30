@@ -140,7 +140,7 @@ const char *attributeOf(const Node *node, const char *name) {
     return NULL;
 }
 int sendWish(int pipe, const Wish *wish, int isAgain) {
-    assert((expectsFrame ? !wish->sheet : wish->sheet != NULL) && strcmp(wish->from, expectedFrom) == 0);
+    assert((expectsFrame ? !wish->sheet : wish->sheet != NULL || wish->image != NULL) && strcmp(wish->from, expectedFrom) == 0);
     wishesSent++;
     return 1;
 }
@@ -388,9 +388,54 @@ static void testFrames(void) {
     expectsFrame = 0;
     puts("iframe load: parent isolation, redirects, srcdoc, blank, source policy, queueing, retargeting, teardown and failures passed");
 }
+static int ownScriptsDone;
+int areOwnScriptsDone(const Scripts *runtime) { return ownScriptsDone; }
+static void testFramePictures(void) {
+    Image first = { .address = "https://child.test/first.png", .state = ImageWanted };
+    Image second = { .address = "https://child.test/second.png", .state = ImageWanted, .isNeeded = 1 };
+    first.next = &second;
+    Node node = { .name = "img", .image = &first };
+    Item item = { .kind = ItemImage, .node = &node, .y = 20, .height = 10 };
+    Document parent = { 0 }, child = { .images = &first };
+    Frame embedded = { .document = &child, .scripts = (Scripts *)&ownerTokens[1], .height = 150, .started = 42,
+        .page = { .items = &item, .count = 1 }, .address = "https://child.test/frame" };
+    document = &parent;
+    frames = &embedded;
+    expectedFrom = embedded.address;
+    int sent = wishesSent;
+    FILE *file = tmpfile();
+    assert(file);
+    together = 1;
+    fetchers[0] = (Fetcher){ .process = 1, .orders = fileno(file), .answers = fileno(file) };
+    assert(fetchFramePictures(1) == SCRIPT_PATIENCE && wishesSent == sent);
+    ownScriptsDone = 1;
+    assert(fetchFramePictures(0) == -1 && !first.isNeeded && wishesSent == sent);
+    embedded.wantsNavigation = 1;
+    assert(fetchFramePictures(1) == -1 && wishesSent == sent);
+    embedded.wantsNavigation = 0;
+    assert(fetchFramePictures(1) == -1 && wishesSent == sent + 1);
+    assert(first.isNeeded && first.state == ImageLoading && second.state == ImageWanted);
+    assert(loads[0].image == &first && loads[0].document == &child && loads[0].owner == embedded.scripts);
+    assert(fetchFramePictures(1) == -1 && wishesSent == sent + 1);
+    memset(fetchers, 0, sizeof fetchers);
+    endFetchingIn(embedded.scripts);
+    assert(!loads[0].pipe && first.state == ImageWanted && !parent.images);
+    first.isNeeded = second.isNeeded = 0;
+    first.state = second.state = ImageHere;
+    first.state = ImageWanted;
+    item.y = 1000;
+    needPicturesIn(&child, &embedded.page, 0, 150);
+    assert(!first.isNeeded);
+    needPicturesIn(&child, &embedded.page, 900, 150);
+    assert(first.isNeeded);
+    fclose(file);
+    frames = NULL; document = NULL; together = TOGETHER;
+    puts("iframe pictures: child demand, script priority, slot budget, navigation, referrer, ownership and cancellation passed");
+}
 int main(void) {
     testSheets();
     testFrames();
+    testFramePictures();
     testOwners();
     FILE *file = prepare(1, 50000, 1, 0);
     headers();
