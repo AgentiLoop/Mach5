@@ -901,6 +901,11 @@ typedef struct {
     int (*video)(Document *document, Node *node, enum ScriptVideoOperation operation, const uint8_t *bytes, size_t length, ScriptVideoState *state); // 0: failed/unsupported
     void (*pullFetching)(int number);                    // grant one bounded response portion; NULL: whole-response delivery only
     int isSlow;                                         // this computer cannot draw in space in any useful time, so pages are told there is no WebGL
+    // Address-aware hosts take precedence over the callbacks above; the address is the document's, never its <base>.
+    void (*cookiesAt)(const char *address, Buffer *text);
+    void (*takeCookieAt)(const char *address, const char *line);
+    void (*readStoreAt)(const char *address, Buffer *text);
+    void (*writeStoreAt)(const char *address, const char *text, size_t length);
 } ScriptHost;
 
 typedef struct { double x, y; int button, clicks, modifiers; const char *key, *code, *text; double down; Node *other; } ScriptEvent;
