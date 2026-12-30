@@ -182,7 +182,8 @@ static void load(GsDraw *drawer, int number, uint32_t start, uint32_t above, uin
         uint32_t rows = aim->height - y < down ? aim->height - y : down, wide = 64, high = rows;
         int isMixed = drawer->wholes[page] == Mixed;
         static uint32_t texels[64 * 64];
-        for (uint32_t row = 0; row < rows; row++) for (uint32_t column = 0; column < 64; column++) texels[row * 64 + column] = gsColor(aim->format, gsPixel(drawer->gs, aim->at, aim->width, aim->format, x + column, y + row), 0x8000000080ull);
+        gsPixels(drawer->gs, &(GsArea){ aim->at, aim->width, aim->format, (int)x, (int)y, 64, (int)rows }, texels);
+        for (uint32_t index = 0; index < rows * 64; index++) texels[index] = gsColor(aim->format, texels[index], 0x8000000080ull);
         F3Texture from = f3MakeTexture(drawer->space, &(F3TextureDescription){ .width = 64, .height = (int)rows, .format = F3Bytes });
         f3PutTexels(drawer->space, from, 0, 0, 0, (int)rows, texels);
         if (!isAimed) { f3Target(drawer->space, &(F3Target){ .color = aim->color }); isAimed = 1; }

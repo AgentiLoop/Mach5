@@ -11,6 +11,7 @@ void ps2LookAtInterrupts(Ps2 *machine) {
     eeInterrupt(&machine->ee, 1, (machine->dmaStatus & machine->dmaStatus >> 16 & 0x63FF) != 0 || machine->dmaStatus >> 15 & 1);
 }
 void ps2Interrupt(Ps2 *machine, int number) { machine->interrupts |= 1u << number; ps2LookAtInterrupts(machine); }
+static void settleUnit(void *board) { gsFinish(&((Ps2 *)board)->gs); }
 static void drawingInterrupt(void *board) { ps2Interrupt(board, 0); }
 
 static void countOn(Ps2 *machine, int number, uint32_t steps) {
@@ -126,6 +127,7 @@ static void writeWord(Ps2 *machine, uint32_t address, uint32_t value) {
 static uint8_t *otherPlace(Ps2 *machine, uint32_t address) {
     if (address >= 0x11000000 && address < 0x11010000) {
         uint32_t place = address & 0xFFFF;
+        if (place >= 0x8000) gsFinish(&machine->gs);        // the larger unit may be behind
         return machine->vuMemory + (place < 0x4000 ? place & 0xFFF : place < 0x8000 ? 0x1000 + (place & 0xFFF) : place - 0x6000);
     }
     return NULL;
@@ -239,12 +241,12 @@ Ps2 *ps2Open(void) {
     machine->ram = calloc(1, PS2_RAM); machine->iopRam = calloc(1, PS2_IOP_RAM); machine->rom = calloc(1, PS2_ROM); machine->scratch = calloc(1, 65536); machine->vuMemory = calloc(1, 0xA000); machine->card = malloc(PS2_CARD);
     if (!machine->ram || !machine->iopRam || !machine->rom || !machine->scratch || !machine->vuMemory || !machine->card || !gsOpen(&machine->gs) || !spuOpen(&machine->spu)) { ps2Close(machine); return NULL; }
     ps2CardFormat(machine->card);
-    machine->gs.interrupt = drawingInterrupt; machine->gs.board = machine;
+    machine->gs.interrupt = drawingInterrupt; machine->gs.board = machine; machine->gs.unit = ps2UnitWords;
     machine->ee.reads = machine->reads; machine->ee.writes = machine->writes; machine->ee.board = machine;
     machine->ee.read = readBoard; machine->ee.write = writeBoard; machine->ee.isTrue = dmaIsDone; machine->ee.startVu = startSmallVu; machine->ee.watched = LOADER; machine->ee.arrived = startWanted; machine->ee.vu = &machine->vu[0];
     machine->iop.memory = machine->iopRam; machine->iop.board = machine; machine->iop.read = sideRead; machine->iop.write = sideWrite; machine->iop.program = sideProgram;
     Vu *small = &machine->vu[0], *large = &machine->vu[1];
-    small->program = machine->vuMemory; small->memory = machine->vuMemory + 0x1000; small->programMask = small->memoryMask = 0xFFF; small->other = large;
+    small->program = machine->vuMemory; small->memory = machine->vuMemory + 0x1000; small->programMask = small->memoryMask = 0xFFF; small->other = large; small->settle = settleUnit; small->context = machine;
     large->program = machine->vuMemory + 0x2000; large->memory = machine->vuMemory + 0x6000; large->programMask = large->memoryMask = 0x3FFF; large->isVu1 = 1; large->kick = ps2Kick; large->context = machine;
     machine->pads[0] = (Ps2Pad){ 1, 0, 128, 128, 128, 128 };
     return machine;
@@ -269,15 +271,16 @@ int ps2SetMoreRom(Ps2 *machine, int number, const uint8_t *bytes, size_t size) {
     return 1;
 }
 void ps2Reset(Ps2 *machine) {
+    gsFinish(&machine->gs);
     memset(machine->ram, 0, PS2_RAM); memset(machine->iopRam, 0, PS2_IOP_RAM); memset(machine->scratch, 0, 65536); memset(machine->vuMemory, 0, 0xA000);
     mapMemory(machine);
     eeReset(&machine->ee); vuReset(&machine->vu[0]); vuReset(&machine->vu[1]);
-    gsFinish(&machine->gs); gsReset(&machine->gs); memset(machine->gs.display, 0, sizeof machine->gs.display); machine->gs.status = 0;
+    gsReset(&machine->gs); memset(machine->gs.display, 0, sizeof machine->gs.display); machine->gs.status = 0;
     machine->interrupts = machine->interruptMask = machine->dmaControl = machine->dmaStatus = machine->dmaPriority = machine->dmaSkip = machine->dmaRingSize = machine->dmaRing = machine->dmaStall = 0;
     machine->dmaHeld = 0x1201;
     memset(machine->dma, 0, sizeof machine->dma); memset(machine->timers, 0, sizeof machine->timers); machine->timersAt = 0;
     machine->memorySetup = machine->memoryAnswer = machine->memoryDevices = 0;
-    memset(machine->gif, 0, sizeof machine->gif); memset(machine->vif, 0, sizeof machine->vif);
+    memset(machine->gif, 0, sizeof machine->gif); memset(machine->vif, 0, sizeof machine->vif); memset(&machine->behind, 0, sizeof machine->behind); memset(&machine->kicked, 0, sizeof machine->kicked);
     ipuReset(&machine->ipu);
     machine->gifActive = machine->isGifMasked = 0; machine->gifMode = machine->gifControl = 0;
     machine->mainMessage = machine->sideMessage = machine->mainFlags = machine->sideFlags = machine->sifControl = 0;
@@ -296,6 +299,7 @@ static void runSlice(Ps2 *machine, uint64_t until) {
     iopRun(&machine->iop, machine->ee.cycles / 8);
     if (machine->iop.stopped && !machine->ee.stopped) { machine->ee.stopped = machine->iop.stopped; machine->ee.stoppedAt = machine->iop.stoppedAt; }
     sideRun(machine);
+    gsHearSignals(&machine->gs);
     ps2RunDma(machine, PS2_SLICE / 2);
 }
 // From one end of the picture to the next.
@@ -322,6 +326,7 @@ void ps2RunField(Ps2 *machine) {
         if (!(machine->gs.mask >> 10 & 1)) ps2Interrupt(machine, 0);
         for (int number = 0; number < 4; number++) if ((machine->timers[number].mode & 3) == 3) countOn(machine, number, 1);
         sideLine(machine);
+        gsWake(&machine->gs);
     }
     machine->fields++;
 }

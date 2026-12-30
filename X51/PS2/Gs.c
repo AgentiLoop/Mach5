@@ -76,6 +76,40 @@ uint32_t gsPixel(const Gs *gs, uint32_t at, uint32_t width, uint32_t format, uin
     if (layout == Like8) return gs->memory[place & (GS_MEMORY - 1)];
     return gs->memory[place / 2 & (GS_MEMORY - 1)] >> (place & 1) * 4 & 15;
 }
+// Where the pixels of a line are, from x on, up to the end of the page: `places` says it for each from `base` on.
+typedef struct { const uint16_t *places; uint32_t base, count; } Run;
+static Run runOf(int layout, uint32_t at, uint32_t width, uint32_t x, uint32_t y) {
+    uint32_t across = 1u << acrosses[layout], inside = x & (across - 1);
+    const uint16_t *from = &places[layout][(y & ((1u << downs[layout]) - 1)) << acrosses[layout] | inside];
+    return (Run){ from, placeOf(layout, at, width, x, y) - *from, across - inside };
+}
+void gsPixels(const Gs *gs, const GsArea *area, uint32_t *values) {
+    int layout = layoutOf(area->format), isPlain = area->format == Ct32 || area->format == Z32 || area->format == Ct24 || area->format == Z24;
+    uint32_t mask = area->format == Ct24 || area->format == Z24 ? 0xFFFFFF : 0xFFFFFFFF;
+    for (uint32_t row = 0; row < (uint32_t)area->down; row++) for (uint32_t column = 0; column < (uint32_t)area->across;) {
+        uint32_t x = (uint32_t)area->x + column, y = (uint32_t)area->y + row, count = (uint32_t)area->across - column;
+        Run run = runOf(layout, area->at, area->width, x, y);
+        if (count > run.count) count = run.count;
+        if (isPlain) for (uint32_t index = 0; index < count; index++) { uint32_t value; memcpy(&value, gs->memory + ((run.base + run.places[index]) * 4 & (GS_MEMORY - 1)), 4); values[index] = value & mask; }
+        else if (layout > Like32Z && layout < Like8) for (uint32_t index = 0; index < count; index++) { uint16_t value; memcpy(&value, gs->memory + ((run.base + run.places[index]) * 2 & (GS_MEMORY - 1)), 2); values[index] = value; }
+        else if (layout == Like8) for (uint32_t index = 0; index < count; index++) values[index] = gs->memory[(run.base + run.places[index]) & (GS_MEMORY - 1)];
+        else for (uint32_t index = 0; index < count; index++) values[index] = gsPixel(gs, area->at, area->width, area->format, x + index, y);
+        values += count; column += count;
+    }
+}
+// Whole pixels of an image, as far as this line and this page go; how many bytes that were. 0: they come one by one.
+static uint32_t putRun(Gs *gs, uint32_t at, uint32_t width, uint32_t format, uint32_t x, uint32_t y, const uint8_t *bytes, uint32_t most, uint32_t *pixels) {
+    int layout = layoutOf(format), size = format == Ct32 || format == Z32 ? 4 : layout > Like32Z && layout < Like8 ? 2 : layout == Like8 ? 1 : 0;
+    if (!size || x >= 2048) return 0;
+    Run run = runOf(layout, at, width, x, y);
+    uint32_t count = *pixels < run.count ? *pixels : run.count;
+    if (count > most / (uint32_t)size) count = most / (uint32_t)size;
+    if (size == 4) for (uint32_t index = 0; index < count; index++) memcpy(gs->memory + ((run.base + run.places[index]) * 4 & (GS_MEMORY - 1)), bytes + index * 4, 4);
+    else if (size == 2) for (uint32_t index = 0; index < count; index++) memcpy(gs->memory + ((run.base + run.places[index]) * 2 & (GS_MEMORY - 1)), bytes + index * 2, 2);
+    else for (uint32_t index = 0; index < count; index++) gs->memory[(run.base + run.places[index]) & (GS_MEMORY - 1)] = bytes[index];
+    *pixels = count;
+    return count * (uint32_t)size;
+}
 void gsSetPixel(Gs *gs, uint32_t at, uint32_t width, uint32_t format, uint32_t x, uint32_t y, uint32_t value) {
     int layout = layoutOf(format);
     uint32_t place = placeOf(layout, at, width, x, y);
@@ -218,7 +252,12 @@ void gsImage(Gs *gs, const uint8_t *bytes, uint32_t count) {
 #define PUT(value) gsSetPixel(gs, at, width, format, (left + (uint32_t)gs->copyX) & 2047, (top + (uint32_t)gs->copyY) & 2047, value)
     if (bits == 4) { for (uint32_t index = 0; index < count; index++) { PUT(bytes[index] & 15); if (!nextPixel(gs)) return; PUT(bytes[index] >> 4); if (!nextPixel(gs)) return; } return; }
     for (uint32_t index = 0; index < count;) {
-        uint32_t value = 0;
+        uint32_t value = 0, pixels = BITS(gs->copySize, 0, 12) - (uint32_t)gs->copyX, passed = gs->restCount ? 0 : putRun(gs, at, width, format, left + (uint32_t)gs->copyX, (top + (uint32_t)gs->copyY) & 2047, bytes + index, count - index, &pixels);
+        if (passed) {
+            index += passed; gs->copyX += (int)pixels - 1;
+            if (!nextPixel(gs)) return;
+            continue;
+        }
         if (gs->restCount || count - index < size) {
             gs->rest[gs->restCount++] = bytes[index++];
             if (gs->restCount < size) continue;
@@ -390,4 +429,4 @@ int gsOpen(Gs *gs) {
     gsReset(gs);
     return 1;
 }
-void gsClose(Gs *gs) { gsStopThread(gs); free(gs->memory); gs->memory = NULL; }
+void gsClose(Gs *gs) { gsStopThreads(gs); free(gs->memory); gs->memory = NULL; }

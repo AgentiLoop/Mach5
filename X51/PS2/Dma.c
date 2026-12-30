@@ -8,20 +8,21 @@ static int isReady(const Ps2 *machine, int path) {
     if (machine->gifActive) return machine->gifActive == path || path == 1;
     return path != 3 || !(machine->isGifMasked || machine->gifMode & 1);
 }
-uint32_t ps2Gif(Ps2 *machine, int path, const uint8_t *quads, uint32_t count) {
-    GifPath *one = &machine->gif[path - 1];
+// one: how far the path's packet is. isKicked: it is the vector unit's, which has its turn when it likes, and may be another thread.
+static uint32_t takeQuads(Ps2 *machine, GifPath *one, int path, int isKicked, const uint8_t *quads, uint32_t count) {
     Gs *gs = &machine->gs;
+    void (*send)(Gs *, const GsRecord *, const uint8_t *) = isKicked ? gsPass : gsDo;
     uint32_t used = 0;
     while (used < count) {
-        if (!isReady(machine, path)) return used;
+        if (!isKicked && !isReady(machine, path)) return used;
         uint64_t quad[2];
         memcpy(quad, quads + used * 16, 16);
         if (!one->left) {
             used++;
             one->left = quad[0] & 0x7FFF; one->isLast = quad[0] >> 15 & 1; one->way = quad[0] >> 58 & 3;
             one->nameCount = quad[0] >> 60 ? (uint32_t)(quad[0] >> 60) : 16; one->names = quad[1]; one->name = 0;
-            machine->gifActive = path;
-            if (one->left) gsDo(gs, &(GsRecord){ .kind = GsStart, .value = quad[0] >> 46 & 1 && one->way == 0 ? (quad[0] >> 47 & 0x7FF) | 1ull << 63 : 0 }, NULL);
+            if (!isKicked) machine->gifActive = path;
+            if (one->left) send(gs, &(GsRecord){ .kind = GsStart, .value = quad[0] >> 46 & 1 && one->way == 0 ? (quad[0] >> 47 & 0x7FF) | 1ull << 63 : 0 }, NULL);
         } else {
             // As much as there is of it, in one piece.
             uint64_t registers = (uint64_t)one->left * one->nameCount - one->name, wanted = one->way == 0 ? registers : one->way == 1 ? (registers + 1) / 2 : one->left;
@@ -33,49 +34,55 @@ uint32_t ps2Gif(Ps2 *machine, int path, const uint8_t *quads, uint32_t count) {
                 uint64_t passed = one->way == 0 ? some : some * 2 < registers ? some * 2 : registers;
                 record.value = passed;
                 for (uint32_t index = 0, name = one->name; one->way == 0 && index < some; index++) { // what is for the main processor
-                    if ((one->names >> name * 4 & 15) == 0xE) { memcpy(quad, data + index * 16, 16); if ((quad[1] & 0xFF) >= 0x60 && (quad[1] & 0xFF) <= 0x62) gsSignal(gs, quad[1] & 0xFF, quad[0]); }
+                    if ((one->names >> name * 4 & 15) == 0xE) { memcpy(quad, data + index * 16, 16); if ((quad[1] & 0xFF) >= 0x60 && (quad[1] & 0xFF) <= 0x62) (isKicked ? gsLateSignal : gsSignal)(gs, quad[1] & 0xFF, quad[0]); }
                     if (++name == one->nameCount) name = 0;
                 }
                 passed += one->name;
                 one->left -= (uint32_t)(passed / one->nameCount); one->name = (uint32_t)(passed % one->nameCount);
             }
-            gsDo(gs, &record, data);
+            send(gs, &record, data);
             used += some;
         }
-        if (!one->left && one->isLast) { machine->gifActive = 0; if (path == 1) return used; }
+        if (!one->left && one->isLast) { if (isKicked) return used; machine->gifActive = 0; }
     }
     return used;
 }
+uint32_t ps2Gif(Ps2 *machine, int path, const uint8_t *quads, uint32_t count) { return takeQuads(machine, &machine->gif[path - 1], path, 0, quads, count); }
 void ps2Kick(void *board, uint32_t place) { // the vector unit's memory goes round
     Ps2 *machine = board;
     const Vu *vu = &machine->vu[1];
-    int before = machine->gifActive;
-    machine->gifActive = 0; machine->gif[0].left = 0;
-    for (uint32_t count = 0; count < 1024; count++) {
-        ps2Gif(machine, 1, vu->memory + (place & vu->memoryMask), 1);
-        place += 16;
-        if (!machine->gifActive) break;
+    uint32_t left = 1024;
+    machine->kicked.left = 0;
+    while (left) {
+        place &= vu->memoryMask;
+        uint32_t room = (vu->memoryMask + 1 - place) / 16, some = room < left ? room : left, used = takeQuads(machine, &machine->kicked, 1, 1, vu->memory + place, some);
+        place += used * 16; left -= used;
+        if (!machine->kicked.left && machine->kicked.isLast) return;
     }
-    machine->gifActive = before;
 }
 
 // MARK: - The VIFs
 
-static void startVu(Ps2 *machine, int number, uint32_t place, int goesOn) {
-    Vif *vif = &machine->vif[number];
+// Where the second VIF's work is done by another thread, `vif` is one of two: this side's only knows how long commands are and what its
+// registers say, and hands the words on.
+static int isAhead(const Ps2 *machine, const Vif *vif) { return machine->gs.front && vif == &machine->vif[1]; }
+static void startVu(Ps2 *machine, Vif *vif, int number, uint32_t place, int goesOn) {
     Vu *vu = &machine->vu[number];
-    vu->itop = vif->itop = vif->itops;
+    vif->itop = vif->itops;
+    int isAlone = !isAhead(machine, vif);
+    if (isAlone) vu->itop = vif->itop;
     if (number) {
-        vu->top = vif->top = vif->tops;
+        vif->top = vif->tops;
+        if (isAlone) vu->top = vif->top;
         vif->tops = vif->isDoubled ? vif->base : (vif->base + vif->offset) & 0x3FF;
         vif->isDoubled ^= 1;
     }
+    if (!isAlone) return;
     if (goesOn) vu->isRunning = 1; else vuStart(vu, place);
     if (vuRun(vu, 8000000)) { vu->isRunning = 0; ps2Unknown(machine, 0x11008000); }
 }
 
-static void putElement(Ps2 *machine, int number, const uint32_t from[4], int isFilled) {
-    Vif *vif = &machine->vif[number];
+static void putElement(Ps2 *machine, Vif *vif, int number, const uint32_t from[4], int isFilled) {
     Vu *vu = &machine->vu[number];
     uint32_t wide = vif->cycle >> 8 & 0xFF, all = vif->cycle & 0xFF, row = vif->step < 3 ? vif->step : 3, kind = vif->code >> 24 & 15, isMasked = vif->code >> 28 & 1;
     Quad to;
@@ -93,12 +100,11 @@ static void putElement(Ps2 *machine, int number, const uint32_t from[4], int isF
     if (!wide) wide = 256;
     if (vif->step >= wide) { if (all > wide) vif->address += all - wide; vif->step = 0; }
 }
-static void unpack(Ps2 *machine, int number) { // what is in `rest`, as far as it goes
-    Vif *vif = &machine->vif[number];
+static void unpack(Ps2 *machine, Vif *vif, int number) { // what is in `rest`, as far as it goes
     uint32_t kind = vif->code >> 24 & 15, count = (kind >> 2) + 1, size = 4u >> (kind & 3), bytes = kind == 15 ? 2 : count * size, isUnsigned = vif->code >> 14 & 1, wide = vif->cycle >> 8 & 0xFF, all = vif->cycle & 0xFF;
     while (vif->elements) {
         uint32_t values[4] = { 0 };
-        if (wide > all && vif->step >= all) { putElement(machine, number, values, 1); continue; }
+        if (wide > all && vif->step >= all) { putElement(machine, vif, number, values, 1); continue; }
         if (vif->held < bytes) return;
         if (kind == 15) {
             uint32_t color = vif->rest[0] | (uint32_t)vif->rest[1] << 8;
@@ -110,15 +116,24 @@ static void unpack(Ps2 *machine, int number) { // what is in `rest`, as far as i
             values[part] = value;
         }
         if (count == 1 && kind != 15) values[1] = values[2] = values[3] = values[0]; else if (count == 2) { values[2] = values[0]; values[3] = values[1]; }
-        putElement(machine, number, values, 0);
+        putElement(machine, vif, number, values, 0);
         vif->held -= bytes;
         memmove(vif->rest, vif->rest + bytes, vif->held);
     }
 }
 
+static int isForUnit(uint32_t command) { return (command >= 0x01 && command <= 0x05) || (command >= 0x14 && command < 0x50) || command >= 0x60; }
+static void handOn(Ps2 *machine, const uint32_t *words, uint32_t count) {
+    while (count) {
+        uint32_t whole[256], some = count < 256 ? count : 256;
+        memcpy(whole, words, some * 4);
+        gsDo(&machine->gs, &(GsRecord){ .kind = GsUnitWords, .quads = (some + 3) / 4, .value = some }, (const uint8_t *)whole);
+        words += some; count -= some;
+    }
+}
+
 // The beginning of a command. 0: it has to wait.
-static int begin(Ps2 *machine, int number, uint32_t code) {
-    Vif *vif = &machine->vif[number];
+static int begin(Ps2 *machine, Vif *vif, int number, uint32_t code) {
     uint32_t command = code >> 24 & 0x7F, count = code >> 16 & 0xFF;
     if ((command == 0x11 || command == 0x13) && number && (machine->gifActive == 2 || (machine->gifActive == 3 && command == 0x13 && machine->dma[2].control & 0x100))) return 0;
     if ((command == 0x50 || command == 0x51) && machine->gifActive == 3) return 0;
@@ -132,8 +147,8 @@ static int begin(Ps2 *machine, int number, uint32_t code) {
     case 0x05: vif->mode = code & 3; break;
     case 0x06: machine->isGifMasked = code >> 15 & 1; break;
     case 0x07: vif->mark = code & 0xFFFF; break;
-    case 0x14: case 0x15: startVu(machine, number, code & 0xFFFF, 0); break;
-    case 0x17: startVu(machine, number, 0, 1); break;
+    case 0x14: case 0x15: startVu(machine, vif, number, code & 0xFFFF, 0); break;
+    case 0x17: startVu(machine, vif, number, 0, 1); break;
     case 0x20: vif->left = 1; break;
     case 0x30: case 0x31: vif->left = 4; break;
     case 0x4A: vif->left = (count ? count : 256) * 2; vif->address = (code & 0xFFFF) * 8; break;
@@ -146,18 +161,21 @@ static int begin(Ps2 *machine, int number, uint32_t code) {
             read = wide <= all || !wide ? vif->elements : all * (vif->elements / wide) + (vif->elements % wide < all ? vif->elements % wide : all);
             vif->address = (code & 0x3FF) + (number && code >> 15 & 1 ? vif->tops : 0);
             vif->left = (read * size + 3) / 4;
-            if (!vif->left) unpack(machine, number);
+            if (!vif->left && !isAhead(machine, vif)) unpack(machine, vif, number);
         }
         break;
     }
     vif->isActive = vif->left != 0;
+    if (isAhead(machine, vif) && isForUnit(command)) handOn(machine, &code, 1);
     return 1;
 }
-static uint32_t goOn(Ps2 *machine, int number, const uint32_t *words, uint32_t count) { // the command's data
-    Vif *vif = &machine->vif[number];
+static uint32_t goOn(Ps2 *machine, Vif *vif, int number, const uint32_t *words, uint32_t count) { // the command's data
     uint32_t command = vif->code >> 24 & 0x7F, some = count < vif->left ? count : vif->left;
-    if (command >= 0x60) {
-        for (uint32_t index = 0; index < some; index++) { memcpy(vif->rest + vif->held, &words[index], 4); vif->held += 4; unpack(machine, number); if (!vif->elements) vif->held = 0; }
+    if (isAhead(machine, vif) && isForUnit(command)) {
+        handOn(machine, words, some);
+        if (command == 0x20) vif->mask = words[0];
+    } else if (command >= 0x60) {
+        for (uint32_t index = 0; index < some; index++) { memcpy(vif->rest + vif->held, &words[index], 4); vif->held += 4; unpack(machine, vif, number); if (!vif->elements) vif->held = 0; }
     } else if (command == 0x50 || command == 0x51) {
         for (uint32_t index = 0; index < some;) {
             if (!vif->held && some - index >= 4) {
@@ -185,20 +203,27 @@ uint32_t ps2Vif(Ps2 *machine, int number, const uint32_t *words, uint32_t count)
     uint32_t used = 0;
     while (used < count && !vif->isStopped) {
         if (vif->isActive) {
-            uint32_t some = goOn(machine, number, words + used, count - used);
+            uint32_t some = goOn(machine, vif, number, words + used, count - used);
             used += some;
             if (!some) break;
         } else {
-            if (!begin(machine, number, words[used])) break;
+            if (!begin(machine, vif, number, words[used])) break;
             if (words[used++] >> 31) vif->wantsStop = 1;
         }
         if (vif->wantsStop && !vif->isActive) { vif->wantsStop = 0; vif->isStopped = 1; ps2Interrupt(machine, 4 + number); }
     }
     return used;
 }
+void ps2UnitWords(void *board, const uint32_t *words, uint32_t count) { // from this side's VIF; nothing in it waits
+    Ps2 *machine = board;
+    for (uint32_t used = 0; used < count;) {
+        if (machine->behind.isActive) used += goOn(machine, &machine->behind, 1, words + used, count - used); else begin(machine, &machine->behind, 1, words[used++] & 0x7FFFFFFF);
+    }
+}
 uint32_t ps2VifRead(Ps2 *machine, uint32_t address) {
     const Vif *vif = &machine->vif[address >> 10 & 1];
     uint32_t number = address >> 4 & 31;
+    if (number >= 16 && isAhead(machine, vif)) { gsFinish(&machine->gs); vif = &machine->behind; }
     if (number >= 16) return number < 20 ? vif->row[number & 3] : number < 24 ? vif->column[number & 3] : 0;
     switch (number) {
     case 0: return (vif->isActive ? 1 : 0) | (uint32_t)(vif->mark >> 16) << 6 | (uint32_t)vif->isDoubled << 7 | (vif->isStopped ? 1u << 10 | 1u << 11 : 0) | (address & 0x400 && machine->gs.bus & 1 ? 1u << 23 | 16u << 24 : 0);
@@ -222,6 +247,10 @@ void ps2VifWrite(Ps2 *machine, uint32_t address, uint32_t value) {
     int which = address >> 10 & 1;
     Vif *vif = &machine->vif[which];
     uint32_t number = address >> 4 & 31;
+    if (isAhead(machine, vif) && (number >= 16 || (number == 1 && value & 1))) { // both sides have these
+        gsFinish(&machine->gs);
+        if (number == 1) memset(&machine->behind, 0, sizeof machine->behind); else if (number < 24) (number < 20 ? machine->behind.row : machine->behind.column)[number & 3] = value;
+    }
     if (number == 1) {
         if (value & 1) memset(vif, 0, sizeof *vif);
         if (value & 6) vif->isStopped = 1;
@@ -296,7 +325,7 @@ void ps2DmaWrite(Ps2 *machine, uint32_t address, uint32_t value) {
 static uint8_t *placeAt(Ps2 *machine, uint32_t address, uint32_t *room) { // room: how many quads lie there one after the other
     if (address >> 31 || (address & 0x70000000) == 0x70000000) { *room = (0x4000 - (address & 0x3FF0)) / 16; return machine->scratch + (address & 0x3FF0); }
     address &= 0x1FFFFFF0;
-    if (address >= 0x11000000 && address < 0x11010000) { *room = 1; uint32_t place = address & 0xFFFF; return machine->vuMemory + (place < 0x4000 ? place & 0xFFF : place < 0x8000 ? 0x1000 + (place & 0xFFF) : place - 0x6000); }
+    if (address >= 0x11000000 && address < 0x11010000) { *room = 1; uint32_t place = address & 0xFFFF; if (place >= 0x8000) gsFinish(&machine->gs); return machine->vuMemory + (place < 0x4000 ? place & 0xFFF : place < 0x8000 ? 0x1000 + (place & 0xFFF) : place - 0x6000); }
     *room = (PS2_RAM - (address & (PS2_RAM - 16))) / 16;
     return machine->ram + (address & (PS2_RAM - 16));
 }

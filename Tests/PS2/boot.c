@@ -30,7 +30,7 @@ int main(int count, char **arguments) {
     if (getenv("PS2_DISC")) { machine->disc = ps2DiscOpen(getenv("PS2_DISC"), problem, sizeof problem); machine->startsDisc = 1; if (!machine->disc) { fprintf(stderr, "%s\n", problem); return 1; } }
     if (getenv("PS2_CARD_FILE")) { uint8_t *card = readFile(getenv("PS2_CARD_FILE"), &size); if (card && size == PS2_CARD) memcpy(machine->card, card, size); free(card); }
     rasterOpen(&machine->gs);
-    if (getenv("PS2_THREAD") && !gsStartThread(&machine->gs)) return 1;
+    if (getenv("PS2_THREAD") && !gsStartThreads(&machine->gs, atoi(getenv("PS2_THREAD")))) return 1;
     ps2Reset(machine);
     clock_t before = clock();
     int fields = atoi(arguments[2]), loud = 0, field = 0;

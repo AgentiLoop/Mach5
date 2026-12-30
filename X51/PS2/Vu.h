@@ -26,6 +26,7 @@ typedef struct Vu {
     uint32_t branchTo;
     int changed; uint16_t before; uint64_t changedAt;      // the whole number that was just changed: a jump behind that sees the one before
     void (*kick)(void *context, uint32_t place);    // XGKICK: from there to the GS
+    void (*settle)(void *context);      // VU0's: VU1 has to have done all that it was told, as somebody looks at it
     void *context;
     const char *unknown;
 } Vu;

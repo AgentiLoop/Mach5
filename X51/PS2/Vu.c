@@ -55,9 +55,9 @@ void vuSetControl(Vu *vu, int number, uint32_t value) {
     case 28:
         vu->breaks = value & 0xC0C;
         if (value & 2) vuReset(vu);
-        if (value & 0x200 && vu->other) vuReset(vu->other);
+        if (value & 0x200 && vu->other) { if (vu->settle) vu->settle(vu->context); vuReset(vu->other); }
         break;
-    case 31: if (vu->other) vuStart(vu->other, value & 0x7FF); break;
+    case 31: if (vu->settle) vu->settle(vu->context); if (vu->other) vuStart(vu->other, value & 0x7FF); break;
     }
 }
 
@@ -154,6 +154,7 @@ static int upper(Vu *vu, uint32_t code) {
 static Quad *placeOf(Vu *vu, uint32_t number) { // in 16 bytes
     if (!vu->isVu1 && number & 0x400 && vu->other) { // VU1's registers
         static Quad whole;
+        if (vu->settle) vu->settle(vu->context);
         if (number & 0x20) { memset(&whole, 0, sizeof whole); whole.w[0] = vu->other->i[number & 15]; return &whole; }
         return &vu->other->f[number & 31];
     }

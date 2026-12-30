@@ -144,7 +144,8 @@ static int openMachine(const char *rom, const char *path, char *problem, size_t 
     if (isGood) isGood = (drawer = gsDrawOpen(&machine->gs, 640, 480, 1, problem, room)) != NULL;
     if (!isGood) { closeMachine(); return 0; }
     machine->clock = time(NULL);
-    if (sysconf(_SC_NPROCESSORS_ONLN) > 1) gsStartThread(&machine->gs);
+    long processors = sysconf(_SC_NPROCESSORS_ONLN);
+    if (processors > 1) gsStartThreads(&machine->gs, processors > 2 ? 2 : 1);
     ps2Reset(machine);
     return 1;
 }

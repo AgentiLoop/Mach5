@@ -59,7 +59,8 @@ typedef struct Ps2 {
     GifPath gif[3];
     int gifActive, isGifMasked;         // gifActive: the path whose packet is not over, 1 to 3
     uint32_t gifMode, gifControl;
-    Vif vif[2];
+    Vif vif[2], behind;                 // behind: the second one as its thread has it, where there is one (Gs.front)
+    GifPath kicked;                     // the vector unit's packet
     Ipu ipu;
 
     // Between both halves.
@@ -122,6 +123,7 @@ void ps2DmaWrite(Ps2 *machine, uint32_t address, uint32_t value);
 void ps2RunDma(Ps2 *machine, uint32_t quads);
 uint32_t ps2Gif(Ps2 *machine, int path, const uint8_t *quads, uint32_t count);          // how many it took
 void ps2Kick(void *machine, uint32_t place);
+void ps2UnitWords(void *machine, const uint32_t *words, uint32_t count);
 uint32_t ps2Vif(Ps2 *machine, int number, const uint32_t *words, uint32_t count);
 uint32_t ps2VifRead(Ps2 *machine, uint32_t address);
 void ps2VifWrite(Ps2 *machine, uint32_t address, uint32_t value);

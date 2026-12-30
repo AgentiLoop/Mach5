@@ -42,6 +42,8 @@ struct Gs {
     uint64_t display[15];               // PMODE to BGCOLOR
     uint64_t showing[15];               // as they were for the field that is shown
     GsQueue *worker;                    // NULL: whoever has something for it does it
+    GsQueue *front;                     // before that, a thread that has the larger vector unit, which also draws; NULL: likewise
+    void (*unit)(void *board, const uint32_t *words, uint32_t count);       // what it does with those for the VIF
     uint64_t status, mask, bus, labels;
     void (*interrupt)(void *board);
     void *board;
@@ -61,17 +63,22 @@ void gsWriteControl(Gs *gs, uint32_t address, uint64_t value);
 
 // The same as what the GIF has: GsStart is the beginning of a packet (value: PRIM, and bit 63 if there is one), then its registers, with
 // their names, from the name-th on, or an image. GsQueue.c.
-enum { GsSkip, GsStart, GsPackedRun, GsListRun, GsImageRun, GsShowField };
-typedef struct { uint32_t kind, quads, name, nameCount; uint64_t names, value; } GsRecord;      // value: of a list, how many registers
+enum { GsSkip, GsStart, GsPackedRun, GsListRun, GsImageRun, GsShowField, GsUnitWords };
+typedef struct { uint32_t kind, quads, name, nameCount; uint64_t names, value; } GsRecord;      // value: of a list, how many registers; for the unit, how many words
 void gsDo(Gs *gs, const GsRecord *record, const uint8_t *data);
+void gsPass(Gs *gs, const GsRecord *record, const uint8_t *data);       // the same from the vector unit's side
+void gsLateSignal(Gs *gs, uint32_t number, uint64_t value);             // gsSignal from there; the main processor's side hears it with gsHearSignals
+void gsHearSignals(Gs *gs);
 void gsShowField(Gs *gs);
+void gsWake(Gs *gs);                    // the threads begin with what there is; gsDo alone only says so now and then
 void gsFinish(Gs *gs);                  // all of that is done
-int gsStartThread(Gs *gs);              // which does it from now on; 0: it could not be made
-void gsStopThread(Gs *gs);
+int gsStartThreads(Gs *gs, int count);  // 1 or 2, which do it from now on; 0: they could not be made
+void gsStopThreads(Gs *gs);
 
 uint64_t gsMode(const Gs *gs);          // PRIM, or PRMODE where that counts
 static inline const GsContext *gsNow(const Gs *gs) { return &gs->contexts[gsMode(gs) >> 9 & 1]; }
 uint32_t gsPixel(const Gs *gs, uint32_t at, uint32_t width, uint32_t format, uint32_t x, uint32_t y);
+void gsPixels(const Gs *gs, const GsArea *area, uint32_t *values);       // as gsPixel says them, line by line
 void gsSetPixel(Gs *gs, uint32_t at, uint32_t width, uint32_t format, uint32_t x, uint32_t y, uint32_t value);
 uint32_t gsColor(uint32_t format, uint32_t value, uint64_t textureAlpha);       // a pixel as red, green, blue, alpha from the lowest byte on
 uint32_t gsUncolor(uint32_t format, uint32_t color);
