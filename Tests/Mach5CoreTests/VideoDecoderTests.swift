@@ -903,7 +903,7 @@ final class VideoDecoderTests: DesktopTestCase {
         let checked = folder.appendingPathComponent("mp4-checked")
         _ = try start(URL(fileURLWithPath: "/usr/bin/clang"), ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined"] + includes + [source, "-o", checked.path])
         for (name, codec) in [("h264", kCMVideoCodecType_H264), ("hevc", kCMVideoCodecType_HEVC)] {
-            let input = try samples(codec: codec, count: 9)
+            let input = try samples(codec: codec, count: 9, distinctFrames: true)
             let format = try XCTUnwrap(CMSampleBufferGetFormatDescription(input[0]))
             let decoder = try VideoDecoder(format: format, allowSoftwareFallback: false)
             defer { decoder.close() }
@@ -911,7 +911,7 @@ final class VideoDecoderTests: DesktopTestCase {
             var madeCache: CVMetalTextureCache?
             XCTAssertEqual(CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, renderer.device, nil, &madeCache), kCVReturnSuccess)
             let cache = try XCTUnwrap(madeCache)
-            var fixture = Data()
+            var fixture = Data(), referencePictures = Set<Data>()
             func append(_ bytes: [UInt8]) {
                 var size = UInt32(bytes.count).littleEndian
                 withUnsafeBytes(of: &size) { fixture.append(contentsOf: $0) }
@@ -924,7 +924,9 @@ final class VideoDecoderTests: DesktopTestCase {
                 try decoder.finish()
                 let views = try VideoFrameTextures(frame: XCTUnwrap(decoder.takeFrame()), cache: cache)
                 XCTAssertTrue(reference.importVideo(views, name: 1, matrix: .bt709))
-                append(try readVideo(reference))
+                let pixels = try readVideo(reference)
+                XCTAssertTrue(referencePictures.insert(Data(pixels)).inserted, "guest frame ordering requires unique reference pixels")
+                append(pixels)
             }
             try fixture.write(to: home.appendingPathComponent(name))
             let movie = home.appendingPathComponent(name + ".mp4")
@@ -1141,10 +1143,12 @@ final class VideoDecoderTests: DesktopTestCase {
         var failure: OSStatus?
     }
 
-    /// Original silent footage: alternating dark and light NV12 frames, compressed locally.
+    /// Original silent footage, compressed locally; distinct levels identify short guest sequences.
     private func samples(codec: CMVideoCodecType = kCMVideoCodecType_H264, count: Int = 12,
-                         width: Int = 64, height: Int = 64, rate: Int32 = 30, frameIDs: Bool = false) throws -> [CMSampleBuffer] {
+                         width: Int = 64, height: Int = 64, rate: Int32 = 30, frameIDs: Bool = false,
+                         distinctFrames: Bool = false) throws -> [CMSampleBuffer] {
         if frameIDs { precondition(count < 256 && width >= 320 && height >= 128) }
+        if distinctFrames { precondition(count <= 10) }
         let output = Encoded()
         var made: VTCompressionSession?
         XCTAssertEqual(VTCompressionSessionCreate(allocator: kCFAllocatorDefault, width: Int32(width), height: Int32(height),
@@ -1162,9 +1166,10 @@ final class VideoDecoderTests: DesktopTestCase {
                 kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, attributes as CFDictionary, &madePixels), kCVReturnSuccess)
             let pixels = try XCTUnwrap(madePixels)
             XCTAssertEqual(CVPixelBufferLockBaseAddress(pixels, []), kCVReturnSuccess)
+            let luma = distinctFrames ? 32 + index * 20 : (index % 2 == 0 ? 32 : 192)
             for plane in 0..<2 {
                 let address = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(pixels, plane))
-                memset(address, plane == 0 ? (index % 2 == 0 ? 32 : 192) : 128,
+                memset(address, plane == 0 ? Int32(luma) : 128,
                     CVPixelBufferGetBytesPerRowOfPlane(pixels, plane) * CVPixelBufferGetHeightOfPlane(pixels, plane))
             }
             if frameIDs {
