@@ -989,6 +989,9 @@ final class VideoDecoderTests: DesktopTestCase {
         XCTAssertEqual(output.components(separatedBy: "guest video: hardware, 9 frames, timestamps, retry, pixels, cleanup OK").count, 7, output)
         XCTAssertEqual(output.components(separatedBy: "mp4: bounds, malformed input, configuration, samples, timestamps OK").count, 3, output)
 
+
+        XCTAssertEqual(output.components(separatedBy: "guest streaming worker: chunks, owned input, backpressure, pixels, pause, starvation, EOF, cancellation OK").count, 3, output)
+
         XCTAssertEqual(output.components(separatedBy: "mp4: incremental splits, packets, backpressure, ordering, truncation, bounded storage OK").count, 3, output)
         XCTAssertEqual(output.components(separatedBy: "mp4: fragments, defaults, multiple runs, signed timestamps, malformed input OK").count, 3, output)
         XCTAssertEqual(output.components(separatedBy: "guest publication: retained context, ownership, GPU pixels, release, cancellation OK").count, 5, output)
