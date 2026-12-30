@@ -44,6 +44,7 @@ typedef struct { uint32_t name; int width, height; } CardPicture;      // name 0
 int hasCard(void);
 uint32_t reserveCardNames(uint32_t count); // browser thread only; unused consecutive names on an already-open card, or 0; never opens or waits
 int sendToCard(CardPicture *there, const uint32_t *pixels, size_t rowPixels, int width, int height, int first, int end);     // these rows of it, or all if it was not there; 0: it cannot be there
+int takeCardPicture(uint32_t name, uint32_t *pixels, int width, int height); // opaque texture readback into numeric ARGB pixels; 0 on failure
 void forgetCardPicture(CardPicture *there);
 
 #endif
