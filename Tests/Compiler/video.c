@@ -227,7 +227,31 @@ static void checkStreamingWorker(const uint8_t *bytes, size_t length, void **pic
     }
     puts("guest streaming worker: chunks, owned input, backpressure, pixels, pause, starvation, EOF, cancellation OK");
 }
+static void checkPlayerBufferReuse(void) {
+    Mp4Sample samples[4] = { 0 };
+    Mp4Video movie = { .samples = samples, .timescale = 30 };
+    VideoPlayer player = { .movie = &movie, .room = ROOM, .opened = 1 };
+    const uint32_t counts[] = { 2, 1, 4, 3 }, sizes[] = { 40, 20, 80, 60 };
+    uint32_t orderRoom = 0, packetRoom = 0;
+    for (unsigned pass = 0; pass < 4; pass++) {
+        movie.count = counts[pass];
+        for (uint32_t i = 0; i < movie.count; i++)
+            samples[i] = (Mp4Sample){ .size = sizes[pass], .duration = 1, .presentationTime = i };
+        VideoOrder *order = player.order;
+        uint8_t *packet = player.packet;
+        CHECK(prepareVideoPlayerMovie(&player));
+        if (movie.count <= orderRoom) CHECK(player.order == order);
+        else orderRoom = movie.count;
+        if (MEDIA_VIDEO_FRAME_BYTES + sizes[pass] <= packetRoom) CHECK(player.packet == packet);
+        else packetRoom = MEDIA_VIDEO_FRAME_BYTES + sizes[pass];
+        CHECK(player.orderRoom == orderRoom && player.packetRoom == packetRoom);
+        for (uint32_t i = 0; i < movie.count; i++) CHECK(player.order[i].time == i && player.order[i].sample == i);
+        memset(player.packet, 0x5A, packetRoom);
+    }
+    free(player.order); free(player.packet);
+}
 static void checkLongStreamingPlayback(const uint8_t *bytes, size_t length, void **pictures) {
+    checkPlayerBufferReuse();
     Mp4Stream parser = { 0 };
     size_t first, consumed;
     CHECK(appendMp4Stream(&parser, bytes, length, &first) == 1 && parser.fragment->count == 3);
