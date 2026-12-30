@@ -550,6 +550,29 @@ final class VideoScriptTests: XCTestCase {
         XCTAssertTrue(host.jobs.isEmpty)
     }
 
+    func testPhasedProbeReusesCapacityAcrossSmallChunks() {
+        let host = Host(streaming: true)
+        var bytes = [UInt8](repeating: 0, count: 131072)
+        var size = UInt32(bytes.count).bigEndian
+        withUnsafeBytes(of: &size) { bytes.replaceSubrange(0..<4, with: $0) }
+        bytes.replaceSubrange(4..<8, with: [102, 114, 101, 101]) // free
+        bytes += fragmentedInput(80)
+        host.run("var OriginalBytes = Uint8Array, probeAllocations = 0; globalThis.Uint8Array = class extends OriginalBytes { constructor(...args) { super(...args); if (typeof args[0] === 'number' && args[0] > 4096) probeAllocations++; } }; v.play().catch(e => results.push(e.name))")
+        host.answer(0, phase: ScriptFetchHeaders)
+        for start in stride(from: 0, to: bytes.count, by: 4096) {
+            host.answer(0, phase: ScriptFetchPart, bytes: Array(bytes[start..<min(start + 4096, bytes.count)]))
+            if start < 131072 { XCTAssertFalse(host.operations.contains(ScriptVideoOpenStream)) }
+        }
+        XCTAssertEqual(host.operations.filter { $0 == ScriptVideoOpenStream }.count, 1)
+        XCTAssertEqual(host.accepted, bytes)
+        XCTAssertTrue(host.finishedInputs.isEmpty)
+        host.run("check(probeAllocations <= 8); globalThis.Uint8Array = OriginalBytes")
+        host.answer(0, phase: ScriptFetchEnd)
+        XCTAssertEqual(host.finishedInputs, [bytes])
+        host.finish()
+        XCTAssertTrue(host.jobs.isEmpty)
+    }
+
     func testLongPhasedVideoInputUnderScriptMemoryLimit() {
         let host = Host(streaming: true)
         host.state.ready = 3
