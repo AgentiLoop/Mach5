@@ -462,6 +462,20 @@ F3Report f3Report(Facet3D *space) {
 
 static void openCard(Work *work) { useFacet(); hasGpu = cardHost && cardHost->open(); }
 
+// The picture's own color and depth, in place of those before.
+static void makeOwnTextures(Facet3D *space) {
+    for (int isDepth = 0; isDepth < 2; isDepth++) {
+        FacetForgetCommand old = { HEAD(FacetForgetCommand, FacetForgetTexture), .name = isDepth ? space->depth : space->color };
+        if (old.name) SAY(space, old);
+        FacetTextureCommand command = { HEAD(FacetTextureCommand, FacetMakeTexture), .name = isDepth ? space->depth : space->color, .shape = FacetFlat, .format = !isDepth ? FacetBytes : space->options & F3Stencil ? FacetDepthStencil : FacetDepth,
+            .width = (uint32_t)space->width, .height = (uint32_t)space->height, .depth = 1, .levels = 1, .samples = space->options & F3Smooth ? 4 : 1 };
+        SAY(space, command);
+    }
+    space->isFresh = 1;
+    space->target = (F3Target){ 0 };
+    sayTarget(space, 0);
+}
+
 static int makePicture(Facet3D *space, int width, int height, int scale) {
     Surface surfaces[SURFACES];
     int isRight = width > 0 && height > 0 && scale > 0 && width * scale <= 8192 && height * scale <= 8192;        // a Raspberry Pi has 4096, and no larger screen
@@ -474,17 +488,15 @@ static int makePicture(Facet3D *space, int width, int height, int scale) {
     for (int index = 0; index < SURFACES; index++) { if (space->surfaces[index].memory) x51UnmapShare(space->surfaces[index].memory); space->surfaces[index] = surfaces[index]; }
     space->width = width * scale; space->height = height * scale; space->scale = scale;
     space->shown = space->newest = -1;
-    for (int isDepth = 0; isDepth < 2; isDepth++) {
-        FacetForgetCommand old = { HEAD(FacetForgetCommand, FacetForgetTexture), .name = isDepth ? space->depth : space->color };
-        if (old.name) SAY(space, old);
-        FacetTextureCommand command = { HEAD(FacetTextureCommand, FacetMakeTexture), .name = isDepth ? space->depth : space->color, .shape = FacetFlat, .format = !isDepth ? FacetBytes : space->options & F3Stencil ? FacetDepthStencil : FacetDepth,
-            .width = (uint32_t)space->width, .height = (uint32_t)space->height, .depth = 1, .levels = 1, .samples = space->options & F3Smooth ? 4 : 1 };
-        SAY(space, command);
-    }
-    space->isFresh = 1;
-    space->target = (F3Target){ 0 };
-    sayTarget(space, 0);
+    makeOwnTextures(space);
     return 1;
+}
+
+void f3SetSmooth(Facet3D *space, int isSmooth) {
+    if (!isSmooth == !(space->options & F3Smooth)) return;
+    f3Sort(space, 0);
+    space->options ^= F3Smooth;
+    makeOwnTextures(space);
 }
 
 static void waitForAll(Facet3D *space) {

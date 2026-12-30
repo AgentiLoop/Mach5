@@ -776,17 +776,21 @@ static void keepShapes(PowerVR *chip) {
 
 static uint32_t videoWord(const Dreamcast *machine, uint32_t address) { uint32_t word; memcpy(&word, machine->video + dcVideoPlace(address & (DC_VIDEO - 4)), 4); return word; }
 
-// How large it is drawn: 640 x 480 or as it is shown, and twice that each way where four are to become one. 4096 is the most there is; what has nearly
-// that many pixels already is left as it is. 0: straight to the picture that is shown.
-static int prepareDrawing(PowerVR *chip, int *width, int *height) {
+// How large it is drawn: 640 x 480 or as it is shown. Smooth is what has four samples to a pixel, for which its program runs once. What is sorted by pixels cannot
+// have those, and what is shown larger than it is drawn has none: that is drawn twice as large each way, and four become one. 4096 is the most there is. What has
+// nearly that many pixels already is left as it is, both ways: a Raspberry Pi 5 takes 27 ms for 3840 x 2160, and 37 with samples. 0: straight to the picture that is shown.
+static int prepareDrawing(PowerVR *chip, int isSortedByPixels, int *width, int *height) {
     int shownWidth = chip->width * chip->scale, shownHeight = chip->height * chip->scale;
+    int isSampled = chip->drawing & PvrSmooth && !(chip->drawing & PvrOriginal) && shownWidth <= 3276 && shownHeight <= 3276;
+    f3SetSmooth(chip->space, isSampled);
     *width = chip->drawing & PvrOriginal ? 640 : shownWidth; *height = chip->drawing & PvrOriginal ? 480 : shownHeight;
+    if (isSampled && !isSortedByPixels) return 0;           // what others are sorted in stays, for the next one of them
     if (chip->drawing & PvrSmooth) {
         int longest = *width > *height ? *width : *height;
         if (longest <= 2048) { *width *= 2; *height *= 2; }
         else if (longest <= 3276) { *width = (int)((int64_t)*width * 4096 / longest); *height = (int)((int64_t)*height * 4096 / longest); }
     }
-    int isApart = *width != shownWidth || *height != shownHeight;
+    int isApart = isSampled || *width != shownWidth || *height != shownHeight;
     if (chip->drawn && (!isApart || *width != chip->drawnWidth || *height != chip->drawnHeight)) {
         f3ForgetTexture(chip->space, chip->drawn); f3ForgetTexture(chip->space, chip->drawnDepth);
         chip->drawn = chip->drawnDepth = 0;
@@ -943,7 +947,7 @@ void pvrDraw(Dreamcast *machine, void *context) {
     Aside *aside = isAside ? beginAside(chip, machine) : NULL;
     if (isAside && !aside) return;
     int width, height, isApart = 0;
-    if (aside) { width = 640 * aside->times; height = 480 * aside->times; } else isApart = prepareDrawing(chip, &width, &height);
+    if (aside) { width = 640 * aside->times; height = 480 * aside->times; } else isApart = prepareDrawing(chip, layers > 1, &width, &height);
     float across = (float)width / 640, down = (float)height / 480;
     Frame frame;
     setFrame(chip, machine, aside, &frame);

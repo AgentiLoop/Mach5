@@ -38,6 +38,7 @@ enum { F3Smooth = 1, F3Stencil = 2, F3Kept = 4 };     // F3Smooth: four samples 
 Facet3D *f3Open(int width, int height, int scale, unsigned options);
 void f3Close(Facet3D *space);       // with all that was made in it
 int f3Resize(Facet3D *space, int width, int height, int scale);        // 0: there is no memory, and it stays as it was. It waits for what is still drawn
+void f3SetSmooth(Facet3D *space, int isSmooth);        // F3Smooth from now on, or not. Before anything is drawn into a picture: what is in it is lost, also with F3Kept
 
 // The picture is said. It goes to the thread that draws, and the next one begins; it only waits if two are waiting already.
 void f3HandOver(Facet3D *space);

@@ -273,6 +273,20 @@ int main(void) {
     pvrOptions(chip, PvrSmooth); pvrResize(chip, 640, 480, 1);
     polygon(OPAQUE, DEPTH, 0, 0); square(100.5f, 100, 200, 200, 0.5f, 0xFFFFFFFF); endList();
     finish(); seen("half a pixel", 100, 150, 160, 160, 160); seen("a whole one", 101, 150, 255, 255, 255); seen("none", 99, 150, 64, 64, 64); seen("the right way up", 150, 210, 64, 64, 64);
+    // Four samples and what is sorted by pixels in turns; shadows by samples; and then none again.
+    for (int isCrossed = 0; isCrossed < 4; isCrossed++) {
+        pvrOptions(chip, PvrSmooth | PvrShadows); set(0x5F8074, 0x180);
+        polygon(OPAQUE | 0x80, DEPTH, 0, 0); square(100.5f, 100, 400, 300, 0.05f, 0xFFFFFFFF); endList();
+        volume(1, 150, 250, 0.9f, 0.01f); endList();
+        polygon(TRANSPARENT, DEPTH, MIXES, 0);
+        for (int part = 0; part < 2; part++) for (int index = 0; index < 4; index++) corner(index == 3, index & 2 ? 600 : 450, index & 1 ? 200 : 100, ((index & 2) != 0) == part || !(isCrossed & 1) ? 0.9f : 0.3f, 0, 0, part ? 0xFF00FF00 : 0xFFFF0000, 0);
+        endList(); finish();
+        seen("half a pixel, in turns", 100, 150, 160, 160, 160); seen("a shadow with samples", 200, 150, 128, 128, 128); seen("beside the shadow", 300, 150, 255, 255, 255);
+        seen("sorted with samples, left", 470, 150, isCrossed & 1 ? 255 : 0, isCrossed & 1 ? 0 : 255, 0); seen("sorted with samples, right", 580, 150, 0, 255, 0);
+    }
+    pvrOptions(chip, 0);
+    polygon(OPAQUE, DEPTH, 0, 0); square(100.25f, 100, 200, 200, 0.5f, 0xFFFFFFFF); endList();
+    finish(); seen("no samples", 100, 150, 255, 255, 255); seen("no samples, beside it", 99, 150, 64, 64, 64);
     // Smaller pictures of a texture, twisted, 565: 8 x 8 red, 4 x 4 green, 2 x 2 blue; and packed, by a book with those colors.
     pvrOptions(chip, 0);
     for (uint32_t index = 0; index < 88; index++) machine->cpu.bus.write(machine, 0xA4120000 + index * 2, index < 4 ? 0xFFFF : index < 8 ? 0x001F : index < 24 ? 0x07E0 : 0xF800, 2);
