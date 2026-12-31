@@ -46,6 +46,9 @@ int main(void) {
     side = 32; target(GL_RGBA8, 0); glClear(GL_COLOR_BUFFER_BIT); DRAW(100); look("a small one", 100, 51);
     side = 100; target(GL_RGBA8, 0); glClear(GL_COLOR_BUFFER_BIT); DRAW(110); look("an uneven one", 110, 51);
     side = 256; target(GL_RGBA16F, 0); glClear(GL_COLOR_BUFFER_BIT); DRAW(100); { float four[4] = { 0 }; glReadPixels(64, 64, 1, 1, GL_RGBA, GL_FLOAT, four); printf("halves: %d in thousandths, 392 wanted\n", (int)(four[0] * 1000)); fflush(stdout); }
+    { const float color[4] = { 4, -2, 0.5f, 1 }; float four[4] = { 0 }; glClearBufferfv(GL_COLOR, 0, color); glReadPixels(3, 3, 1, 1, GL_RGBA, GL_FLOAT, four); printf("cleared: %d %d %d %d in thousandths, 4000 -2000 500 1000 wanted\n", (int)(four[0] * 1000), (int)(four[1] * 1000), (int)(four[2] * 1000), (int)(four[3] * 1000)); }
+    { const float color[4] = { 4, -2, 0.5f, 1 }; float four[4] = { 0 }; GLuint frame, deep; side = 32; glGenFramebuffers(1, &frame); glBindFramebuffer(GL_FRAMEBUFFER, frame); glGenTextures(1, &deep); glBindTexture(GL_TEXTURE_2D, deep); glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA16F, 32, 32); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, deep, 0);
+      glClearBufferfv(GL_COLOR, 0, color); glReadPixels(3, 3, 1, 1, GL_RGBA, GL_FLOAT, four); printf("a small texture: %d %d %d %d\n", (int)(four[0] * 1000), (int)(four[1] * 1000), (int)(four[2] * 1000), (int)(four[3] * 1000)); side = 256; }
     target(GL_RGBA8, 0); glClear(GL_COLOR_BUFFER_BIT); DRAW(100); glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE); DRAW(50); glDisable(GL_BLEND); look("blended", 150, 51);
     glColorMask(0, 1, 0, 1); DRAW(20); glColorMask(1, 1, 1, 1); look("without red", 150, 51);
     glEnable(GL_DEPTH_TEST);

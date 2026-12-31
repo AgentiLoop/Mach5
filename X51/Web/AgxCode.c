@@ -787,7 +787,7 @@ AgxCode agxTileEnd(const AgxTarget *targets, int targetCount) {
     bytes = NULL; byteCount = byteRoom = 0;
     memset(&g, 0, sizeof g);
     for (int which = 0; which < targetCount; which++) if (targets[which].isThere) {
-        uint32_t format = (uint32_t)targets[which].format;
+        uint32_t format = targets[which].format == AgxHalves ? 1 : (uint32_t)targets[which].format;     // halves go as bits
         putWord(0x62 | (uint32_t)targets[which].offset << 16, 4);
         putWord(0x800080B1u | (format & 1) << 8, 4);
         putWord(unit++ | 2 << 8 | 9 << 11, 4);

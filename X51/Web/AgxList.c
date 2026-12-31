@@ -113,7 +113,7 @@ uint32_t *addAgxDrawing(uint32_t *to, const AgxDrawing *drawing, AgxPiece *progr
     uint32_t control = 1 << 9 | (uint32_t)(drawing->cutsArea != 0) << 16 | (uint32_t)(drawing->isBiased != 0) << 17 | (drawing->hasStencil ? 3u << 18 : 0);
     *next++ = control;
     *next++ = 1 << 9 | (uint32_t)passes << 29 | (drawing->seesColor ? 0 : 1u << 21);
-    uint32_t depth = function((uint32_t)drawing->depthFunction) << 24, still = drawing->writesDepth ? 0 : 1u << 21, object = isTriangles ? 0 : drawing->mode ? 1 : 4;
+    uint32_t depth = function((uint32_t)drawing->depthFunction) << 24, still = drawing->writesDepth ? 0 : 1u << 21, object = isTriangles ? 0 : drawing->mode ? 1 : 2;
     for (int side = 0; side < 2; side++) {
         const AgxStencil *stencil = &drawing->stencils[side];
         *next++ = depth | still | 0xF00 | (drawing->hasStencil ? stencil->reference & 255 : 0);

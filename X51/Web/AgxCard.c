@@ -725,8 +725,9 @@ static int draw(const FacetDrawCommand *command, Program *program, const uint32_
     if (room > DATA_BYTES / 2) return 0;
     if (passState.isOpen && (data.room - data.used < room || programs.room - programs.used < 65536 || (uint8_t *)listEnd - listBlock.here > (ptrdiff_t)(LIST_BYTES - 1024) || pass.cutCount == CUTS || pass.biasCount == CUTS) && !endPass()) return 0;
     if (!beginPass(&plan.targets)) return 0;
+    // Its rows go down, and ours up: what goes round one way here goes the other way there.
     AgxDrawing drawing = { .isFlat = program->flat, .width = (uint32_t)pass.width, .height = (uint32_t)pass.height, .cutsArea = 1, .mode = command->mode, .count = command->count, .first = command->first, .copies = command->copies, .pixelBytes = pass.pixelBytes, .isPartly = plan.isPartly,
-        .hasPointSize = command->mode == GL_POINTS, .culls = !isTriangles ? 0 : command->culls == GL_FRONT ? 1 : command->culls == GL_BACK ? 2 : 0, .isFrontRight = command->front == GL_CW, .writesDepth = command->depth.name && command->depthFunction && command->writesDepth,
+        .hasPointSize = command->mode == GL_POINTS, .culls = !isTriangles ? 0 : command->culls == GL_FRONT ? 1 : command->culls == GL_BACK ? 2 : 0, .isFrontRight = command->front != GL_CW, .writesDepth = command->depth.name && command->depthFunction && command->writesDepth,
         .depthFunction = command->depth.name ? (int)command->depthFunction : 0, .hasStencil = command->hasStencil != 0, .seesColor = pass.colorCount > 0 };
     if (!prepareSide(&drawing.corners, &plan.corners->code, &plan.corners->block, command, program, 0, uniforms[0], same[0]) || !prepareSide(&drawing.pixels, &plan.pixels->code, &plan.pixels->block, command, program, 1, uniforms[1], same[1])) return 0;
     for (int attribute = 0; attribute < FACET_ATTRIBUTES; attribute++) if (program->isUsed[attribute] && command->attributes[attribute].buffer) thingOf(command->attributes[attribute].buffer, BufferThing)->usedIn = passState.number;
