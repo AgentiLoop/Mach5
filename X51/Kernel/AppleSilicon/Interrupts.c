@@ -60,7 +60,11 @@ void initializeInterrupts(void) {
 void handleDeviceInterrupt(void) {
     uint64_t timer;
     __asm__ volatile("mrs %0, cntv_ctl_el0" : "=r"(timer));
-    if ((timer & 7) == TIMER_IS_DUE) handleTimerInterrupt();
+    if ((timer & 7) == TIMER_IS_DUE) {
+        handleTimerInterrupt();
+        // m1n1's hypervisor goes on saying that the time has come until it looks again, by its own clock or when it is asked for something, as this register.
+        if (isGuest) __asm__ volatile("mrs %0, s3_5_c15_c1_1" : "=r"(timer));
+    }
     for (uint32_t event; (event = readDevice(EVENT)) != 0;) {
         uint32_t kind = event >> 16 & 0xFF, number = event & 0xFFFF;
         if (kind == EVENT_CALL) { writeDevice(CALL_TAKEN, CALL_OF_OTHERS); writeDevice(CALL_LET_THROUGH, CALL_OF_OTHERS); continue; }     // what it is about whoever goes on sees

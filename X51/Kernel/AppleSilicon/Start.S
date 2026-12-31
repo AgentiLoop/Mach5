@@ -145,6 +145,11 @@ moved:
     str     x0, [x1]
     dsb     sy
     showSquare 2
+    mrs     x0, CurrentEL       // iBoot starts whom it starts in level 2
+    cmp     x0, #(2 << 2)
+    cset    w0, ne
+    ldr     x1, =PHYSICAL(isGuest)
+    str     w0, [x1]
 
     // iBoot starts a Mac on one of its slow processors. The first fast one goes on from here, and this one sleeps. If the
     // other does not come within a second, or somebody else has settled where it begins, X51 stays here.
@@ -310,7 +315,10 @@ volumeAddress:
     .space  8
 fastIsHere:
     .space  4
-slowGoesOn:
+slowGoesOn:                     // right behind it
+    .space  4
+    .globl  isGuest
+isGuest:                        // a hypervisor is below: m1n1's
     .space  4
 
     .data

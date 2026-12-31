@@ -57,6 +57,7 @@ typedef struct {
 } BootArguments;
 _Static_assert(sizeof(BootArguments) == BOOT_BYTES, "iBoot's layout");
 extern BootArguments bootArguments;     // Start.S
+extern int isGuest;                     // the same: a hypervisor runs this
 extern uint64_t volumeAddress;          // where one would be behind the image
 
 // MemorySize.c

@@ -7,7 +7,11 @@
 #define DIRECTORY_ORDER 2u
 #define ENTRIES_PER_PAGE 512u
 #define LEVEL_TABLE 3u
+#ifdef APPLE_SILICON
+#define IDENTIFIER_LIMIT (1u << 8)      // Apple's processors look at eight bits of it
+#else
 #define IDENTIFIER_LIMIT (1u << 16)
+#endif
 _Static_assert(TABLE_COUNT == 3 * ENTRIES_PER_PAGE, "three gigabytes of tables");
 
 static uint64_t *emptyDirectory;    // for when no program's is in use
@@ -28,6 +32,11 @@ void initializeTranslation(void) {
 }
 
 int prepareTranslation(AddressSpace *space) {
+#ifdef APPLE_SILICON
+    uint32_t used = 0;
+    for (uint32_t index = 0; index < IDENTIFIER_LIMIT / 32; index++) used += (uint32_t)__builtin_popcount(usedIdentifiers[index]);
+    if (used == IDENTIFIER_LIMIT - 1) return -X51ErrorOutOfMemory;
+#endif
     uint64_t *directory = allocatePages(DIRECTORY_ORDER);
     if (!directory) return -X51ErrorOutOfMemory;
     for (uint32_t index = 0; index < 3; index++) directory[index] = physicalAddress(directory + (index + 1) * ENTRIES_PER_PAGE) | LEVEL_TABLE;
