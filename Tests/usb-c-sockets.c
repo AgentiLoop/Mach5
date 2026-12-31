@@ -23,7 +23,20 @@ void startSockets(void);
 static int wiresAre;            // 0 taken back, 1 given, 2 given and turned
 static uint32_t givenCount;
 static const char *giveWiresToThunderbolt(int isTurned) { givenCount++; wiresAre = 1 + isTurned; return NULL; }
-static void takeWiresBack(void) { wiresAre = 0; }
+static uint32_t cableGiven;
+static void takeWiresBack(void) { assert(!cableGiven); wiresAre = 0; }
+#define CABLE_IS_THERE 1u
+#define CABLE_IS_TURNED 2u
+#define CABLE_IS_ACTIVE 4u
+#define CABLE_LISTENS_BOTH_WAYS 8u
+#define CABLE_IS_FAST 16u
+#define CABLE_IS_THUNDERBOLT 1024u
+
+static const char *controllerTrouble, *deviceName;
+static const char *startThunderbolt(uint32_t cable) { assert(wiresAre && !cableGiven); cableGiven = cable; return controllerTrouble; }
+static const char *tendThunderbolt(void) { return cableGiven ? controllerTrouble : NULL; }
+static void stopThunderbolt(void) { cableGiven = 0; }
+static const char *thunderboltName(void) { return deviceName; }
 #include "../X51/Kernel/AppleSilicon/Sockets.c"
 
 // The bus with two chips. What they answer at first is what a real mini's did on 2026-12-31: nothing left, another Mac right.
@@ -103,5 +116,14 @@ int main(void) {
     chips[0].agreed = 0x00018003; look(&sockets[0]); setWires(); assert(givenCount == 1);      // the monitor in it woke: nothing about the wires
     chips[0].agreed = 0x00800001; look(&sockets[0]); setWires(); assert(givenCount == 2 && wiresAre == 1);
     chips[0].state = 0; look(&sockets[0]); setWires(); assert(givenCount == 2 && !wiresAre);
+
+    assert(cableOf(0x06010083) == 0x413);       // what the real mini's back left socket said on 2026-12-31
+    assert(cableOf(0x06010087) == 0x41F && cableOf(0x06110087) == 0x417 && cableOf(0x02010001) == 0x401 && cableOf(0x06800003) == 0x13);
+    chips[0].state = 1; chips[0].agreed = 0x06010083; look(&sockets[0]); setWires(); assert(cableGiven == 0x413 && wiresAre == 2);
+    controllerTrouble = "no link"; setWires(); assert(!cableGiven && wiresAre == 2); setWires(); assert(!cableGiven && givenCount == 3);
+    controllerTrouble = NULL; chips[0].state = 0; look(&sockets[0]); setWires(); assert(!wiresAre);
+    deviceName = "UltraFine 5K"; position = 0;
+    int all = readSockets(NULL, &(DeviceRequest){ (uint8_t *)bytes, 255, &position, 0 });
+    bytes[all] = 0; assert(strstr(bytes, "Thunderbolt: UltraFine 5K\n"));
     puts("right");
 }

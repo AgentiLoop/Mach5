@@ -84,6 +84,18 @@ void startSockets(void);
 const char *giveWiresToThunderbolt(int isTurned);       // NULL, or what went wrong
 void takeWiresBack(void);
 
+// Thunderbolt.c: its controller, which needs those wires from its start to its end. All sleep
+#define CABLE_IS_THERE      (1u << 0)
+#define CABLE_IS_TURNED     (1u << 1)
+#define CABLE_IS_ACTIVE     (1u << 2)
+#define CABLE_LISTENS_BOTH_WAYS (1u << 3)
+#define CABLE_IS_FAST       (1u << 4)           // 20 Gbit/s on each lane
+#define CABLE_IS_THUNDERBOLT (1u << 10)         // 2 or 3; else USB4
+const char *startThunderbolt(uint32_t cable);   // NULL, or what went wrong
+const char *tendThunderbolt(void);              // the same, now and then
+void stopThunderbolt(void);
+const char *thunderboltName(void);              // of what is plugged in; NULL: nothing answers
+
 // Gpu.c
 void startGpu(void);
 

@@ -1,7 +1,7 @@
 // A Mac mini's two USB-C sockets: what is in them, and what was agreed with it. Each has a chip of its own (CD3217) that talks
 // with the other end about power, and about what the cable's fast wires are for: USB, a monitor (DisplayPort) or Thunderbolt.
 // Both chips are on one I2C bus. This asks them, and gives the back left socket's wires to
-// Thunderbolt if that was agreed (Wires.c). Thunderbolt's own part of the M1 has no driver yet.
+// Thunderbolt if that was agreed (Wires.c). Thunderbolt.c then starts the controller behind them.
 //
 // The bus's and the chips' registers are as in m1n1 (src/i2c.c, tps6598x.c; MIT licence, The Asahi Linux Contributors).
 #include "Peripherals.h"
@@ -38,7 +38,10 @@ int volumeIsMounted(void);                                                      
 #define AGREED_MONITOR          (1u << 8)
 #define AGREED_MONITOR_IS_ON    (1u << 15)
 #define AGREED_THUNDERBOLT      (1u << 16)
+#define AGREED_LINK_TRAINING    (1u << 20)      // an active cable's
 #define AGREED_USB4             (1u << 23)
+#define AGREED_SPEED(agreed)    ((agreed) >> 25 & 7)
+#define SPEED_FAST              3u
 
 typedef struct { const char *name; uint8_t place; int isKnown; uint32_t state, agreed; } Socket;
 static Socket sockets[] = { { .name = "back left", .place = 0x38 }, { .name = "back right", .place = 0x3F } };
@@ -101,10 +104,12 @@ static int look(Socket *socket) {               // 1: something is different
 
 // /dev/sockets: a line for each
 static int readSockets(void *context, DeviceRequest *request) {
-    char text[256];
+    char text[320];
     uint32_t length = 0;
+    const char *name = thunderboltName();
     (void)context;
     for (uint32_t index = 0; index < SOCKET_COUNT; index++) length += (uint32_t)describe(&sockets[index], text + length, sizeof text - length);
+    if (name) length += (uint32_t)formatText(text + length, sizeof text - length, "Thunderbolt: %s\n", name);
     if (*request->position >= length) return 0;
     uint32_t count = length - *request->position;
     if (count > request->byteCount) count = request->byteCount;
@@ -117,16 +122,30 @@ static uint32_t thunderboltOf(const Socket *socket) {       // 0: not that. Else
     if (!(socket->state & STATE_PLUG) || !(socket->agreed & AGREED_CONNECTION) || !(socket->agreed & (AGREED_THUNDERBOLT | AGREED_USB4))) return 0;
     return socket->agreed & (AGREED_CONNECTION | AGREED_TURNED);
 }
+static uint32_t cableOf(uint32_t agreed) {
+    uint32_t cable = CABLE_IS_THERE | (agreed & AGREED_TURNED ? CABLE_IS_TURNED : 0) | (AGREED_SPEED(agreed) >= SPEED_FAST ? CABLE_IS_FAST : 0);
+    if (agreed & AGREED_ACTIVE_CABLE) cable |= CABLE_IS_ACTIVE;
+    if (!(agreed & AGREED_THUNDERBOLT)) return cable;
+    if (agreed & AGREED_ACTIVE_CABLE && !(agreed & AGREED_LINK_TRAINING)) cable |= CABLE_LISTENS_BOTH_WAYS;
+    return cable | CABLE_IS_THUNDERBOLT;
+}
+static void endThunderbolt(const char *trouble) {
+    if (!trouble) return;
+    kernelPrint("Thunderbolt: %s\n", trouble);
+    stopThunderbolt();
+}
 static void setWires(void) {            // as the back left socket is now
     static uint32_t given;
     uint32_t wanted = thunderboltOf(&sockets[0]);
-    if (wanted == given) return;
+    if (wanted == given) { endThunderbolt(tendThunderbolt()); return; }
     given = wanted;
+    stopThunderbolt();
     takeWiresBack();
     if (!wanted) return;
     const char *trouble = giveWiresToThunderbolt((wanted & AGREED_TURNED) != 0);
     if (trouble) takeWiresBack();
     kernelPrint("USB-C: back left: %s%s\n", trouble ? "its wires are not Thunderbolt's: " : "its wires are Thunderbolt's", trouble ? trouble : "");
+    if (!trouble) endThunderbolt(startThunderbolt(cableOf(sockets[0].agreed)));
 }
 
 static void watchSockets(void) {
