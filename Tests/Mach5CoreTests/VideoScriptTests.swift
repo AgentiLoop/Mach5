@@ -358,20 +358,50 @@ final class VideoScriptTests: XCTestCase {
             host.pump()
             if mode == "paused" { host.run("v.pause()") }
             let closes = host.closes
-            host.run("check(v.currentTime === 1); v.currentTime = 0; check(v.currentTime === 0 && !v.ended); v.play().then(() => results.push('restarted'), () => {})")
+            host.run(#"var seeks = []; for (const name of ['seeking','timeupdate','seeked']) v.addEventListener(name, () => seeks.push(name)); v.addEventListener('seeked', () => v.play().then(() => results.push('restarted'), () => {})); check(v.currentTime === 1 && !v.seeking); var wasPaused = v.paused; v.currentTime = 0; check(v.currentTime === 0 && !v.ended && v.seeking && v.paused === wasPaused)"#)
             XCTAssertEqual(host.closes, closes + 1, mode)
             XCTAssertEqual(host.requests.count, 2, mode)
             guard host.requests.count == 2 else { host.finish(); continue }
             XCTAssertEqual(host.requests[0].1, host.requests[1].1)
-            host.state.position = 0; host.state.ended = 0; host.state.paused = 1
+            host.state.position = 0; host.state.ended = 0; host.state.paused = 1; host.state.ready = 1
             host.answer(1)
             host.pump()
-            host.run("check(results.includes('restarted') && !v.paused && v.currentTime === 0 && v.volume === 0.5)")
+            host.run("check(v.seeking && seeks.join(',') === 'seeking' && results.length === 0 && v.paused === wasPaused)")
+            host.state.ready = 3
+            host.pump()
+            host.run("check(!v.seeking && seeks.join(',') === 'seeking,timeupdate,seeked'); check(results.includes('restarted') && !v.paused && v.currentTime === 0 && v.volume === 0.5)")
             XCTAssertEqual(host.opened.count, 2, mode)
             XCTAssertEqual(host.gains.last, 0.5, mode)
             host.state.position = 0.25
             host.pump()
-            host.run("check(v.currentTime === 0.25); var rejected = false; try { v.currentTime = 1; } catch (e) { rejected = e.name === 'NotSupportedError'; } check(rejected)")
+            host.run("check(v.currentTime === 0.25); var rejected = false; try { v.currentTime = 1; } catch (e) { rejected = e.name === 'NotSupportedError'; } check(rejected && !v.seeking)")
+            host.finish()
+            XCTAssertTrue(host.jobs.isEmpty)
+        }
+    }
+
+    func testRestartSeekingClearsOnFailureAndReplacement() {
+        for mode in ["error", "replacement"] {
+            let host = Host()
+            host.state.ready = 3
+            host.run("v.play().catch(() => {})")
+            host.answer(0)
+            host.pump()
+            host.state.position = 1
+            host.pump()
+            host.run("v.pause(); var completed = 0; v.addEventListener('seeked', () => completed++); v.currentTime = 0; check(v.seeking)")
+            host.state.position = 0; host.state.paused = 1; host.state.ready = 1
+            if mode == "error" {
+                host.answer(1, status: 500)
+            } else {
+                host.run("v.src = '/replacement.mp4'; check(!v.seeking)")
+                host.answer(1)
+                host.state.ready = 3
+                host.answer(2)
+            }
+            host.pump()
+            host.run("check(!v.seeking && completed === 0)")
+            if mode == "error" { host.run("check(v.error.code === 2)") }
             host.finish()
             XCTAssertTrue(host.jobs.isEmpty)
         }
