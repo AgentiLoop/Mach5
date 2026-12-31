@@ -11,7 +11,7 @@
 #define MEMORY_START        0x820000000         // what the kernel counts its pages from
 #define MEMORY_NEEDED       0x40000000          // from there on, at least
 
-#define DEVICES_START       0x200000000         // the gigabyte with all of the devices below
+#define DEVICES_START       0x200000000         // the gigabyte with all of the devices below; the drive is in the next
 #define CONSOLE_ADDRESS     0x235200000         // UART 0, on the pins of a USB-C socket
 #define CONSOLE_INTERRUPT   605
 #define INTERRUPTS_ADDRESS  0x23B100000         // Apple's own controller, the first kind
@@ -78,6 +78,11 @@ int startMonitor(uint32_t leastWidth, uint32_t leastHeight);     // 0: there is 
 
 // Gpu.c
 void startGpu(void);
+
+// Nvme.c: the Mac's own drive, which X51 only reads
+void startDrive(void);
+void stopDrive(void);                   // may sleep
+int readDrive(uint32_t firstBlock, uint32_t blockCount, void *memory);     // of 4096 bytes. 0 or an error; sleeps
 
 // What the kernel itself has the graphics chip draw: commands as in ChipDraw.h, 16 words each, one after the other into one picture.
 // Only one thread at a time may do that, and it may sleep. After chipFails nothing more is drawn by it.

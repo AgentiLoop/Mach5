@@ -1,5 +1,5 @@
 // An M1 Mac as the kernel's board: the serial console, the volume that came with the kernel, time, and a restart.
-// There are no drivers yet for the Mac's own keyboard, its drive, network or sound, and the four slow processors rest. Of USB
+// There are no drivers yet for the Mac's own keyboard, its network or sound, and the four slow processors rest. Of USB
 // there are a Mac mini's USB-A sockets (PciExpress.c).
 #include "Peripherals.h"
 
@@ -100,7 +100,7 @@ int prepareStorage(void) {
     storageDevice.blockCount = (uint32_t)(head[1] / STRATA_BLOCK_SIZE);
     kernelPrint("The volume is in memory, %u MB: nothing written to it stays.\n", (unsigned)(head[1] >> 20));
     startUsb();
-    if (openDeviceTree()) startGpu();
+    if (openDeviceTree()) { startGpu(); startDrive(); }
     return 0;
 }
 
@@ -148,6 +148,7 @@ void noteTime(uint32_t seconds) { if (seconds > wallClockSeconds()) setWallClock
 static void __attribute__((noreturn)) stayStopped(void) { for (;;) __asm__ volatile("msr daifset, #15; wfi"); }
 
 void switchPower(uint32_t action) {
+    stopDrive();
     if (action != X51PowerRestart) {
         prepareToPanic();       // so that this can be read
         kernelPrint("X51 has ended. Hold the power button to turn the Mac off.\n");
