@@ -80,6 +80,8 @@ typedef struct { Rectangle seam; uint32_t start; } Glow;
 
 static Surface glass, backdrop;
 static Surface otherGlass;                  // what the monitor shows while the next picture is put together in `glass`; no memory: the display cannot flip
+static Rectangle screens[2];                // what of the glass each display shows; all are of one size and beside each other
+static int screenCount = 1, mainScreen;     // that one has the dock, the menus and the desktop
 static Rectangle stale;                     // what of the glass is out of date
 static Rectangle staleBefore;               // what was when the last picture was put together, which the one before that does not have
 static Client clients[CLIENT_LIMIT];
@@ -126,6 +128,18 @@ static int shownHeight(const DeskWindow *window) { return window->height + windo
 static int isPresent(const DeskWindow *window) { return window->phase != PhaseClosing && !window->isHidden && !window->isMinimized && !window->isAway; }
 
 static int limited(int value, int least, int most) { return value > most ? most : value < least ? least : value; }
+
+static int screenNumberOf(Rectangle frame) { // the one that shows most of it
+    int best = mainScreen, most = 0;
+    for (int number = 0; number < screenCount; number++) {
+        Rectangle seen = intersection(frame, screens[number]);
+        if (isEmpty(seen) || seen.width * seen.height <= most) continue;
+        most = seen.width * seen.height;
+        best = number;
+    }
+    return best;
+}
+static Rectangle screenOf(const DeskWindow *window) { return screens[screenNumberOf(frameOf(window))]; }
 
 // MARK: - Talking to programs
 
@@ -610,16 +624,18 @@ static int windowsTop(void) {
     for (int index = 0; index < windowCount; index++) if (isPanel(windows[index]) && windows[index]->edge == DockAtTop && !systemSettings.dockHides) return windows[index]->depth;
     return 0;
 }
+static int topOn(Rectangle screen) { return screen.x == screens[mainScreen].x ? windowsTop() : 0; }       // the dock is only on one
 static int topFor(const DeskWindow *window) { return layerOf(window) == 0 ? windowsTop() : 0; }
 
 static int fillsScreen(const DeskWindow *window) {
-    int height = fullHeight(window) + windowsTop();
-    return layerOf(window) == 0 && !window->x && window->y == windowsTop() && window->width <= glass.width && window->width > glass.width - 40 && height <= glass.height && height > glass.height - 60;
+    Rectangle screen = screenOf(window);
+    int height = fullHeight(window) + topOn(screen);
+    return layerOf(window) == 0 && window->x == screen.x && window->y == topOn(screen) && window->width <= screen.width && window->width > screen.width - 40 && height <= screen.height && height > screen.height - 60;
 }
 
 #define MENU_CLEARANCE 84           // below the title of a window that fills the screen, and what most have under it
 
-static int mainMenuTop(void) { return focused && fillsScreen(focused) && mainMenuY < windowsTop() + MENU_CLEARANCE ? windowsTop() + MENU_CLEARANCE : mainMenuY; }
+static int mainMenuTop(void) { return focused && fillsScreen(focused) && screenOf(focused).x == screens[mainScreen].x && mainMenuY < windowsTop() + MENU_CLEARANCE ? windowsTop() + MENU_CLEARANCE : mainMenuY; }
 
 static void putMainMenuInPlace(DeskWindow *menu) {
     int top = mainMenuTop();
@@ -679,8 +695,9 @@ static void focusInFront(DeskWindow *window) {
 // Its program draws it for that edge.
 static void placePanel(DeskWindow *window) {
     damageWindow(window);
-    window->x = window->edge == DockAtRight ? glass.width - window->width : 0;
-    window->y = window->edge == DockAtBottom ? glass.height - window->height : 0;
+    Rectangle screen = screens[mainScreen];
+    window->x = screen.x + (window->edge == DockAtRight ? screen.width - window->width : 0);
+    window->y = window->edge == DockAtBottom ? screen.height - window->height : 0;
     damageWindow(window);
 }
 
@@ -1032,7 +1049,7 @@ static int isNear(int distance) { return abs(distance) <= systemSettings.snapRea
 // The move that snaps `frame` to the other windows and the edges of the screen, in both
 // directions at once.
 static void considerSnaps(Rectangle frame, int edgesAcross, int edgesDown, Pull *horizontal, Pull *vertical) {
-    considerEdges(horizontal, frame.x, frame.width, 0, glass.width, 0, 1, edgesAcross);
+    for (int number = 0; number < screenCount; number++) considerEdges(horizontal, frame.x, frame.width, screens[number].x, screens[number].width, 0, 1, edgesAcross);
     considerEdges(vertical, frame.y, frame.height, topFor(actedOn), glass.height - topFor(actedOn), 0, 1, edgesDown);
     for (int index = 0; index < windowCount; index++) {
         const DeskWindow *other = windows[index];
@@ -1136,7 +1153,7 @@ static void finishDrag(void) {
         char place[32];
         mainMenuX = window->x;
         mainMenuY = window->y;
-        snprintf(place, sizeof place, "%d %d", mainMenuX, mainMenuY);
+        snprintf(place, sizeof place, "%d %d", mainMenuX - screens[mainScreen].x, mainMenuY);
         saveSetting("windowserver", "mainMenu", place);
     }
     drawTitle(window);
@@ -1222,11 +1239,11 @@ static void reachAim(DeskWindow *window) {
 
 // Makes the window as large as the screen, or puts it back to where it was before that.
 static void toggleFill(DeskWindow *window) {
-    Rectangle aim = { 0, windowsTop(), glass.width, glass.height - windowsTop() };
+    Rectangle screen = screenOf(window), aim = { screen.x, topOn(screen), screen.width, screen.height - topOn(screen) };
     if (window->isShaded) toggleShade(window);
     if (fillsScreen(window)) {
         aim = window->unfilled;
-        if (isEmpty(aim)) aim = (Rectangle){ glass.width / 6, glass.height / 6, glass.width * 2 / 3, glass.height * 2 / 3 };
+        if (isEmpty(aim)) aim = (Rectangle){ screen.x + screen.width / 6, screen.height / 6, screen.width * 2 / 3, screen.height * 2 / 3 };
     } else window->unfilled = frameOf(window);
     if (!window->awaitsSize) { window->askedWidth = window->width; window->askedHeight = window->contents.height; }
     window->wantedWidth = limited(aim.width, WINDOW_SMALLEST, WINDOW_LARGEST);
@@ -1243,7 +1260,7 @@ static void toggleFill(DeskWindow *window) {
 
 // Ordinary windows use the same whole-screen layer as programs that manage it themselves.
 static void toggleWhole(DeskWindow *window) {
-    Rectangle aim = { 0, 0, glass.width, glass.height };
+    Rectangle aim = screenOf(window);
     damageWindow(window);
     if (isWhole(window)) {
         aim = window->beforeWhole;
@@ -1473,6 +1490,8 @@ static void toggleMenus(void) {
     if (underPointer && underPointer->isHidden) pointAt(NULL);
 }
 
+static int monitorsHaveChanged;
+
 static void handleInput(const struct X51InputEvent *event) {
     static int menuKeyIsHeld;       // a key held down comes again and again
     switch (event->kind) {
@@ -1497,6 +1516,7 @@ static void handleInput(const struct X51InputEvent *event) {
         sendTo(window, (struct WindowMessage){ .kind = WindowScrolled, .value = event->value, .detail = (uint32_t)(int32_t)(int16_t)event->code });
         break;
     }
+    case X51InputMonitorsChanged: monitorsHaveChanged = 1; break;
     default: break;
     }
 }
@@ -1524,7 +1544,8 @@ static DeskWindow *findWindow(const Client *client, uint32_t number) {
 static void placeMenu(DeskWindow *menu, DeskWindow *hangsFrom, int distanceDown) {
     if (hangsFrom) {
         menu->x = hangsFrom->x + hangsFrom->width;
-        if (menu->x + menu->width > glass.width && hangsFrom->x >= menu->width) menu->x = hangsFrom->x - menu->width;
+        Rectangle screen = screenOf(hangsFrom);
+        if (menu->x + menu->width > screen.x + screen.width && hangsFrom->x >= screen.x + menu->width) menu->x = hangsFrom->x - menu->width;
         menu->y = limited(hangsFrom->y + distanceDown, 0, glass.height - menu->height);
         if (linkCount < LINK_LIMIT) links[linkCount++] = (Link){ menu, hangsFrom };
     } else if (isMainMenu(menu)) {
@@ -1558,12 +1579,13 @@ static int openWindowFor(Client *client, const struct WindowMessage *message) {
         free(window);
         return status;
     }
-    window->x = last ? last->x : message->x;
+    Rectangle screen = screens[mainScreen];     // programs only know of that
+    window->x = last ? last->x : message->x == WINDOW_ANYWHERE ? message->x : screen.x + message->x;
     window->y = last ? last->y : message->y;
     window->edge = systemSettings.dockEdge;
-    if (isWhole(window)) window->x = window->y = 0;
+    if (isWhole(window)) { window->x = screen.x; window->y = 0; }
     else if (window->x == WINDOW_ANYWHERE || window->y == WINDOW_ANYWHERE) {
-        window->x = 140 + cascade % 8 * 36;
+        window->x = screen.x + 140 + cascade % 8 * 36;
         window->y = 40 + cascade % 8 * 34;
         cascade += layerOf(window) == 0;
     }
@@ -1571,7 +1593,7 @@ static int openWindowFor(Client *client, const struct WindowMessage *message) {
     window->x = limited(window->x, 60 - window->width, glass.width - 60);
     window->y = limited(window->y, topFor(window), glass.height - TITLE_HEIGHT);
     if (layerOf(window) == 0 && !last) { // whole if there is room
-        if (window->x + window->width > glass.width) window->x = limited(glass.width - window->width, 0, window->x);
+        if (window->x + window->width > screen.x + screen.width) window->x = limited(screen.x + screen.width - window->width, screen.x, window->x);
         if (window->y + window->height > glass.height) window->y = limited(glass.height - window->height, topFor(window), window->y);
     }
     int position = windowCount++;
@@ -1971,7 +1993,7 @@ static int bringCovered(Rectangle whole, int covering, int isOwed) {
 
 static struct X51DisplaySurface displaySurface(void) {
     int scale = glass.scale;
-    return (struct X51DisplaySurface){ glass.share, 0, glass.bytesPerRow, (uint32_t)(glass.width * scale), (uint32_t)(glass.height * scale), (uint32_t)scale };
+    return (struct X51DisplaySurface){ glass.share, 0, glass.bytesPerRow, (uint32_t)(screens[0].width * scale), (uint32_t)(screens[0].height * scale), (uint32_t)scale };
 }
 // What the display shows of a window's contents itself, and what is above those: that has to be drawn for each of its pictures.
 typedef struct { int index, count, coverCount; Rectangle parts[X51_DISPLAY_PARTS], covers[WINDOW_LIMIT + 2]; } Direct;
@@ -2215,8 +2237,9 @@ static int scaleOfSize(int width, int height, int wanted) {
 
 static void loadMainMenuPlace(void) {
     char place[32], *end;
+    mainMenuX = screens[mainScreen].x;
     if (loadSetting("windowserver", "mainMenu", place, sizeof place) <= 0) return;
-    mainMenuX = limited((int)strtol(place, &end, 10), 0, glass.width - 60);
+    mainMenuX = limited(mainMenuX + (int)strtol(place, &end, 10), 0, glass.width - 60);
     mainMenuY = limited((int)strtol(end, NULL, 10), 0, glass.height - TITLE_HEIGHT);
 }
 
@@ -2227,13 +2250,25 @@ static int moveIntoView(int start, int end, int length, int lengthBefore) {
 }
 
 // Brings the windows into a screen of another size. Those joined stay together.
-static void arrangeWindows(int widthBefore, int heightBefore) {
+static void arrangeWindows(int widthBefore, int heightBefore, const Rectangle *screensBefore, int countBefore) {
     int isArranged[WINDOW_LIMIT] = { 0 };
+    // Each goes with its screen, or to the main one if that is gone.
+    for (int index = 0; index < windowCount; index++) {
+        DeskWindow *window = windows[index];
+        int from = 0;
+        for (int number = 1; number < countBefore; number++) if (window->x + window->width / 2 >= screensBefore[number].x && window->x + window->width / 2 < screensBefore[number].x + screensBefore[number].width) from = number;
+        int move = screens[from < screenCount ? from : mainScreen].x - screensBefore[from].x;
+        if (isDesktop(window) || (isWhole(window) && isEmpty(window->beforeWhole))) window->x = screens[mainScreen].x;
+        else window->x += move;
+        window->unfilled.x += move;
+        window->beforeWhole.x += move;
+        window->aimX += move;
+    }
     for (int index = 0; index < windowCount; index++) {
         DeskWindow *window = windows[index];
         if (!isEmpty(window->beforeWhole)) {
-            window->wantedWidth = glass.width;
-            window->wantedHeight = glass.height;
+            window->wantedWidth = screens[0].width;
+            window->wantedHeight = screens[0].height;
             askForSize(window);
         }
         if (isPanel(window)) placePanel(window);
@@ -2248,10 +2283,10 @@ static void arrangeWindows(int widthBefore, int heightBefore) {
             isArranged[other] = 1;
             moved->x = limited(moved->x, 60 - moved->width, glass.width - 60);  // a title always stays within reach
             moved->y = limited(moved->y, topFor(moved), glass.height - TITLE_HEIGHT);
-            if (!(moved->style & WindowStyleResizable) || (moved->width <= glass.width && fullHeight(moved) <= glass.height)) continue;
+            if (!(moved->style & WindowStyleResizable) || (moved->width <= screens[0].width && fullHeight(moved) <= glass.height)) continue;
             moved->askedWidth = moved->width;
             moved->askedHeight = moved->contents.height;
-            moved->wantedWidth = moved->width < glass.width ? moved->width : glass.width;
+            moved->wantedWidth = moved->width < screens[0].width ? moved->width : screens[0].width;
             moved->wantedHeight = (fullHeight(moved) < glass.height ? fullHeight(moved) : glass.height) - titleHeight(moved);
             askForSize(moved);
         }
@@ -2264,14 +2299,20 @@ static void arrangeWindows(int widthBefore, int heightBefore) {
 
 // Draws everything at the new size before the glass changes over to it. 0, or an error; then
 // all is as it was.
-static int changeDisplay(int width, int height, int scale) {
-    Surface newGlass = createSurfaceAt(width, height, 4, scale), newBackdrop = createSurfaceAt(width, height, 4, scale);
+static int hasNoWide;               // it did not work with the monitors there are
+static int shownDisplays, shownMain;        // the settings it was done with
+static int canBeWide(int width, int height, int scale) { return systemSettings.displays != DisplaysMirrored && !hasNoWide && x51ControlDisplay(X51DisplayHasSecond, (uintptr_t)(width * scale) << 16 | (uintptr_t)(height * scale)) > 0; }
+
+static int changeDisplay(int width, int height, int scale) { // of each screen
+    int count = canBeWide(width, height, scale) ? 2 : 1;
+    Surface newGlass = createSurfaceAt(count * width, height, 4, scale), newBackdrop = createSurfaceAt(count * width, height, 4, scale);
     if (!newGlass.memory || !newBackdrop.memory) {
         releaseSurface(&newGlass);
         releaseSurface(&newBackdrop);
         return -X51ErrorOutOfMemory;
     }
-    int widthBefore = glass.width, heightBefore = glass.height, scaleBefore = glass.scale;
+    int widthBefore = glass.width, heightBefore = glass.height, scaleBefore = glass.scale, countBefore = screenCount;
+    Rectangle screensBefore[2] = { screens[0], screens[1] };
     finishDrawing();
     releaseSurface(&glass);
     releaseSurface(&otherGlass);
@@ -2279,11 +2320,21 @@ static int changeDisplay(int width, int height, int scale) {
     glass = newGlass;
     backdrop = newBackdrop;
     stale = (Rectangle){ 0, 0, 0, 0 };
-    if (widthBefore) arrangeWindows(widthBefore, heightBefore);
+    shownDisplays = systemSettings.displays;
+    shownMain = systemSettings.mainDisplay;
+    screenCount = count;
+    mainScreen = count > 1 ? shownMain : 0;
+    for (int number = 0; number < count; number++) screens[number] = (Rectangle){ count > 1 && number == (shownDisplays == DisplaysSecondAtLeft ? 0 : 1) ? width : 0, 0, width, height };
+    if (widthBefore) arrangeWindows(widthBefore, heightBefore, screensBefore, countBefore);
     prepareBackdrop();
     showStale();
     struct X51DisplaySurface surface = displaySurface();
-    int status = x51ControlDisplay(X51DisplayShow, (uintptr_t)&surface);
+    int status;
+    if (count > 1) {
+        struct X51DisplayWide wide = { .part = surface, .width = (uint32_t)(2 * width * scale), .height = (uint32_t)(height * scale), .x = { (uint32_t)(screens[0].x * scale), (uint32_t)(screens[1].x * scale) } };
+        status = x51ControlDisplay(X51DisplayShowWide, (uintptr_t)&wide);
+        if (status < 0) { hasNoWide = 1; return changeDisplay(width, height, scale); }      // it went meanwhile
+    } else status = x51ControlDisplay(X51DisplayShow, (uintptr_t)&surface);
     if (status < 0) stopWith("display", status);
     glassIsStretched = x51ControlDisplay(X51DisplayIsStretched, 0) > 0;
     // Two that take turns, if the display can flip and there is memory for another.
@@ -2292,13 +2343,13 @@ static int changeDisplay(int width, int height, int scale) {
     if (otherGlass.memory) flip((Rectangle){ 0, 0, width, height }, &(Direct){ .count = 0 });
     displayScale = scale;
     if (scale != scaleBefore) setPointerImage();
-    if (scale != scaleBefore || pointerX >= width || pointerY >= height) movePointer((uint32_t)(limited(pointerX, 0, width - 1) * scale) << 16 | (uint32_t)(limited(pointerY, 0, height - 1) * scale));
+    if (scale != scaleBefore || pointerX >= glass.width || pointerY >= height) movePointer((uint32_t)(limited(pointerX, 0, glass.width - 1) * scale) << 16 | (uint32_t)(limited(pointerY, 0, height - 1) * scale));
     return 0;
 }
 
 
 static int beginTrial(int width, int height, int scale, uint32_t milliseconds) {
-    int widthBefore = glass.width, heightBefore = glass.height, scaleBefore = glass.scale;
+    int widthBefore = screens[0].width, heightBefore = screens[0].height, scaleBefore = glass.scale;
     for (int index = 0; index < windowCount; index++) { windows[index]->frameBefore = frameOf(windows[index]); windows[index]->hasFrameBefore = !isBare(windows[index]); }
     int status = changeDisplay(width, height, scale);
     if (status < 0) return status;
@@ -2336,9 +2387,21 @@ static void endTrial(void) {
     dropBrokenLinks();
 }
 
-static void tellDisplay(void) { tellEveryone(&(struct WindowMessage){ .kind = WindowDisplayChanged, .value = (uint32_t)glass.scale, .width = glass.width, .height = glass.height }); }
+static void tellDisplay(void) { tellEveryone(&(struct WindowMessage){ .kind = WindowDisplayChanged, .value = (uint32_t)glass.scale, .width = screens[0].width, .height = screens[0].height }); }
 
-static int isShown(int width, int height, int scale) { return width == glass.width && height == glass.height && scale == glass.scale; }
+static int isShown(int width, int height, int scale) { return width == screens[0].width && height == screens[0].height && scale == glass.scale; }
+
+// After a monitor came or went, or one of those settings was changed.
+static void considerScreens(void) {
+    if (!monitorsHaveChanged && systemSettings.displays == shownDisplays && systemSettings.mainDisplay == shownMain) return;
+    if (monitorsHaveChanged) hasNoWide = 0;
+    monitorsHaveChanged = 0;
+    if (canBeWide(screens[0].width, screens[0].height, glass.scale) || screenCount > 1) {
+        if (changeDisplay(screens[0].width, screens[0].height, glass.scale) == 0) tellDisplay();
+    }
+    shownDisplays = systemSettings.displays;
+    shownMain = systemSettings.mainDisplay;
+}
 
 static void requestDisplay(int pixelWidth, int pixelHeight, int wantedScale, uint32_t trialMilliseconds) {
     int scale = scaleOfSize(pixelWidth, pixelHeight, wantedScale);
@@ -2429,6 +2492,7 @@ int main(void) {
         if (readyCount > 0) for (int index = 0; index < CLIENT_LIMIT; index++) if (entries[2 + index].ready && clients[index].channel >= 0) readClient(&clients[index]);
         if (readyCount > 0 && entries[1].ready) acceptClient(port);
         if (trial.isActive && (int)(x51Milliseconds() - trial.deadline) >= 0) { endTrial(); tellDisplay(); }
+        considerScreens();
         int hidePointer = focused && isPresent(focused) && focused->client && focused->client->hidesPointer;
         if (hidePointer != pointerIsHidden) { pointerIsHidden = hidePointer; setPointerImage(); }
         int hasNewPicture = !isEmpty(stale) || hasNewPage;

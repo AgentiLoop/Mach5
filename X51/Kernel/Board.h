@@ -58,11 +58,17 @@ int askBoardFirmware(uint32_t tag, uint32_t *values, uint32_t valueCount);     /
 
 // The display. A picture is rows of pixels in video memory: the bytes alpha, red, green, blue.
 struct X51DisplaySizes;
+struct X51DisplayWide;
 struct X51PointerImage;
 struct X51DrawCommand;
 uint32_t readDisplaySizes(struct X51DisplaySizes *sizes);   // which it has now; a count of 0: no display
 void showPicture(uintptr_t address, uint32_t bytesPerRow, uint32_t sizeNumber);    // until hidden, with what is drawn in it later
+#ifdef APPLE_SILICON
+int canShowWide(uint32_t sizeNumber);        // there is a second monitor, and both have just that size
+int showWidePicture(uintptr_t address, uint32_t bytesPerRow, uint32_t sizeNumber, const struct X51DisplayWide *wide);     // 0: it cannot; then what was shown stays
+#endif
 void hidePicture(void);
+void readPointerRoom(int *width, int *height);  // how far the pointer can go: over all of the picture, of every monitor
 int pictureIsStretched(void);       // to a glass of another size
 int pictureCanFlip(void);           // whether the monitor can be sent another picture of that size in place of it, without a copy
 typedef struct { uint32_t x, y, width, height, address, bytesPerRow; } DisplayPart;     // in pixels

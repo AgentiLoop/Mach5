@@ -207,6 +207,7 @@ static void takeMovement(UsbReader *reader, const uint8_t *report, uint32_t byte
     if (pointerX < 0) { pointerX = width / 2; pointerY = height / 2; }      // where the window server puts it
     else if (scale != pointerScale) { pointerX = pointerX / pointerScale * scale; pointerY = pointerY / pointerScale * scale; }     // and leaves it
     pointerScale = scale;
+    if (sizes.count) readPointerRoom(&width, &height);
     if (byteCount == 0) return;
     if (mouse->hasFingers) {
         int isRest = mouse->isContinued;

@@ -13,13 +13,7 @@ static struct X51PointerImage *pointerImage;
 #define DRAW_LIST_ORDER 6u
 _Static_assert(X51_LONGEST_DRAW_LIST * sizeof(struct X51DrawCommand) <= PAGE_SIZE << DRAW_LIST_ORDER, "the list has room");
 
-static void showShare(Share *share, uint32_t byteOffset, uint32_t bytesPerRow, uint32_t sizeNumber) {
-    if (share) {
-        holdShare(share);       // what is on the glass stays in memory
-        showPicture(share->physicalStart + byteOffset, bytesPerRow, sizeNumber);
-    } else {
-        hidePicture();
-    }
+static void keepShown(Share *share) {           // which is held
     if (shownShare) releaseShare(shownShare);
     if (leavingShare) releaseShare(leavingShare);
     shownShare = share;
@@ -27,6 +21,15 @@ static void showShare(Share *share, uint32_t byteOffset, uint32_t bytesPerRow, u
     if (partsShare) releaseShare(partsShare);
     if (leavingParts) releaseShare(leavingParts);
     partsShare = leavingParts = NULL;
+}
+static void showShare(Share *share, uint32_t byteOffset, uint32_t bytesPerRow, uint32_t sizeNumber) {
+    if (share) {
+        holdShare(share);       // what is on the glass stays in memory
+        showPicture(share->physicalStart + byteOffset, bytesPerRow, sizeNumber);
+    } else {
+        hidePicture();
+    }
+    keepShown(share);
 }
 
 #define FLIP_PATIENCE 40u       // milliseconds: a monitor that is just sent another size takes none
@@ -60,6 +63,11 @@ int controlDisplay(uint32_t operation, UserAddress argument) {
         return copyToUser(argument, &information, sizeof information);
     }
     case X51DisplayIsStretched: return pictureIsStretched();
+#ifdef APPLE_SILICON
+    case X51DisplayHasSecond:
+        for (uint32_t number = 0; number < sizes.count; number++) if (sizes.sizes[number].width == argument >> 16 && sizes.sizes[number].height == (argument & 0xFFFF)) return canShowWide(number);
+        return 0;
+#endif
     case X51DisplayGetSizes: return copyToUser(argument, &sizes, sizeof sizes);
     case X51DisplayWaitForFrame:
         if (argument & X51_DISPLAY_SINCE && (frameCount() & 0x7FFFFFFF) != (argument & 0x7FFFFFFF)) return (int)(frameCount() & 0x7FFFFFFF);
@@ -118,6 +126,25 @@ int controlDisplay(uint32_t operation, UserAddress argument) {
         showShare(share, surface.byteOffset, surface.bytesPerRow, number);
         return 0;
     }
+#ifdef APPLE_SILICON
+    case X51DisplayShowWide: {
+        struct X51DisplayWide wide;
+        status = copyFromUser(&wide, argument, sizeof wide);
+        if (status < 0) return status;
+        const struct X51DisplaySurface part = wide.part;
+        Share *share = findShare(part.share);
+        uint32_t number = 0;
+        while (number < sizes.count && (sizes.sizes[number].width != part.width || sizes.sizes[number].height != part.height || sizes.sizes[number].scale != part.scale)) number++;
+        if (number == sizes.count || !share || share->kind != X51ShareVideo || wide.width > 16384 || wide.height > 16384 || part.bytesPerRow < wide.width * 4 || part.bytesPerRow > 65536 || part.byteOffset > share->byteCount
+            || (uint64_t)part.bytesPerRow * wide.height > share->byteCount - part.byteOffset) return -X51ErrorInvalid;
+        for (int index = 0; index < 2; index++) if (part.width > wide.width || wide.x[index] > wide.width - part.width || part.height > wide.height || wide.y[index] > wide.height - part.height) return -X51ErrorInvalid;
+        if (share->isDrawnIn) { sleepOn(&drawing, 0, 0); return controlDisplay(operation, argument); }
+        holdShare(share);
+        if (!showWidePicture(share->physicalStart + part.byteOffset, part.bytesPerRow, number, &wide)) { releaseShare(share); return -X51ErrorNotSupported; }
+        keepShown(share);
+        return 0;
+    }
+#endif
     case X51DisplaySetPointerImage:
         status = copyFromUser(pointerImage, argument, sizeof *pointerImage);
         if (status < 0) return status;

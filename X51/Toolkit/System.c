@@ -26,6 +26,8 @@ void loadSystemSettings(void) {
     systemSettings.dockHides = settingNumber("dockHides", 0, 0, 1);
     systemSettings.dockEdge = settingNumber("dockEdge", DockAtBottom, DockAtBottom, DockAtTop);
     systemSettings.dockOpacity = settingNumber("dockOpacity", 100, 0, 100);
+    systemSettings.displays = settingNumber("displays", DisplaysSecondAtRight, DisplaysMirrored, DisplaysSecondAtLeft);
+    systemSettings.mainDisplay = settingNumber("mainDisplay", 0, 0, 1);
     systemSettings.remembersDesktop = settingNumber("remembersDesktop", 1, 0, 1);
     systemSettings.volume = settingNumber("volume", 100, 0, 100);
     systemSettings.beep = settingNumber("beep", 0, 0, BEEP_COUNT - 1);

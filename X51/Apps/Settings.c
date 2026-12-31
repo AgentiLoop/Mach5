@@ -19,6 +19,8 @@
 #define CHOICES_LEFT 190
 #define CHOICE_SPACING 104
 #define GRID_TOP 112
+#define SECOND_TOP 394          // below the sizes, where the window is higher if there is a second display
+#define SECOND_HEIGHT 72
 #define APP_LIMIT 12
 #define REMEMBER_TOP 280
 #define VOLUME_TOP 60
@@ -52,7 +54,8 @@ static int startCount;
 
 #define TRIAL_MILLISECONDS 15000
 static struct X51DisplaySizes sizes;
-static Button *sizeButtons[X51_DISPLAY_SIZE_LIMIT];
+static Button *sizeButtons[X51_DISPLAY_SIZE_LIMIT], *secondButtons[3], *mainButtons[2];
+static int hasSecond;
 typedef struct { int width, height, scale; } DisplaySize;  // in pixels
 static DisplaySize shownSize, sizeBefore, triedSize;
 static DisplaySize listedSize(int index) { return (DisplaySize){ (int)sizes.sizes[index].width, (int)sizes.sizes[index].height, (int)sizes.sizes[index].scale }; }
@@ -494,6 +497,13 @@ static int isStarted(const char *name) {
     return 0;
 }
 
+// The setting says at which side the Thunderbolt display is. Here the second one is whichever is not the main one: if that is
+// the HDMI display, it is at the other side. The same both ways.
+static int sideOfSecond(int displays) {
+    if (!systemSettings.mainDisplay || displays == DisplaysMirrored) return displays;
+    return displays == DisplaysSecondAtLeft ? DisplaysSecondAtRight : DisplaysSecondAtLeft;
+}
+
 static void showSettings(void) {
     for (int index = 0; index < 3; index++) snapButtons[index]->isOn = systemSettings.snapReach == snapReaches[index];
     for (int index = 0; index < 3; index++) orderButtons[index]->isOn = systemSettings.dockOrder == index;
@@ -507,6 +517,8 @@ static void showSettings(void) {
     for (int index = 0; index < SOUND_KIND_COUNT; index++) soundSwitches[index]->isOn = *soundKinds[index].isOn;
     if (!isSettingVolume) shownVolume = systemSettings.volume;
     for (uint32_t index = 0; index < sizes.count; index++) sizeButtons[index]->isOn = isSameSize(listedSize((int)index), shownSize);
+    for (int index = 0; index < 3; index++) secondButtons[index]->isOn = sideOfSecond(systemSettings.displays) == secondButtons[index]->tag;
+    for (int index = 0; index < 2; index++) mainButtons[index]->isOn = systemSettings.mainDisplay == index;
     for (int index = 0; index < startCount; index++) startSwitches[index]->isOn = isStarted(startSwitches[index]->label);
     redrawWindow(window);
 }
@@ -630,6 +642,9 @@ static void drawSettings(Window *shown) {
     case PageScreen:
         drawHeading(HEADING_TOP, "Screen size");
         drawNote(NOTE_TOP, sizes.count && sizes.sizes[sizes.count - 1].scale == 2 ? "HiDPI draws everything with twice the detail, for Retina and 4K displays." : "You are asked to keep it, or it goes back.");
+        if (!hasSecond) break;
+        drawHeading(SECOND_TOP + 6, "Second display");
+        drawHeading(SECOND_TOP + 42, "Main display");
         break;
     case PageNetwork: drawNetwork(); break;
     case PageRadio: drawRadio(&shown->surface); break;
@@ -704,6 +719,8 @@ static void turnPage(Window *shown, uint32_t usage, uint32_t modifiers) {
 static void chooseSnap(Window *shown, Button *button) { changeNumber("snapReach", snapReaches[button->tag]); }
 static void chooseOrder(Window *shown, Button *button) { changeNumber("dockOrder", button->tag); }
 static void chooseEdge(Window *shown, Button *button) { changeNumber("dockEdge", button->tag); }
+static void chooseSecond(Window *shown, Button *button) { changeNumber("displays", sideOfSecond(button->tag)); }
+static void chooseMain(Window *shown, Button *button) { changeNumber("mainDisplay", button->tag); }
 static void chooseNameSize(Window *shown, Button *button) { changeNumber("iconTextSize", button->tag); }
 static void chooseNameWidth(Window *shown, Button *button) { changeNumber("iconNameWidth", button->tag); }
 static void switchLargeText(Window *shown, Button *button) { changeNumber("hasLargeText", !button->isOn); }
@@ -777,7 +794,16 @@ static void readMachine(void) {
     x51VolumeInformation(&volume);
     x51ControlNetwork(X51NetworkGetInformation, (uintptr_t)&network);
 }
-static void readMachineAgain(void) { readMachine(); redrawWindow(window); }
+// It comes and goes while this runs. Its buttons are on no page while there is none.
+static void lookForSecond(void) {
+    int isThere = x51ControlDisplay(X51DisplayHasSecond, (uintptr_t)shownSize.width << 16 | (uintptr_t)shownSize.height) > 0;
+    for (int index = 0; index < 3; index++) secondButtons[index]->page = isThere ? tabOf(PageScreen) : -1;
+    for (int index = 0; index < 2; index++) mainButtons[index]->page = isThere ? tabOf(PageScreen) : -1;
+    if (isThere == hasSecond) return;
+    hasSecond = isThere;
+    resizeWindow(window, windowWidth, WINDOW_HEIGHT + (hasSecond ? SECOND_HEIGHT : 0));
+}
+static void readMachineAgain(void) { readMachine(); lookForSecond(); redrawWindow(window); }
 
 // MARK: - Start
 
@@ -859,6 +885,10 @@ int main(void) {
     for (uint32_t index = 0; index < sizes.count; index++) {
         sizeButtons[index] = addControl(PageScreen, ButtonChoice, MARGIN + (int)index % 3 * columnSpacing, GRID_TOP + (int)index / 3 * 38, columnWidth, nameOfSize(listedSize((int)index)), (int)index, chooseSize);
     }
+    static const struct { const char *label; int displays; } seconds[] = { { "Same picture", DisplaysMirrored }, { "At the left", DisplaysSecondAtLeft }, { "At the right", DisplaysSecondAtRight } };
+    for (int index = 0; index < 3; index++) secondButtons[index] = addControl(PageScreen, ButtonChoice, CHOICES_LEFT + index * 124, SECOND_TOP, 118, seconds[index].label, seconds[index].displays, chooseSecond);
+    for (int index = 0; index < 2; index++) mainButtons[index] = addControl(PageScreen, ButtonChoice, CHOICES_LEFT + index * 124, SECOND_TOP + 36, 118, index ? "Thunderbolt" : "HDMI", index, chooseMain);
+    lookForSecond();
     watchDisplay(takeDisplay);
     readMachine();
     showSettings();

@@ -221,11 +221,14 @@ enum X51DisplayOperation {
     X51DisplayIsStretched = 8,      // 1: the glass has other rows and columns than the picture shown, and nothing but the kernel can write there
     X51DisplayFlip = 9,             // X51DisplaySurface: of the same size as the one shown, in place of it from the next frame on; nothing is copied
     X51DisplayAwaitFlip = 10,       // until the monitor no longer shows the one before, which can be drawn in then. 1: the display can flip, 0: it cannot
-    X51DisplayFlipLayers = 11       // X51DisplayLayers: like X51DisplayFlip, or with the one that is shown again, and parts of another share above it
+    X51DisplayFlipLayers = 11,      // X51DisplayLayers: like X51DisplayFlip, or with the one that is shown again, and parts of another share above it
+    X51DisplayShowWide = 12,        // X51DisplayWide: like X51DisplayShow, but each of two monitors shows its own part. After X51DisplayShow both show the same
+    X51DisplayHasSecond = 13        // width << 16 | height: 1: there is a second monitor, and both can show parts of that size
 };
 // Sizes are in pixels; `scale` is how many of them, 1 or 2, a point should have each way.
 struct X51DisplayInformation { uint32_t width, height, framesPerSecond, scale; };
 struct X51DisplaySurface { uint32_t share, byteOffset, bytesPerRow, width, height, scale; };   // the display takes that size
+struct X51DisplayWide { struct X51DisplaySurface part; uint32_t width, height, x[2], y[2]; };   // part: its width and height are those of each monitor's, its share all of the picture
 #define X51_DISPLAY_PARTS 6
 struct X51DisplayLayers {           // the parts are pixels of one picture, solid, and shown where x and y say; nobody may draw there while they are
     struct X51DisplaySurface ground;
@@ -262,7 +265,8 @@ struct X51DrawCommand {
 // Input events, as /dev/input gives them.
 enum X51InputKind {
     X51InputKeyDown = 1, X51InputKeyUp = 2, X51InputPointerMoved = 3,
-    X51InputButtonDown = 4, X51InputButtonUp = 5, X51InputScrolled = 6
+    X51InputButtonDown = 4, X51InputButtonUp = 5, X51InputScrolled = 6,
+    X51InputMonitorsChanged = 7 // a second one came or went: X51DisplayHasSecond says which
 };
 struct X51InputEvent {
     uint32_t kind;
