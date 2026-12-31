@@ -257,13 +257,21 @@ int drawCommands(UserAddress address, uint32_t commandCount) {
             releaseShare(busy);
             continue;
         }
+#ifdef APPLE_SILICON
+        if (isAsleep) { sleepOn(&drawing, 0, 0); continue; }        // the graphics chip draws one list after the other, and all of them
+#endif
         useShares(shares, commandCount);
         if (!isAsleep) { // meanwhile others may use this processor's list
             isAsleep = 1;
             memcpy(sleepersShares, shares, commandCount * sizeof *shares);
             runDrawListAsleep(commands, commandCount);
+#ifdef APPLE_SILICON
+            isAsleep = 0;               // before the others are woken
+#endif
             leaveShares(sleepersShares, commandCount);
+#ifndef APPLE_SILICON
             isAsleep = 0;
+#endif
             return 0;
         }
         runDrawList(commands, commandCount);

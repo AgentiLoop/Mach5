@@ -3,7 +3,7 @@
 #include "Kernel.h"
 
 #define KIND_FROM_PROGRAM 8u            // the vectors' kinds: from here on, from a program
-enum { EventSynchronous = 0, EventInterrupt = 1 };      // a kind's lowest two bits
+enum { EventSynchronous = 0, EventInterrupt = 1, EventFastInterrupt = 2 };      // a kind's lowest two bits
 
 // The syndrome's class: what happened.
 #define CLASS_FLOATING_POINT 0x07u
@@ -39,11 +39,11 @@ static int isOutside[PROCESSOR_LIMIT];  // it is in kernel code, but has left th
 void leaveKernel(void) {
     isOutside[processorNumber()] = 1;
     giveKernel();
-    __asm__ volatile("msr daifclr, #2" ::: "memory");
+    __asm__ volatile("msr daifclr, " INTERRUPT_BITS ::: "memory");
 }
 
 void enterKernel(void) {
-    __asm__ volatile("msr daifset, #2" ::: "memory");
+    __asm__ volatile("msr daifset, " INTERRUPT_BITS ::: "memory");
     takeKernel();
     isOutside[processorNumber()] = 0;
 }
@@ -51,9 +51,15 @@ void enterKernel(void) {
 // Stops the processor until there is an interrupt, and has it handled. The others may have the kernel meanwhile.
 void waitForInterrupt(void) {
     giveKernel();
+#ifdef APPLE_SILICON
+    // A fast processor of the M1's sleeps so deeply that all its registers may be empty afterwards, but for the stack pointer and the system's.
+    __asm__ volatile("stp x29, x30, [sp, #-16]!; dsb sy; wfi; ldp x29, x30, [sp], #16" ::: "memory", "cc", "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9",
+        "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x18", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28");
+#else
     __asm__ volatile("dsb sy; wfi" ::: "memory");       // one that came before this ends it at once
+#endif
     takeKernel();
-    __asm__ volatile("msr daifclr, #2; isb; msr daifset, #2" ::: "memory");
+    __asm__ volatile("msr daifclr, " INTERRUPT_BITS "; isb; msr daifset, " INTERRUPT_BITS ::: "memory");
 }
 
 void __attribute__((noreturn)) otherProcessorMain(void) {
@@ -120,6 +126,9 @@ void handleTrap(TrapFrame *frame) {
     if (wasOutside) isOutside[processorNumber()] = 0;
     switch (frame->kind & 3) {
     case EventSynchronous: handleSynchronous(frame, fromProgram); break;
+#ifdef APPLE_SILICON
+    case EventFastInterrupt:
+#endif
     case EventInterrupt: handleDeviceInterrupt(); break;
     default: panic("trap of kind %u, %x, at %p", (unsigned)frame->kind, (unsigned)frame->syndrome, (void *)frame->programCounter);
     }

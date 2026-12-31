@@ -1359,6 +1359,10 @@ static int unlinkDevice(uint32_t directory, const char *name) {
     return status;
 }
 
+#ifdef APPLE_SILICON
+int volumeIsMounted(void) { return volume != NULL; }
+#endif
+
 int addDeviceNode(const char *name, uint32_t deviceNumber, uint32_t permissions) {
     uint32_t directory, node;
     lockVolume();

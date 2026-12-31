@@ -308,6 +308,10 @@ int64_t __moddi3(int64_t dividend, int64_t divisor) {
 #ifdef __powerpc__
 // Between 64-bit numbers and doubles, which its instructions do not go.
 double __floatundidf(uint64_t number) { return (double)(uint32_t)(number >> 32) * 4294967296.0 + (double)(uint32_t)number; }
+float __floatundisf(uint64_t number) {
+    if (number >> 53) number = (number & ~0x7FFull) | ((number & 0x7FF) != 0) << 11;      // what a double has no room for, as one bit: it is rounded once
+    return (float)__floatundidf(number);
+}
 double __floatdidf(int64_t number) { return (double)(int32_t)(number >> 32) * 4294967296.0 + (double)(uint32_t)number; }
 uint64_t __fixunsdfdi(double number) {
     if (!(number >= 1)) return 0;
@@ -315,6 +319,7 @@ uint64_t __fixunsdfdi(double number) {
     uint32_t high = (uint32_t)(number / 4294967296.0);
     return (uint64_t)high << 32 | (uint32_t)(number - (double)high * 4294967296.0);
 }
+uint64_t __fixunssfdi(float number) { return __fixunsdfdi(number); }
 int64_t __fixdfdi(double number) {
     if (number >= 9223372036854775808.0) return 0x7FFFFFFFFFFFFFFF;
     if (number < -9223372036854775808.0) return -0x7FFFFFFFFFFFFFFF - 1;

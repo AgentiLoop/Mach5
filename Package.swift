@@ -25,8 +25,8 @@ let package = Package(
         .target(name: "QuickJS", path: "X51/Web/QuickJS", exclude: ["LICENSE"], cSettings: [.define("NDEBUG"), .unsafeFlags(["-O2", "-w", "-fwrapv"])]),
         // What reads their sounds (BSD).
         .target(name: "OpusDecoder", path: "X51/Web/Opus", exclude: ["LICENSE"], cSettings: [.define("OPUS_BUILD"), .define("VAR_ARRAYS"), .define("DISABLE_DEBUG_FLOAT"), .headerSearchPath("celt"), .headerSearchPath("silk"), .headerSearchPath("src"), .unsafeFlags(["-O2", "-w"])]),
-        // X51's web engine, likewise for the tests; Main.c is the program around it in X51, GpuCard.c for the Raspberry Pi 5's GPU.
-        .target(name: "WebEngine", dependencies: ["OpusDecoder", "QuickJS"], path: "X51/Web", exclude: ["Main.c", "Fetch.c", "Machine.c", "GpuCard.c", "CardHost.c", "QuickJS", "Opus", "Jit"], cSettings: [.headerSearchPath("../Shared"), .unsafeFlags(["-O2"])]),
+        // X51's web engine, likewise for the tests; Main.c is the program around it in X51, GpuCard.c for the Raspberry Pi 5's GPU, AgxCard.c for the M1's.
+        .target(name: "WebEngine", dependencies: ["OpusDecoder", "QuickJS"], path: "X51/Web", exclude: ["Main.c", "Fetch.c", "Machine.c", "GpuCard.c", "AgxCard.c", "CardHost.c", "QuickJS", "Opus", "Jit"], cSettings: [.headerSearchPath("../Shared"), .unsafeFlags(["-O2"])]),
         // X51's .zip archives, for the tests and for Arcade.
         .target(name: "Archive", path: "X51/Archive", publicHeadersPath: ".", cSettings: [.unsafeFlags(["-O2"])]),
         // X51's arcade boards, for the tests; X51/Apps/Arcade.c is the window around them.

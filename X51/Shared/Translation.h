@@ -5,7 +5,12 @@
 #define ARM64_TRANSLATION_H
 
 // MAIR: 0 is memory, cached; 1 is the board's registers; 2 is memory that is not cached.
+#ifdef APPLE_SILICON
+#define MEMORY_ATTRIBUTES 0x044400FF    // there the registers must not answer a write before it is done, but on PCI Express (3) they must
+#define BLOCK_PCI 0x6000000000040D
+#else
 #define MEMORY_ATTRIBUTES 0x4404FF
+#endif
 
 // TCR: both halves 39 bits and 4 KB pages, tables cached and shared, 40-bit physical addresses,
 // 16-bit space identifiers in TTBR0.

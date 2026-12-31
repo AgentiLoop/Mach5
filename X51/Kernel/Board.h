@@ -1,5 +1,5 @@
 // What the kernel needs of the computer around the processor. Each kind of computer has a
-// folder with these: Mach5, or RaspberryPi. The rest of the kernel knows no device's registers.
+// folder with these: Mach5, RaspberryPi, or AppleSilicon. The rest of the kernel knows no device's registers.
 #ifndef X51_BOARD_H
 #define X51_BOARD_H
 
@@ -9,7 +9,7 @@ typedef uintptr_t PhysicalAddress;
 
 extern const char boardName[], boardHostName[];
 
-uint32_t mainMemorySize(void);      // from address 0
+uint32_t mainMemorySize(void);      // from MEMORY_START, which is address 0 unless the board says otherwise
 // More of it further on: how many bytes, or 0. For what programs have; the kernel's own memory, which devices and the
 // firmware may have to find, comes from the first.
 uint64_t moreMemorySize(PhysicalAddress *start);

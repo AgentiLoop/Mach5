@@ -24,10 +24,14 @@
 
 #define LARGE_PAGE              (2u << 20)
 #define FIRMWARE_REACHES        0x3FFFFFFFu // it gives addresses as its own processor has them
-#define FIRST_VIDEO_ADDRESS     KERNEL_REACHES
+#define FIRST_VIDEO_ADDRESS     (MEMORY_START + KERNEL_REACHES)
 #define SMALLEST_WIDTH          1024u       // of what the desktop needs
 #define SMALLEST_HEIGHT         640u
+#ifdef APPLE_SILICON
+#define LARGEST_WIDTH           5120u
+#else
 #define LARGEST_WIDTH           4096u
+#endif
 #define FINE_WIDTH              2560u       // from here on everything is drawn with twice the detail, unless somebody chooses otherwise
 #define FINE_HEIGHT             1600u
 #define CHOICE_WIDTH            1920u       // and from here on that can be chosen: the desktop still has room with half as many points
@@ -39,8 +43,15 @@
 
 typedef struct { int left, top, right, bottom; } Area;
 
-static struct { uint8_t *memory; uint32_t bytesPerRow, bytesPerPixel; int width, height, redIsLow; } glass;    // that is of 32 bits: of 16 red is always high
+static struct {
+    uint8_t *memory; uint32_t bytesPerRow, bytesPerPixel; int width, height, redIsLow;
+#ifdef APPLE_SILICON
+    int isDeep;                     // ten bits a color
+#endif
+} glass;    // that is of 32 bits: of 16 red is always high
+#ifndef APPLE_SILICON
 static uintptr_t videoEnd;          // of the memory pictures are in within the first gigabyte, where it begins at FIRST_VIDEO_ADDRESS
+#endif
 static const uint8_t *volatile picture;     // what is shown, or NULL
 static uint32_t pictureBytesPerRow;
 static int pictureWidth, pictureHeight;     // also when none is shown: the display's size, as programs know it
@@ -54,6 +65,14 @@ static const uint8_t *pictureBefore;        // the other one of the two that tak
 typedef struct { uint32_t read[LARGEST_WIDTH], stretched[2][LARGEST_WIDTH], made[LARGEST_WIDTH]; } __attribute__((aligned(8))) RowBuffers;
 static RowBuffers rowBuffers[PROCESSOR_LIMIT];     // each processor's own
 
+#ifdef APPLE_SILICON
+int videoMemoryPart(uint32_t index, PhysicalAddress *start, PhysicalAddress *end) {
+    if (!glass.memory || index) return 0;
+    *start = FIRST_VIDEO_ADDRESS;
+    *end = endOfMoreVideo();
+    return 1;
+}
+#else
 // The firmware's own, with the glass, is between the two parts.
 int videoMemoryPart(uint32_t index, PhysicalAddress *start, PhysicalAddress *end) {
     if (!glass.memory || index > 1) return 0;
@@ -61,17 +80,19 @@ int videoMemoryPart(uint32_t index, PhysicalAddress *start, PhysicalAddress *end
     *end = index ? endOfMoreVideo() : videoEnd;
     return *end > *start;
 }
+#endif
 
 // MARK: - The glass
 
+static int isUsable(uint32_t width, uint32_t height) { return width >= SMALLEST_WIDTH && width <= LARGEST_WIDTH && height >= SMALLEST_HEIGHT && height <= LARGEST_WIDTH; }
+
+#ifndef APPLE_SILICON
 extern uint64_t kernelLevel2Memory[512];    // Start.S: two megabytes an entry, from physical 0
 
 static void mapLargePages(uintptr_t start, uintptr_t end, uint64_t kind) {
     for (uintptr_t address = start & ~(uintptr_t)(LARGE_PAGE - 1); address < end; address += LARGE_PAGE) kernelLevel2Memory[address / LARGE_PAGE] = address | kind;
     __asm__ volatile("dsb ishst; isb" ::: "memory");
 }
-
-static int isUsable(uint32_t width, uint32_t height) { return width >= SMALLEST_WIDTH && width <= LARGEST_WIDTH && height >= SMALLEST_HEIGHT && height <= LARGEST_WIDTH; }
 
 // From the firmware, which may give one of another size. 0, or an error; then what is known of the glass stays.
 static int askForGlass(uint32_t width, uint32_t height) {
@@ -111,6 +132,7 @@ static void changeGlass(uint32_t width, uint32_t height) {
     uint32_t widthBefore = (uint32_t)glass.width, heightBefore = (uint32_t)glass.height;
     if (askForGlass(width, height) < 0) askForGlass(widthBefore, heightBefore);
 }
+#endif
 
 // What the monitor can be sent, beside what the firmware sends: only known on a Pi 5.
 static HdmiMode monitorModes[HDMI_MODE_LIMIT];
@@ -209,6 +231,29 @@ static void copyRow(uint8_t *to, const uint32_t *from, int count) {
         return;
     }
     volatile uint32_t *pixels = (volatile uint32_t *)to;
+#ifdef APPLE_SILICON
+    if (glass.isDeep) {
+        int x = 0;
+        #define ONE_OF_TWO 0x000000FF000000FFull
+        #define HIGHEST_OF_TWO 0x0000000300000003ull     // or the second pixel's would get into the first
+        if ((uintptr_t)to & 4) x = -1;          // that one by itself, below
+        for (int first = x < 0; first + 4 <= count; first += 4) { // four at a time: the glass is slow to reach, however little is written there
+            uint64_t two[2];
+            memcpy(two, from + first, sizeof two);
+            for (int half = 0; half < 2; half++) {
+                uint64_t red = two[half] >> 8 & ONE_OF_TWO, green = two[half] >> 16 & ONE_OF_TWO, blue = two[half] >> 24 & ONE_OF_TWO;
+                two[half] = red << 22 | (red >> 6 & HIGHEST_OF_TWO) << 20 | green << 12 | (green >> 6 & HIGHEST_OF_TWO) << 10 | blue << 2 | (blue >> 6 & HIGHEST_OF_TWO);
+            }
+            __asm__ volatile("stp %0, %1, [%2]" :: "r"(two[0]), "r"(two[1]), "r"(pixels + first) : "memory");
+        }
+        int start = x < 0, end = start + (count > start ? (count - start) / 4 * 4 : 0);
+        for (x = start ? 0 : end; x < count; x = x + 1 == start ? end : x + 1) {
+            uint32_t red = from[x] >> 8 & 255, green = from[x] >> 16 & 255, blue = from[x] >> 24;
+            pixels[x] = (red << 2 | red >> 6) << 20 | (green << 2 | green >> 6) << 10 | (blue << 2 | blue >> 6);
+        }
+        return;
+    }
+#endif
     if (glass.redIsLow) { for (int x = 0; x < count; x++) pixels[x] = from[x] >> 8; return; }
     int x = 0;
     if ((uintptr_t)to & 4 && count) { pixels[0] = __builtin_bswap32(from[0]); x = 1; }
@@ -355,6 +400,7 @@ static void bringToGlass(Area area) {
 }
 
 // The same without the kernel, and with the help of others if it is much.
+#ifndef APPLE_SILICON
 #define ROWS_IN_BAND 32
 static void bringBandToGlass(void *context, int band) {
     Area area = *(const Area *)context;
@@ -362,11 +408,16 @@ static void bringBandToGlass(void *context, int band) {
     if (area.bottom > area.top + ROWS_IN_BAND) area.bottom = area.top + ROWS_IN_BAND;
     bringRowsToGlass(area);
 }
+#endif
 static void bringToGlassTogether(Area area) {
     area = placeOnGlass(area);
     if (!glass.memory || isNothing(area)) return;
+#ifdef APPLE_SILICON        // several at a time would only wait for the glass together
+    bringRowsToGlass(area);
+#else
     if ((area.right - area.left) * (area.bottom - area.top) < 1 << 17) bringRowsToGlass(area);
     else doBands(bringBandToGlass, &area, (area.bottom - area.top + ROWS_IN_BAND - 1) / ROWS_IN_BAND);
+#endif
 }
 
 static void blacken(Area area) {
@@ -403,6 +454,9 @@ void clearGlass(void) {
 void putGrayOnGlass(uint32_t x, uint32_t y, uint8_t gray) {
     uint8_t *place = glass.memory + (size_t)y * glass.bytesPerRow + (size_t)x * glass.bytesPerPixel;
     if (glass.bytesPerPixel == 2) *(volatile uint16_t *)place = (uint16_t)(gray >> 3 << 11 | gray >> 2 << 5 | gray >> 3);
+#ifdef APPLE_SILICON
+    else if (glass.isDeep) *(volatile uint32_t *)place = (uint32_t)(gray << 2 | gray >> 6) * 0x100401u;
+#endif
     else *(volatile uint32_t *)place = gray * 0x010101u;
 }
 
@@ -421,7 +475,9 @@ void showPicture(uintptr_t address, uint32_t bytesPerRow, uint32_t sizeNumber) {
     shownSize = sizeNumber;
     stopFlipping();
     picture = NULL;
+#ifndef APPLE_SILICON
     if (GLASS_CAN_CHANGE && (width != glass.width || height != glass.height)) changeGlass((uint32_t)width, (uint32_t)height);
+#endif
 #if RASPBERRY_PI == 5
     sendSizeFor((uint32_t)width, (uint32_t)height);
 #endif
@@ -490,7 +546,7 @@ void prismDoBands(PrismBandWork *work, void *context, int count) { doBands(work,
 
 // Without the kernel: whoever calls it has seen to it that nobody else uses the surfaces, or changes what is shown if that is one of them.
 void runDrawList(const struct X51DrawCommand *list, uint32_t commandCount) {
-    uint8_t *memory = kernelAddress(0);
+    uint8_t *memory = kernelAddress(MEMORY_START);
     const uint8_t *aim = isFlipping ? pictureBefore : picture;     // what is drawn in it is to be seen
     size_t start = aim ? (size_t)(aim - memory) : 0, length = (size_t)pictureBytesPerRow * (size_t)pictureHeight;
     Area changed = { LARGEST_WIDTH, LARGEST_WIDTH, 0, 0 };
@@ -524,7 +580,214 @@ void runDrawList(const struct X51DrawCommand *list, uint32_t commandCount) {
     enterKernel();
     giveBackFloatingPoint();
 }
+#ifndef APPLE_SILICON
 void runDrawListAsleep(const struct X51DrawCommand *list, uint32_t commandCount) { runDrawList(list, commandCount); }
+#else
+// By the graphics chip: commands that draw in the same picture and need nothing of each other go to it together, as one drawing, and
+// then what changed goes to the glass. This thread sleeps meanwhile. What the chip cannot do a processor does, in its turn.
+#define LONGEST_CHIP_ROW 16384
+enum { ChipGlassDeep = 8, ChipGlass = 9 };
+#define CHIP_READS 8
+typedef struct { uint32_t address, bytesPerRow, first, count; Area area; int readCount; struct { uint32_t share; uint64_t start, end; } reads[CHIP_READS]; } ChipPass;     // reads: what is taken from, of each picture
+static struct X51DrawCommand chipList[X51_LONGEST_DRAW_LIST];
+static Area chipAreas[X51_LONGEST_DRAW_LIST];       // what is seen of each
+
+static uint32_t turnedPixel(uint32_t color) { return __builtin_bswap32(color); }
+static uint32_t scaledPixel(uint32_t pixel, uint32_t scale) { // as Mach5Raster.c has it
+    uint32_t even = (pixel & 0x00FF00FF) * scale + 0x00800080, odd = (pixel >> 8 & 0x00FF00FF) * scale + 0x00800080;
+    return ((even + (even >> 8 & 0x00FF00FF)) >> 8 & 0x00FF00FF) | ((odd + (odd >> 8 & 0x00FF00FF)) & 0xFF00FF00);
+}
+static int usesSource(uint32_t operation) { return operation == X51DrawCopy || operation == X51DrawBlend || operation == X51DrawScaleBlend || operation == X51DrawTintCoverage; }
+static uint64_t startOfRows(const struct X51DrawCommand *command, Area area, uint64_t *end) { // of what it reads
+    uint32_t size = command->operation == X51DrawTintCoverage ? 1 : 4;
+    int scales = command->operation == X51DrawScaleBlend, column = command->sourceX, row = command->sourceY, columns = command->sourceWidth, rows = command->sourceHeight;
+    if (!scales) { column += area.left - command->destinationX; row += area.top - command->destinationY; columns = area.right - area.left; rows = area.bottom - area.top; }
+    uint64_t start = command->sourceShare + (uint64_t)row * command->sourceBytesPerRow + (uint64_t)column * size;
+    *end = start + (uint64_t)(rows - 1) * command->sourceBytesPerRow + (uint64_t)columns * size;
+    return start;
+}
+static uint64_t startOfArea(uint32_t address, uint32_t bytesPerRow, Area area, uint64_t *end) {
+    *end = address + (uint64_t)(area.bottom - 1) * bytesPerRow + (uint64_t)area.right * 4;
+    return address + (uint64_t)area.top * bytesPerRow + (uint64_t)area.left * 4;
+}
+static Area aroundBoth(Area a, Area b) {
+    if (isNothing(a)) return b;
+    return (Area){ a.left < b.left ? a.left : b.left, a.top < b.top ? a.top : b.top, a.right > b.right ? a.right : b.right, a.bottom > b.bottom ? a.bottom : b.bottom };
+}
+static int isAllOver(const struct X51DrawCommand *command, Area seen, Area all) {      // nothing stays of what was there
+    return seen.left <= all.left && seen.top <= all.top && seen.right >= all.right && seen.bottom >= all.bottom
+        && (command->operation == X51DrawCopy || (command->operation == X51DrawFill && command->opacity >= 255 && !command->cornerRadius));
+}
+
+static int isReadIn(const ChipPass *pass, uint64_t start, uint64_t end) { for (int index = 0; index < pass->readCount; index++) if (pass->reads[index].start < end && start < pass->reads[index].end) return 1; return 0; }
+static int noteRead(ChipPass *pass, uint32_t share, uint64_t start, uint64_t end) { // 0: there is no room
+    int index = 0;
+    while (index < pass->readCount && pass->reads[index].share != share) index++;
+    if (index == CHIP_READS) return 0;
+    if (index == pass->readCount) { pass->readCount++; pass->reads[index].share = share; pass->reads[index].start = start; pass->reads[index].end = end; }
+    if (start < pass->reads[index].start) pass->reads[index].start = start;
+    if (end > pass->reads[index].end) pass->reads[index].end = end;
+    return 1;
+}
+
+static int givePass(ChipPass *pass) {
+    if (!pass->count) return 1;
+    // The chip wants rows of a multiple of 16 bytes: else two or four of them are one, with all of their pixels, and each of them is drawn by
+    // itself. It begins at a multiple of 128 bytes. What is left of the area is brought, and goes back as it was.
+    int twice = pass->bytesPerRow % 16 == 0 ? 0 : pass->bytesPerRow % 8 == 0 ? 1 : 2, together = 1 << twice, rowPixels = (int)(pass->bytesPerRow / 4), top = pass->area.top >> twice, bottom = (pass->area.bottom + together - 1) >> twice, isAllNew = 0;
+    uint32_t rowBytes = pass->bytesPerRow << twice;
+    int left = twice ? 0 : pass->area.left, right = twice ? rowPixels * together : pass->area.right;
+    uint64_t start = pass->address + (uint64_t)(uint32_t)top * rowBytes + (uint32_t)left * 4;
+    int before = (int)(start % 128 / 4);
+    if (before && right - left + before > rowPixels * together) { // that would reach into the row before: all of the rows then, from one on that begins there
+        left = before = 0;
+        right = rowPixels * together;
+        while ((uint64_t)(uint32_t)top * rowBytes % 128) top--;
+        start = pass->address + (uint64_t)(uint32_t)top * rowBytes;
+    }
+    left -= before;
+    uint32_t *words = chipCommands(), given = 0;
+    if (!words) return 0;
+    for (uint32_t index = pass->first; index < pass->first + pass->count; index++) {
+        const struct X51DrawCommand *command = &chipList[index];
+        Area area = chipAreas[index];
+        if (isNothing(area)) continue;
+        uint32_t operation = command->operation, opacity = command->opacity > 255 ? 255 : command->opacity, radius = command->cornerRadius > 4096 ? 4096 : command->cornerRadius;
+        int width = command->destinationWidth, height = command->destinationHeight, most = (width < height ? width : height) / 2;
+        if (radius > (uint32_t)most) radius = (uint32_t)most;
+        if (operation == X51DrawShadow && !radius) radius = 1;
+        if (!given && !before && !twice) isAllNew = isAllOver(command, area, (Area){ left, top, right, bottom });
+        uint32_t first = operation == X51DrawGradient ? command->firstColor : scaledPixel(command->firstColor, opacity), size = operation == X51DrawTintCoverage ? 1 : 4;
+        for (int row = 0; row < together; row++) {
+            int from = ((area.top - row + together - 1) >> twice) - top, to = ((area.bottom - row + together - 1) >> twice) - top, aside = row * rowPixels - left;
+            if (from >= to) continue;
+            const uint32_t made[16] = { (uint32_t)(area.left + aside) | (uint32_t)from << 16, (uint32_t)(area.right + aside) | (uint32_t)to << 16, operation | (uint32_t)row << 4 | (uint32_t)twice << 6 | opacity << 8 | radius << 16, (uint32_t)width | (uint32_t)height << 16,
+                (uint32_t)(command->destinationX + aside), (uint32_t)(command->destinationY - (top << twice)), usesSource(operation) ? command->sourceShare + (uint32_t)command->sourceY * command->sourceBytesPerRow + (uint32_t)command->sourceX * size : 0, command->sourceBytesPerRow,
+                turnedPixel(first), turnedPixel(command->secondColor), (uint32_t)(command->sourceWidth > 0 ? command->sourceWidth : 0) | (uint32_t)(command->sourceHeight > 0 ? command->sourceHeight : 0) << 16,
+                operation == X51DrawScaleBlend ? ((uint32_t)command->sourceWidth << 16) / (uint32_t)width : 0, operation == X51DrawScaleBlend ? ((uint32_t)command->sourceHeight << 16) / (uint32_t)height : 0, (uint32_t)command->sourceX, (uint32_t)command->sourceY, 0 };
+            memcpy(words + given++ * 16, made, sizeof made);
+        }
+    }
+    pass->count = 0;
+    return !given || chipDraw(CHIP_MEMORY + start - (uint32_t)before * 4, rowBytes, (uint32_t)(right - left), (uint32_t)(bottom - top), given, isAllNew);
+}
+
+// A copy within one picture, over a part of itself, as when something scrolls: by way of other memory. 0: there is none.
+static int copyInside(uint32_t index) {
+    static uint8_t *aside;
+    static uint32_t asideOrder;
+    struct X51DrawCommand *command = &chipList[index];
+    const struct X51DrawCommand own = *command;
+    const Area area = chipAreas[index];
+    int width = area.right - area.left, height = area.bottom - area.top;
+    uint32_t bytesPerRow = ((uint32_t)width * 4 + 127) & ~127u, order = orderForBytes(bytesPerRow * (uint32_t)height);
+    if (!aside || order > asideOrder) {
+        uint8_t *more = allocatePages(order);
+        if (!more) return 0;
+        if (aside && chipAwait()) releasePages(aside, asideOrder);
+        aside = more;
+        asideOrder = order;
+    }
+    uint32_t place = (uint32_t)(physicalAddress(aside) - MEMORY_START);
+    command->destinationShare = place; command->destinationBytesPerRow = bytesPerRow; command->destinationX = command->destinationY = 0;
+    command->destinationWidth = (int16_t)width; command->destinationHeight = (int16_t)height;
+    command->sourceX = (int16_t)(own.sourceX + area.left - own.destinationX); command->sourceY = (int16_t)(own.sourceY + area.top - own.destinationY);
+    chipAreas[index] = (Area){ 0, 0, width, height };
+    int isRight = givePass(&(ChipPass){ .address = place, .bytesPerRow = bytesPerRow, .first = index, .count = 1, .area = chipAreas[index] });
+    *command = own;
+    command->sourceShare = place; command->sourceBytesPerRow = bytesPerRow; command->sourceX = command->sourceY = 0;
+    command->destinationX = (int16_t)area.left; command->destinationY = (int16_t)area.top; command->destinationWidth = (int16_t)width; command->destinationHeight = (int16_t)height;
+    chipAreas[index] = area;
+    isRight = isRight && givePass(&(ChipPass){ .address = own.destinationShare, .bytesPerRow = own.destinationBytesPerRow, .first = index, .count = 1, .area = area });
+    *command = own;
+    return isRight;
+}
+
+static void runOneHere(const struct X51DrawCommand *command) { // the glass comes later
+    PrismCommand own = { .operation = command->operation, .destinationAddress = command->destinationShare, .destinationBytesPerRow = command->destinationBytesPerRow,
+        .destinationX = command->destinationX, .destinationY = command->destinationY, .destinationWidth = command->destinationWidth, .destinationHeight = command->destinationHeight,
+        .sourceAddress = command->sourceShare, .sourceBytesPerRow = command->sourceBytesPerRow, .sourceX = command->sourceX, .sourceY = command->sourceY, .sourceWidth = command->sourceWidth, .sourceHeight = command->sourceHeight,
+        .firstColor = command->firstColor, .secondColor = command->secondColor, .opacity = command->opacity, .cornerRadius = command->cornerRadius,
+        .clipX = command->clipX, .clipY = command->clipY, .clipWidth = command->clipWidth, .clipHeight = command->clipHeight };
+    size_t firstByte, byteCount;
+    borrowFloatingPoint();
+    leaveKernel();
+    prismExecute(kernelAddress(MEMORY_START), endOfPictures(), &own, &firstByte, &byteCount);
+    finishBands();
+    enterKernel();
+    giveBackFloatingPoint();
+}
+
+static int giveGlass(Area area) { // all of it is new, so a little more to the left does no harm
+    area.left &= ~31;
+    area.right = area.right + 31 < glass.width ? (area.right + 31) & ~31 : glass.width;
+    uint32_t *words = chipCommands();
+    if (!words) return 0;
+    Area over = pointerArea();
+    uint32_t width = (uint32_t)(area.right - area.left), height = (uint32_t)(area.bottom - area.top);
+    const uint32_t made[16] = { 0, width | height << 16, (glass.isDeep ? ChipGlassDeep : ChipGlass) | 255u << 8, width | height << 16, 0, 0,
+        (uint32_t)(physicalAddress(picture) - MEMORY_START) + (uint32_t)area.top * pictureBytesPerRow + (uint32_t)area.left * 4, pictureBytesPerRow, 0, 0, pointer ? pointer->size : 0, 0, 0,
+        (uint32_t)(over.left - area.left), (uint32_t)(over.top - area.top), pointer ? (uint32_t)(physicalAddress(pointer->pixels) - MEMORY_START) : 0 };
+    memcpy(words, made, sizeof made);
+    return chipDraw(CHIP_GLASS + (uint64_t)area.top * glass.bytesPerRow + (uint32_t)area.left * 4, glass.bytesPerRow, width, height, 1, 1);
+}
+
+void runDrawListAsleep(const struct X51DrawCommand *list, uint32_t commandCount) {
+    if (!chipDraws()) { countDrawing(0); runDrawList(list, commandCount); return; }
+    memcpy(chipList, list, commandCount * sizeof *list);        // the list is others' when this sleeps
+    const uint8_t *shown = picture;
+    uint64_t pictureStart = shown ? (uint64_t)(shown - (const uint8_t *)kernelAddress(MEMORY_START)) : 0, pictureEnd = pictureStart + (uint64_t)pictureBytesPerRow * (uint32_t)pictureHeight;
+    ChipPass pass = { .count = 0 };
+    Area changed = { 0, 0, 0, 0 };
+    int isRight = 1, isByChip = 1;
+    for (uint32_t index = 0; index < commandCount && isRight; index++) {
+        const struct X51DrawCommand *command = &chipList[index];
+        Area area = commonPart((Area){ command->destinationX, command->destinationY, command->destinationX + command->destinationWidth, command->destinationY + command->destinationHeight },
+                               (Area){ command->clipX, command->clipY, command->clipX + command->clipWidth, command->clipY + command->clipHeight });
+        chipAreas[index] = area;
+        if (isNothing(area)) { if (pass.count) pass.count++; continue; }
+        uint64_t end, start = startOfArea(command->destinationShare, command->destinationBytesPerRow, area, &end), readEnd = 0, readStart = 0;
+        if (usesSource(command->operation)) readStart = startOfRows(command, area, &readEnd);
+        int isAlone = (command->destinationBytesPerRow % 16 && command->destinationBytesPerRow > LONGEST_CHIP_ROW) || command->destinationShare % 128 || area.right - area.left + 32 > LONGEST_CHIP_ROW || area.bottom - area.top > LONGEST_CHIP_ROW 
+            || (command->operation == X51DrawScaleBlend && (command->sourceWidth > 8192 || command->sourceHeight > 8192)) || (usesSource(command->operation) && command->operation != X51DrawTintCoverage && (command->sourceShare | command->sourceBytesPerRow) % 4);
+        int isInside = !isAlone && readStart < end && start < readEnd;
+        if (isInside && command->operation != X51DrawCopy) isAlone = 1;
+        Area all = pass.count ? aroundBoth(pass.area, area) : area;
+        uint64_t passEnd, passStart = startOfArea(command->destinationShare, command->destinationBytesPerRow, all, &passEnd);
+        // Another picture, or it reads what was only just drawn, or draws where something before it reads: that has to be done first.
+        if (pass.count && (isAlone || isInside || pass.address != command->destinationShare || pass.bytesPerRow != command->destinationBytesPerRow || (readStart < passEnd && passStart < readEnd) || isReadIn(&pass, passStart, passEnd) || (readEnd && !noteRead(&pass, command->sourceShare, readStart, readEnd)) || all.right - all.left + 32 > LONGEST_CHIP_ROW || all.bottom - all.top > LONGEST_CHIP_ROW)) {
+            isRight = givePass(&pass);
+            all = area;
+        }
+        if (isRight && isInside && !isAlone && !copyInside(index)) isAlone = 1;
+        if (isAlone) {
+            isByChip = 0;
+            isRight = isRight && chipAwait();
+            if (isRight) runOneHere(command);
+        } else if (!isInside) {
+            if (!pass.count) {
+                pass = (ChipPass){ .address = command->destinationShare, .bytesPerRow = command->destinationBytesPerRow, .first = index };
+                if (readEnd) noteRead(&pass, command->sourceShare, readStart, readEnd);
+            }
+            pass.area = all;
+            pass.count++;
+        }
+        if (!shown || start >= pictureEnd || end <= pictureStart) continue;
+        changed = aroundBoth(changed, command->destinationShare == pictureStart && command->destinationBytesPerRow == pictureBytesPerRow ? area : wholePicture());
+    }
+    isRight = isRight && givePass(&pass);
+    countDrawing(isByChip);
+    if (!isRight) { chipAwait(); kernelPrint("Display: the graphics chip does not draw any more, processors do\n"); runDrawList(chipList, commandCount); return; }
+    changed = commonPart(changed, wholePicture());
+    int isToGlass = shown && shown == picture && glass.memory && !isNothing(changed), isGlassByChip = isToGlass && !frame.isStretched && glass.bytesPerRow % 128 == 0 && physicalAddress(glass.memory) == bootArguments.glassAddress && bootArguments.glassAddress % 0x4000 == 0;
+    Area over = pointerArea();
+    const struct X51PointerImage *above = pointer;
+    if (isGlassByChip) isGlassByChip = giveGlass(changed);
+    if (!chipAwait()) isGlassByChip = 0;
+    if (isToGlass && !isGlassByChip) bringToGlass(changed);
+    else if (isToGlass && (pointer != above || pointerArea().left != over.left || pointerArea().top != over.top)) { bringToGlass(over); bringToGlass(pointerArea()); }     // it went on meanwhile
+}
+#endif
 
 // MARK: - Start
 
@@ -569,7 +832,31 @@ static void listSizes(uint32_t width, uint32_t height) {
     }
 }
 
+#ifdef APPLE_SILICON
+// iBoot has set up the monitor and says where the picture is.
+static int findGlass(void) {
+    if (bootArguments.glassAddress && !isUsable((uint32_t)bootArguments.glassWidth, (uint32_t)bootArguments.glassHeight)) startMonitor(SMALLEST_WIDTH, SMALLEST_HEIGHT);
+    uint32_t width = (uint32_t)bootArguments.glassWidth, height = (uint32_t)bootArguments.glassHeight, depth = bootArguments.glassDepth & 0xFF;
+    uint32_t bytesPerRow = (uint32_t)bootArguments.glassBytesPerRow;
+    if (!bootArguments.glassAddress || !isUsable(width, height) || bytesPerRow < width * 4 || (depth != 30 && depth != 32)) {
+        kernelPrint("There is no display: iBoot gave %u x %u at %p, %u bits a pixel.\n", (unsigned)width, (unsigned)height, (void *)bootArguments.glassAddress, (unsigned)depth);
+        return 0;
+    }
+    mapGlass(bootArguments.glassAddress, bootArguments.glassAddress + (uint64_t)bytesPerRow * height);
+    glass.memory = kernelAddress(bootArguments.glassAddress);
+    glass.bytesPerRow = bytesPerRow;
+    glass.bytesPerPixel = 4;
+    glass.width = (int)width;
+    glass.height = (int)height;
+    glass.isDeep = depth == 30;
+    return 1;
+}
+#endif
+
 void startDisplay(void) {
+#ifdef APPLE_SILICON
+    if (!findGlass()) return;
+#else
     uint32_t *message = allocatePage();
     if (!message) panic("no memory for the display");
     uint32_t memory = addTag(message, TAG_MEMORY, 2, 0, 0), size = addTag(message, TAG_GET_SIZE, 2, 0, 0);
@@ -591,6 +878,7 @@ void startDisplay(void) {
     }
 #endif
     mapLargePages(FIRST_VIDEO_ADDRESS, videoEnd, BLOCK_MEMORY);
+#endif
     PhysicalAddress start, end;
     for (uint32_t index = 0; videoMemoryPart(index, &start, &end); index++) addPictureMemory(start, end);
     listSizes((uint32_t)glass.width, (uint32_t)glass.height);

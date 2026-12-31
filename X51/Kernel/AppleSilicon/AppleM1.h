@@ -1,0 +1,98 @@
+// Where an M1 Mac has its memory and devices, and what its iBoot tells whoever it starts. For C and assembly source.
+// Only facts of the hardware are from others' work (Asahi Linux's documentation and device trees); no code is.
+#ifndef X51_APPLE_M1_H
+#define X51_APPLE_M1_H
+
+#define BOARD_NAME          "Apple M1"
+
+// Memory is from 32 GB on. What iBoot has put there (this image, its own data, the volume behind the image) is in the first
+// part, which X51 leaves alone; the kernel moves itself behind that. The Makefile has the same number for the linker.
+#define MEMORY_BEGIN        0x800000000
+#define MEMORY_START        0x820000000         // what the kernel counts its pages from
+#define MEMORY_NEEDED       0x40000000          // from there on, at least
+
+#define DEVICES_START       0x200000000         // the gigabyte with all of the devices below; the drive is in the next
+#define CONSOLE_ADDRESS     0x235200000         // UART 0, on the pins of a USB-C socket
+#define CONSOLE_INTERRUPT   605
+#define INTERRUPTS_ADDRESS  0x23B100000         // Apple's own controller, the first kind
+#define WATCHDOG_ADDRESS    0x23D2B0000
+#define WATCHDOG_2_CONTROL  0x23D2B8008         // of a second one
+#define FAST_START_ADDRESS  0x211050000         // where the first of the fast processors, number 4, begins; the others' follow
+#define FAST_START_STEP     0x100000
+#define START_BITS          0xFFFFFFFF000       // of what is there; above them is which processor it is
+#define FIRST_FAST          4                   // what the board calls that one; X51 counts from there
+#define PROCESSORS_ADDRESS  0x23B754000         // +4: a bit for each processor that interrupts may reach; +12: which fast ones start
+#define FAST_CLOCK_ADDRESS  0x211E20020         // of the fast processors together: which of the steps their clock is at
+#define PCI_DEVICES_START   0x680000000         // a gigabyte with PCI Express's own registers, and one with those of chips behind it
+#define PCI_CHIPS_START     0x6C0000000
+#define USB_ADDRESSES       { PCI_CHIPS_START }
+#define USB_IS_PLAIN                            // nothing of the maker's around the controller
+#define USB_SEES_MEMORY_AT  0x10000000          // where the controller finds SHARED_MEMORY_ADDRESS
+#define USB_MEMORY_OFFSET   (USB_SEES_MEMORY_AT - SHARED_MEMORY_ADDRESS)
+
+// What iBoot's boot arguments have at which byte. x0 has their address.
+#define BOOT_VIRTUAL_BASE   8
+#define BOOT_MEMORY_BASE    16
+#define BOOT_MEMORY_SIZE    24
+#define BOOT_END_OF_DATA    32                  // of everything iBoot has loaded
+#define BOOT_GLASS_ADDRESS  40
+#define BOOT_GLASS_ROW      56
+#define BOOT_GLASS_WIDTH    64
+#define BOOT_GLASS_HEIGHT   72
+#define BOOT_GLASS_DEPTH    80
+#define BOOT_BYTES          112
+
+// ./m1.sh puts this before a volume, and both behind the kernel, at a multiple of so many bytes.
+#define VOLUME_ALIGNMENT    0x4000
+#define VOLUME_MARK         0x656D756C6F563135  // "51Volume"
+
+#ifndef __ASSEMBLER__
+#include <stdint.h>
+typedef struct {
+    uint16_t revision, version;
+    uint64_t virtualBase, memoryBase, memorySize, endOfData;
+    uint64_t glassAddress, glassIsUsed, glassBytesPerRow, glassWidth, glassHeight, glassDepth;
+    uint32_t machine;
+    uint64_t deviceTree;
+    uint32_t deviceTreeBytes;
+} BootArguments;
+_Static_assert(sizeof(BootArguments) == BOOT_BYTES, "iBoot's layout");
+extern BootArguments bootArguments;     // Start.S
+extern int isGuest;                     // the same: a hypervisor runs this
+extern uint64_t volumeAddress;          // where one would be behind the image
+
+// MemorySize.c
+void mapGlass(uint64_t start, uint64_t end);
+void mapBesideMemory(uint64_t start, uint64_t end);     // what iBoot left where X51 has no memory of its own
+
+// DeviceTree.c
+int openDeviceTree(void);               // 0: there is none
+const void *readDeviceTree(const char *path, const char *name, uint32_t *length);      // a node's property; NULL: it has none
+
+// PciExpress.c
+int reachUsbControllers(void);          // 0: they cannot be reached. May sleep
+void tellUsbTranslation(void);
+
+// Monitor.c
+int startMonitor(uint32_t leastWidth, uint32_t leastHeight);     // 0: there is none. Else the boot arguments say what it shows
+
+// Gpu.c
+void startGpu(void);
+
+// Nvme.c: the Mac's own drive, which X51 only reads
+void startDrive(void);
+void stopDrive(void);                   // may sleep
+int readDrive(uint32_t firstBlock, uint32_t blockCount, void *memory);     // of 4096 bytes. 0 or an error; sleeps
+
+// What the kernel itself has the graphics chip draw: commands as in ChipDraw.h, 16 words each, one after the other into one picture.
+// Only one thread at a time may do that, and it may sleep. After chipFails nothing more is drawn by it.
+#define CHIP_COMMANDS (4 * 3276u)       // where rows are too short for the chip up to four are one, and each command that many
+#define CHIP_MEMORY 0x2200000000ull      // where it has the pictures: this + what draw commands say; as in ChipDraw.h
+#define CHIP_GLASS 0x2400000000ull
+int chipDraws(void);                    // 0: it does not, or not yet
+uint32_t *chipCommands(void);           // room for them; NULL: it failed
+int chipDraw(uint64_t place, uint32_t bytesPerRow, uint32_t width, uint32_t height, uint32_t commandCount, int isAllNew);      // place: a multiple of 128. 0: it failed
+int chipAwait(void);                    // until all of it is done. 0: it failed
+void countDrawing(int isByChip);        // for /dev/agxtimes
+#endif
+#endif

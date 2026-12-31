@@ -40,8 +40,8 @@ struct UsbDevice {
     Ring control, readerRings[USB_READER_LIMIT], writeRing;
 };
 
-// What only somebody who looks for a fault wants to know: on the Pi 5, which nothing here can be instead of.
-#ifdef PCI_EXPRESS_ADDRESS
+// What only somebody who looks for a fault wants to know: on the Pi 5 and the M1, which nothing here can be instead of.
+#if defined PCI_EXPRESS_ADDRESS || defined APPLE_SILICON
 #define tellUsb(...) kernelPrint(__VA_ARGS__)
 #else
 #define tellUsb(...) ((void)0)

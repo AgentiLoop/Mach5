@@ -119,8 +119,15 @@ static int startTask(const char *name, void (*body)(void *context), void *contex
     return 0;
 }
 
+#ifdef APPLE_SILICON
+static Driver ownDriver = { .name = "kernel" };       // of devices that are the kernel's own
+#endif
+
 static int publishDevice(const char *name, uint32_t permissions, const DeviceCalls *calls, void *context) {
     Driver *driver = driverAt((uintptr_t)calls);
+#ifdef APPLE_SILICON
+    if (!driver) driver = &ownDriver;
+#endif
     uint32_t length = (uint32_t)strlen(name);
     if (!driver || length == 0 || length > X51_LONGEST_DRIVER_NAME) return -X51ErrorInvalid;
     for (const DriverDevice *device = allDevices; device; device = device->next) if (strcmp(device->name, name) == 0) return -X51ErrorExists;
@@ -139,6 +146,10 @@ static int publishDevice(const char *name, uint32_t permissions, const DeviceCal
     kernelRelease(device, sizeof *device);
     return status;
 }
+
+#ifdef APPLE_SILICON
+int publishOwnDevice(const char *name, uint32_t permissions, const DeviceCalls *calls, void *context) { return publishDevice(name, permissions, calls, context); }
+#endif
 
 static void addInput(uint32_t kind, uint32_t code, uint32_t value) { addInputEvent(kind, code, value); inputWasAdded(); }
 

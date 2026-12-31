@@ -4,7 +4,10 @@
 #ifndef X51_PERIPHERALS_H
 #define X51_PERIPHERALS_H
 
-#if RASPBERRY_PI == 5
+#ifdef APPLE_SILICON     // no Pi, but it draws and shows messages in the same way (Kernel/AppleSilicon)
+#include "AppleM1.h"
+
+#elif RASPBERRY_PI == 5
 #define BOARD_NAME          "Raspberry Pi 5"
 #define PERIPHERALS_GIGABYTE 65                 // the 1 GB the kernel maps for the devices in the main chip
 #define CONSOLE_ADDRESS     0x107D001000        // the UART of the three-pin connector between the HDMI sockets
@@ -68,7 +71,11 @@
 
 // Memory that devices and the processor both write, not cached: the last of what the kernel maps.
 #define SHARED_MEMORY_SIZE      0x200000
+#ifdef APPLE_SILICON     // there it is cached: devices look into the caches
+#define SHARED_MEMORY_ADDRESS   (MEMORY_START + 0x20000000 - SHARED_MEMORY_SIZE)
+#else
 #define SHARED_MEMORY_ADDRESS   (0x20000000 - SHARED_MEMORY_SIZE)
+#endif
 // Before it, what the next start should find: why this one ended (Support.c). A real Pi 5 keeps its memory over a restart.
 #define KEPT_MEMORY_SIZE        0x8000
 #define KEPT_MEMORY_ADDRESS     (SHARED_MEMORY_ADDRESS - KEPT_MEMORY_SIZE)

@@ -266,6 +266,9 @@ int createShare(uint32_t byteCount, uint32_t kind, Share **result) {
     share->byteCount = (uint32_t)ROUND_UP_TO_PAGE(byteCount);
     share->creator = currentProcess->identifier;
     share->kind = kind;
+#ifdef APPLE_SILICON
+    share->byteCount = (share->byteCount + 0x3FFF) & ~0x3FFFu;      // whole pages of the graphics chip's, which may be shown any of them
+#endif
     uint32_t pages = share->byteCount / PAGE_SIZE;
     if (kind == X51ShareVideo) {
         share->physicalStart = ONE_MEMORY ? allocatePictureMemory(pages) : findVideoMemory(share->byteCount);
@@ -291,7 +294,11 @@ Share *findShare(uint32_t identifier) {
 
 void *holdShareAt(const void *memory, uint32_t byteCount) {
     Region *region = currentProcess->addressSpace ? regionFor(currentProcess->addressSpace, (UserAddress)memory) : NULL;
+#ifdef APPLE_SILICON        // windows as well
+    if (!region || region->kind != RegionShared || region->start != (UserAddress)memory || byteCount > region->share->byteCount) return NULL;
+#else
     if (!region || region->kind != RegionShared || region->start != (UserAddress)memory || region->share->kind != X51ShareMain || byteCount > region->share->byteCount) return NULL;
+#endif
     holdShare(region->share);
     return kernelAddress(region->share->physicalStart);
 }
