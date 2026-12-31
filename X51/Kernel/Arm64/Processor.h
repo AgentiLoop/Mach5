@@ -8,13 +8,20 @@
 #define PROCESSOR_NAME "Arm64"
 #define PROCESSOR_LIMIT 4u
 #define KERNEL_BASE 0xFFFFFF8000000000u
-// The most memory the kernel's mapping covers: Start.S on the Raspberry Pi, Map.S on the Mach5.
-#ifdef RASPBERRY_PI
+// The most memory the kernel's mapping covers: Start.S on the Raspberry Pi and the M1, Map.S on the Mach5.
+#if defined RASPBERRY_PI || defined APPLE_SILICON
 #define KERNEL_REACHES (512u << 20)
 #define PICTURES_END (4ull << 30)       // draw commands have addresses of 32 bits
 #else
 #define KERNEL_REACHES (1536u << 20)
 #define PICTURES_END (8ull << 30)       // all there is: addressForBoard leaves out the gap
+#endif
+// Interrupts that are held back in the kernel, in the processor's state: an M1's timer comes as a fast one.
+#ifdef APPLE_SILICON
+#include "AppleM1.h"
+#define INTERRUPT_BITS "#3"
+#else
+#define INTERRUPT_BITS "#2"
 #endif
 #define ONE_MEMORY 1        // programs and pictures share it (Memory.c)
 #define BOARD_ADDRESS_OFFSET KERNEL_BASE

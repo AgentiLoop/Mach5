@@ -1,0 +1,211 @@
+// Where iBoot comes to, or m1n1 in its place: 2048 bytes into the image, which may be anywhere, in exception level 2 with
+// translation off, and x0 at the boot arguments. The kernel is linked for one place, so it goes there first.
+//
+// A Mac tells nobody why it does not start. So there are squares at the top left of the display: one, this code runs;
+// two, the kernel is at its place; three, it is in exception level 1. Then come letters.
+#include "Translation.h"
+#include "AppleM1.h"
+#define KERNEL_BASE     0xFFFFFF8000000000
+#define PHYSICAL(symbol) (symbol - KERNEL_BASE)
+
+// Registers only Apple's processors have.
+#define FAST_CALL_STATE     s3_5_c15_c1_1       // of calls between processors: 1 is one that waits
+#define TIMER_INTERRUPTS    s3_5_c15_c1_3       // whether exception level 1's timers interrupt: 1 the virtual one, 2 the other
+#define SLEEP_SETTINGS      s3_5_c15_c5_0
+#define COUNTER_SETTINGS    s3_1_c15_c0_0       // of the performance counters
+// Exception level 1's own registers as they are called in level 2, which on an M1 always has the host's view (E2H).
+#define LEVEL1_SYSTEM_CONTROL s3_5_c1_c0_0
+#define LEVEL1_COUNTER_CONTROL s3_5_c14_c1_0
+
+    // The square with this number, white. x20 has the boot arguments. Uses x0 to x5.
+    .macro showSquare number
+    ldr     x0, [x20, #BOOT_GLASS_ADDRESS]
+    cbz     x0, 9f
+    ldr     x1, [x20, #BOOT_GLASS_ROW]
+    add     x0, x0, x1, lsl #5
+    add     x0, x0, #(\number * 256)
+    mov     w2, #-1
+    mov     x3, #32
+7:  mov     x4, #0
+8:  str     w2, [x0, x4]
+    add     x4, x4, #4
+    cmp     x4, #128
+    b.lo    8b
+    add     x0, x0, x1
+    subs    x3, x3, #1
+    b.ne    7b
+    dsb     sy
+9:
+    .endm
+
+    .section .header, "ax"
+imageStart:
+    b       start
+    .balign 8
+    .ascii  "X51 for the Apple M1"
+    .org    2048
+    b       start
+
+start:
+    msr     daifset, #15
+    mov     x20, x0
+    adr     x21, imageStart     // where it is
+    showSquare 1
+    ldr     x0, =WATCHDOG_ADDRESS
+    str     wzr, [x0, #0x1C]    // or the Mac would start again after a while
+
+    // Is there room at the kernel's place? If not one square is all there is.
+    ldr     x22, =PHYSICAL(imageStart)
+    ldr     x0, [x20, #BOOT_END_OF_DATA]
+    cmp     x0, x22
+    b.hi    stop
+    ldp     x0, x1, [x20, #BOOT_MEMORY_BASE]
+    add     x0, x0, x1
+    ldr     x1, =MEMORY_START + MEMORY_NEEDED
+    cmp     x0, x1
+    b.lo    stop
+
+    // Nothing older of that place may be in the cache.
+    ldr     x1, =PHYSICAL(kernelImageEnd)
+    mov     x0, x22
+1:  dc      ivac, x0
+    add     x0, x0, #64
+    cmp     x0, x1
+    b.lo    1b
+    dsb     sy
+
+    ldr     x23, =PHYSICAL(boardZeroStart)
+    mov     x0, x21
+    mov     x1, x22
+2:  ldp     x2, x3, [x0], #16
+    stp     x2, x3, [x1], #16
+    cmp     x1, x23
+    b.lo    2b
+    ldr     x1, =PHYSICAL(kernelImageEnd)
+3:  stp     xzr, xzr, [x23], #16
+    cmp     x23, x1
+    b.lo    3b
+    dsb     sy
+    ic      iallu
+    dsb     sy
+    isb
+    ldr     x0, =PHYSICAL(moved)
+    br      x0
+
+stop:
+    wfe
+    b       stop
+
+moved:
+    ldr     x1, =PHYSICAL(bootArguments)
+    mov     x2, #0
+4:  ldr     x3, [x20, x2]
+    str     x3, [x1, x2]
+    add     x2, x2, #8
+    cmp     x2, #BOOT_BYTES
+    b.lo    4b
+    ldr     x0, =PHYSICAL(boardZeroStart)
+    sub     x0, x0, x22         // what the file has of the kernel
+    mov     x3, #(VOLUME_ALIGNMENT - 1)
+    add     x0, x0, x3
+    and     x0, x0, #~(VOLUME_ALIGNMENT - 1)
+    add     x0, x0, x21
+    ldr     x1, =PHYSICAL(volumeAddress)
+    str     x0, [x1]
+    dsb     sy
+    showSquare 2
+
+    mrs     x0, CurrentEL
+    cmp     x0, #(2 << 2)
+    b.ne    level1
+
+    // What a loader may have left: calls and counters that interrupt.
+    mov     x0, #1
+    msr     FAST_CALL_STATE, x0
+    mrs     x0, COUNTER_SETTINGS
+    bic     x0, x0, #0xF00
+    msr     COUNTER_SETTINGS, x0
+    // Interrupts come, and a processor that waits for one keeps its registers and stays on.
+    mrs     x0, SLEEP_SETTINGS
+    and     x0, x0, #~(0xF << 20)
+    and     x0, x0, #~(3 << 24)
+    and     x0, x0, #~1
+    orr     x0, x0, #(2 << 24)
+    msr     SLEEP_SETTINGS, x0
+    mov     x0, #1
+    msr     TIMER_INTERRUPTS, x0
+
+    // Exception level 1 is 64 bits wide, nothing it does is caught, and interrupts go there. Registers of level 2 have
+    // the host's layout from then on.
+    ldr     x0, =(1 << 34 | 1 << 31 | 3 << 40)
+    msr     hcr_el2, x0
+    isb
+    mov     x0, #(3 << 10)      // it may read the counters and set the timers
+    msr     cnthctl_el2, x0
+    msr     cntvoff_el2, xzr
+    mov     x0, #(3 << 20)      // and use floating point
+    msr     cptr_el2, x0
+    msr     hstr_el2, xzr
+    msr     vttbr_el2, xzr
+    mrs     x0, midr_el1
+    msr     vpidr_el2, x0
+    mrs     x0, mpidr_el1
+    msr     vmpidr_el2, x0
+    ldr     x0, =0x30D00800     // translation and caches off
+    msr     LEVEL1_SYSTEM_CONTROL, x0
+    msr     LEVEL1_COUNTER_CONTROL, xzr
+    mov     x0, #0x3C5          // exception level 1, its own stack, no interrupts
+    msr     spsr_el2, x0
+    adr     x0, level1
+    msr     elr_el2, x0
+    isb
+    eret
+
+level1:
+    showSquare 3
+
+    // Every address leads to itself, for as long as the kernel is not at its own.
+    ldr     x0, =MEMORY_ATTRIBUTES
+    msr     mair_el1, x0
+    ldr     x0, =TRANSLATION_CONTROL | TRANSLATION_CONTROL_NO_KERNEL
+    msr     tcr_el1, x0
+    ldr     x0, =PHYSICAL(kernelLevel1)
+    msr     ttbr0_el1, x0
+    isb
+    ic      iallu
+    tlbi    vmalle1
+    dsb     sy
+    isb
+    ldr     x0, =SYSTEM_CONTROL
+    msr     sctlr_el1, x0
+    isb
+    ldr     x0, =PHYSICAL(kernelStart)
+    br      x0
+    .ltorg
+
+    .bss
+    .balign 8
+    .globl  bootArguments
+bootArguments:
+    .space  BOOT_BYTES
+    .globl  volumeAddress
+volumeAddress:
+    .space  8
+
+    .data
+    .balign 4096
+    .globl  kernelLevel1
+kernelLevel1:                   // a gigabyte each, from KERNEL_BASE, which is physical 0; MemorySize.c adds the rest of memory
+    .fill   DEVICES_START >> 30, 8, 0
+    .quad   DEVICES_START + BLOCK_BOARD
+    .fill   (MEMORY_BEGIN >> 30) - (DEVICES_START >> 30) - 1, 8, 0
+    .quad   PHYSICAL(kernelLevel2First) + DESCRIPTOR_TABLE
+    .fill   512 - (MEMORY_BEGIN >> 30) - 1, 8, 0
+    .globl  kernelLevel2First
+kernelLevel2First:              // two megabytes each: from MEMORY_START to the end of the first gigabyte
+    .fill   (MEMORY_START - MEMORY_BEGIN) >> 21, 8, 0
+    .set    address, MEMORY_START
+    .rept   512 - ((MEMORY_START - MEMORY_BEGIN) >> 21)
+    .quad   address + BLOCK_MEMORY
+    .set    address, address + 0x200000
+    .endr

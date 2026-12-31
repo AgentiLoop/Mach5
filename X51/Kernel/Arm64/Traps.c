@@ -3,7 +3,7 @@
 #include "Kernel.h"
 
 #define KIND_FROM_PROGRAM 8u            // the vectors' kinds: from here on, from a program
-enum { EventSynchronous = 0, EventInterrupt = 1 };      // a kind's lowest two bits
+enum { EventSynchronous = 0, EventInterrupt = 1, EventFastInterrupt = 2 };      // a kind's lowest two bits
 
 // The syndrome's class: what happened.
 #define CLASS_FLOATING_POINT 0x07u
@@ -39,11 +39,11 @@ static int isOutside[PROCESSOR_LIMIT];  // it is in kernel code, but has left th
 void leaveKernel(void) {
     isOutside[processorNumber()] = 1;
     giveKernel();
-    __asm__ volatile("msr daifclr, #2" ::: "memory");
+    __asm__ volatile("msr daifclr, " INTERRUPT_BITS ::: "memory");
 }
 
 void enterKernel(void) {
-    __asm__ volatile("msr daifset, #2" ::: "memory");
+    __asm__ volatile("msr daifset, " INTERRUPT_BITS ::: "memory");
     takeKernel();
     isOutside[processorNumber()] = 0;
 }
@@ -53,7 +53,7 @@ void waitForInterrupt(void) {
     giveKernel();
     __asm__ volatile("dsb sy; wfi" ::: "memory");       // one that came before this ends it at once
     takeKernel();
-    __asm__ volatile("msr daifclr, #2; isb; msr daifset, #2" ::: "memory");
+    __asm__ volatile("msr daifclr, " INTERRUPT_BITS "; isb; msr daifset, " INTERRUPT_BITS ::: "memory");
 }
 
 void __attribute__((noreturn)) otherProcessorMain(void) {
@@ -120,6 +120,9 @@ void handleTrap(TrapFrame *frame) {
     if (wasOutside) isOutside[processorNumber()] = 0;
     switch (frame->kind & 3) {
     case EventSynchronous: handleSynchronous(frame, fromProgram); break;
+#ifdef APPLE_SILICON
+    case EventFastInterrupt:
+#endif
     case EventInterrupt: handleDeviceInterrupt(); break;
     default: panic("trap of kind %u, %x, at %p", (unsigned)frame->kind, (unsigned)frame->syndrome, (void *)frame->programCounter);
     }

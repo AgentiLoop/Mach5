@@ -22,6 +22,10 @@ typedef uintptr_t UserAddress;          // in a program's memory
 #define PAGE_MASK ((uintptr_t)PAGE_SIZE - 1)    // wide, so that its complement keeps all of an address
 #define ROUND_UP_TO_PAGE(value) (((value) + PAGE_MASK) & ~PAGE_MASK)
 
+#ifndef MEMORY_START
+#define MEMORY_START 0      // where memory begins, and the kernel with it
+#endif
+
 static inline PhysicalAddress physicalAddress(const void *memory) { return (uintptr_t)memory - KERNEL_BASE; }
 static inline void *kernelAddress(PhysicalAddress physical) { return (void *)(physical + KERNEL_BASE); }
 

@@ -22,8 +22,8 @@ static uint32_t pageCount, freePages[PAGE_KINDS], firstPicturePage, firstMorePag
 static uint32_t endPicturePage;     // where the second ends: there may be a gap before the third
 static FreeRun freeRuns[PAGE_KINDS][LARGEST_ORDER + 1];
 
-static uint32_t pageNumber(const void *page) { return (uint32_t)(physicalAddress(page) / PAGE_SIZE); }
-static void *pageAt(uint32_t number) { return kernelAddress((PhysicalAddress)number * PAGE_SIZE); }
+static uint32_t pageNumber(const void *page) { return (uint32_t)((physicalAddress(page) - MEMORY_START) / PAGE_SIZE); }
+static void *pageAt(uint32_t number) { return kernelAddress(MEMORY_START + (PhysicalAddress)number * PAGE_SIZE); }
 
 static int kindOf(uint32_t number) { return number >= firstMorePage ? ProgramPages : number >= firstPicturePage ? PicturePages : KernelPages; }
 
@@ -70,7 +70,7 @@ void initializeMemory(void) {
     PhysicalAddress more;
     uint64_t moreBytes = moreMemorySize(&more);
     uint32_t firstCount = (uint32_t)(memorySize / PAGE_SIZE);
-    firstMorePage = moreBytes || ONE_MEMORY ? (uint32_t)(more / PAGE_SIZE) : firstCount;
+    firstMorePage = moreBytes || ONE_MEMORY ? (uint32_t)((more - MEMORY_START) / PAGE_SIZE) : firstCount;
     firstPicturePage = ONE_MEMORY ? firstCount : firstMorePage;
     pageCount = firstMorePage + (uint32_t)(moreBytes / PAGE_SIZE);
     pageRecords = (PageRecord *)kernelImageEnd;
@@ -87,7 +87,7 @@ void initializeMemory(void) {
 }
 
 void addPictureMemory(PhysicalAddress start, PhysicalAddress end) {
-    uint32_t first = (uint32_t)(start / PAGE_SIZE), count = (uint32_t)((end - start) / PAGE_SIZE);
+    uint32_t first = (uint32_t)((start - MEMORY_START) / PAGE_SIZE), count = (uint32_t)((end - start) / PAGE_SIZE);
     for (uint32_t number = first; number < first + count; number++) pageRecords[number].holdCount = 0;
     freePagesInRow(first, count);
     endPicturePage = first + count;
@@ -116,7 +116,8 @@ static uint32_t takeLowestRow(uint32_t start, uint32_t limit, uint32_t count) {
 
 // Whoever's side they are on.
 PhysicalAddress allocatePictureMemory(uint32_t count) {
-    return (PhysicalAddress)takeLowestRow(firstPicturePage, pageCount < PICTURE_LIMIT ? pageCount : PICTURE_LIMIT, count) * PAGE_SIZE;
+    PhysicalAddress first = takeLowestRow(firstPicturePage, pageCount < PICTURE_LIMIT ? pageCount : PICTURE_LIMIT, count);
+    return first ? MEMORY_START + first * PAGE_SIZE : 0;
 }
 
 // Programs' own pages are used up: puts the highest block pictures have not used first in its list, on the programs' side

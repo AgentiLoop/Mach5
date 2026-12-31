@@ -126,6 +126,20 @@ driver remove note
 
 X51 loads the drivers in `/System/Drivers` and in `/Home/Drivers` when it starts. A driver can do anything, so a mistake in one stops the whole system; one of your own that does so at the start is left out the next time. Those of the Raspberry Pi are in `X51/Drivers`: its clock (`/dev/clock`), its green light (`/dev/light`), its temperature (`/dev/temperature`), its fan (`/dev/fan`) and how fast its processor runs (`/dev/speed`); the one of its graphics chip is `X51/Gpu/gpu.c`. Those that X51 cannot start without, such as the card's, are in the kernel itself. The PowerPC has no `cc`, and so no drivers.
 
+## Apple M1
+
+X51 is on its way to a real M1 Mac, beside the Mach5 and the Raspberry Pi and not in place of either. **It has not run on a real one yet**, only on `Tests/m1.c`, which has as much of an M1 as X51 uses: there it starts from memory to the desktop, with a shell on the serial console.
+
+```sh
+./m1.sh                                    # after ./build.sh: X51/Build/Arm64/AppleM1/X51.bin, the kernel with the volume behind it
+./m1.sh kernel                             # the kernel alone: only messages on the display, and a panic that there is no volume
+./m1.sh try --type 'uname -a\n' --after '# '   # on Tests/m1.c; --level2 begins in exception level 2, as a Mac does
+```
+
+The image starts like a kernel of Apple's: at byte 2048, with iBoot's boot arguments (`X51/Kernel/AppleSilicon/Start.S`). There is no other loader in it. m1n1 can start the same file over USB from another computer, with its `chainload.py -r`; that changes nothing on the Mac's drive. White squares at the display's top left say how far it came before there were letters: one, it runs; two, it has moved to its place; three, it has left exception level 2.
+
+There are drivers for the display as iBoot leaves it, the interrupt controller, the timer, the serial console and the watchdog. The volume is in memory, so nothing written to it stays. Still to come: USB, the keyboard and trackpad, the drive, the network, sound, the other seven processors, and the graphics chip. What is known of the hardware is from Asahi Linux's documentation and sources; no code is.
+
 ## Raspberry Pi 5
 
 The Arm64 X51 is on its way to the Raspberry Pi 5. It starts on a real one to the desktop, with a keyboard and a trackpad on its USB. QEMU has no Pi 5; its Pi 4 has the same kinds of devices at other places, and there X51 starts from an SD card to the desktop, which looks as on the Mach5 pixel by pixel, and passes its own checks.

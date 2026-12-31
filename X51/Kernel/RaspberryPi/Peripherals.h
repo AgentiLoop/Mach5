@@ -4,7 +4,10 @@
 #ifndef X51_PERIPHERALS_H
 #define X51_PERIPHERALS_H
 
-#if RASPBERRY_PI == 5
+#ifdef APPLE_SILICON     // no Pi, but it draws and shows messages in the same way (Kernel/AppleSilicon)
+#include "AppleM1.h"
+
+#elif RASPBERRY_PI == 5
 #define BOARD_NAME          "Raspberry Pi 5"
 #define PERIPHERALS_GIGABYTE 65                 // the 1 GB the kernel maps for the devices in the main chip
 #define CONSOLE_ADDRESS     0x107D001000        // the UART of the three-pin connector between the HDMI sockets
