@@ -53,6 +53,7 @@ static void hearLetter(uint64_t post, uint64_t letter) {
         assert(hasPosts);
         uint32_t which = letter >> 32 & 0xFF;
         assert(which >= 1 && which <= 4);
+        if (which == 2) { say(2, LETTER(WantsMemory) | 1ull << 44 | 0x10008000); say(2, LETTER(LogStarts) | 64ull << 24 | 8); }
         if (which == 1) say(1, LETTER(WantsMemory) | 1ull << 44 | (wantsMemory ? 0 : 0x10004000));
         if (which == 4) say(0, LETTER(ManagerPowerIs) | 0x20);
     }
@@ -159,6 +160,12 @@ static uint32_t readDevice(PhysicalAddress address) {
     check(address);
     if (address == LETTERS_IN_STATE) return lettersRead == letterCount ? LETTERS_EMPTY : 0;
     if (address == RINGS) return 12;
+    if (address >= FIRMWARE_MEMORY && address < FIRMWARE_MEMORY + 0x20000) {        // line 3 of the log
+        uint32_t place = (uint32_t)(address - FIRMWARE_MEMORY), start = 0x8000 + 3 * 96 + 32, word = 0;
+        static const char line[64] = "up and well\n";
+        if (place >= start && place < start + 64) memcpy(&word, line + (place - start), 4);
+        return word;
+    }
     return *at(address);
 }
 static void writeDevice(PhysicalAddress address, uint32_t value) {
@@ -241,11 +248,12 @@ int main(void) {
     is(plugIn(0x413), NULL);
     is(thunderboltName(), "UltraFine 5K");
     is(strstr(said, "Thunderbolt: LG"), "Thunderbolt: LG Electronics UltraFine 5K, router 8086:1540, 5 ports, Thunderbolt 3 or older\n");
+    assert(strstr(said, "Thunderbolt's firmware: up and well\n"));
     assert(cableHeard == 0x413 && linesRead == 1 && thanksHeard == 1 && !(other[0x24] & 16) && other[0x24] & 2);
     assert(other[3] == 1u << 31 && other[2] == 1 && (other[1] >> 20 & 7) == 1 && (other[1] >> 8 & 0x3F) == 3 && (other[4] & 0xFF) == 0xFF);
     assert(own[4] == 0x200010FF && !(own[1] >> 20 & 7));
     for (uint32_t index = 0; index < GROUP_COUNT; index++) assert(*at(groups[index].place + 0x20) == 0x1230);
-    assert(*at(SLOW_WIRE_PIN) == 0x220);
+    assert(*at(0x24A82009C) == 0x220 && *at(TRANSLATE_STREAMS) == 2);      // as in the real mini's device tree
     for (int count = 0; count < 100; count++) { sendBack(5, (uint32_t[]){ 1u << 31, 0, 1 }, 3); is(tendThunderbolt(), NULL); }      // around both rings
     assert(thanksHeard == 101);
     ends(); is(tendThunderbolt(), NULL);
@@ -255,7 +263,7 @@ int main(void) {
     begin(); isUsb4 = 1; is(plugIn(0x13), NULL); is(thunderboltName(), "UltraFine 5K"); assert(strstr(said, "4 or USB4")); ends();
     begin(); isDamaged = 1; is(plugIn(1), NULL); is(thunderboltName(), "a device without a name"); ends();
     begin(); isComputer = 1; is(plugIn(1), NULL); is(thunderboltName(), NULL); assert(strstr(said, "no router answers there (1)")); ends();
-    begin(); hasNoLink = 1; is(plugIn(1), "no link"); assert(strstr(said, "state is 7")); ends();
+    begin(); hasNoLink = 1; is(plugIn(1), "no link"); assert(strstr(said, "state is 7, the slow wire's pin 220")); ends();
     begin(); isMute = 1; is(plugIn(1), "its router does not answer"); ends();
     begin(); isDead = 1; is(plugIn(1), "its firmware does not start"); ends();
     begin(); wantsMemory = 1; is(plugIn(1), "its firmware wants memory"); ends();

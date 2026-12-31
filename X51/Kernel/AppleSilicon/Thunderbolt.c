@@ -13,7 +13,7 @@
 #define RESET                   0x23B784000
 #define RESET_ENDS              1u
 #define RESET_ENDED             4u
-#define SLOW_WIRE_PIN           0x23C10009C     // pin 39: what both ends say before the fast wires work
+#define SLOW_WIRE_PIN           0x24A82009C     // pin 39 of the controller that is always on: what both ends say before the fast wires work
 #define PIN_USE_BITS            (3u << 5 | 1u << 9)
 #define PIN_IS_SLOW_WIRE        (1u << 5 | 1u << 9)
 
@@ -24,6 +24,9 @@
 #define LETTERS_IN              (FIRMWARE + 0xA0)
 #define LETTERS_FULL            0x10000u
 #define LETTERS_EMPTY           0x20000u
+#define FIRMWARE_MEMORY         0x381080000             // which it has at FIRMWARE_MEMORY_AT
+#define FIRMWARE_MEMORY_AT      0x10000000u
+#define FIRMWARE_MEMORY_BYTES   0x20000u
 #define ROOT                    0x381AC0000
 #define ROOT_CONTROL            (ROOT + 0x0C)
 #define ROOT_STARTS             2u
@@ -81,7 +84,7 @@ static int setPower(PhysicalAddress address, uint32_t level) {
 
 enum { PostManager = 0, PostCrashes = 1, PostLog = 2, PostDebug = 3, PostReports = 4, PostSystemLog = 8 };
 enum { ManagerHello = 1, ManagerHelloToo = 2, ManagerStart = 5, ManagerPower = 6, ManagerPowerIs = 7, ManagerPosts = 8, ManagerOwnPower = 11 };
-enum { WantsMemory = 1, LogLine = 5, ReportsStart = 8, ReportsMore = 12 };
+enum { WantsMemory = 1, LogLine = 5, LogStarts = 8, ReportsStart = 8, ReportsMore = 12 };
 #define LETTER(kind)            ((uint64_t)(kind) << 52)
 #define NEWEST_VERSION          12u
 #define OLDEST_VERSION          11u
@@ -91,6 +94,7 @@ enum { WantsMemory = 1, LogLine = 5, ReportsStart = 8, ReportsMore = 12 };
 
 static uint32_t firmwarePower, ownPower, posts;
 static int areAllPostsSaid, hasCrashMemory;
+static uint32_t crashPlace, logPlace, logLineBytes;     // in the firmware's memory
 
 static int sendLetter(uint32_t post, uint64_t letter) {
     if (!becomes(LETTERS_OUT_STATE, LETTERS_FULL, 0)) return fail("its firmware takes no letters");
@@ -122,17 +126,40 @@ static void answerManager(uint64_t letter) {
     default: break;
     }
 }
+// What is text in the firmware's memory from there on. It can only be read in words.
+static void tellText(uint32_t place, uint32_t byteCount) {
+    char line[100];
+    uint32_t length = 0;
+    for (uint32_t end = place + byteCount; place < end && place < FIRMWARE_MEMORY_BYTES; place++) {
+        char character = (char)(readDevice(FIRMWARE_MEMORY + (place & ~3u)) >> 8 * (place & 3));
+        if (character >= ' ' && character < 127 && length < sizeof line - 1) { line[length++] = character; continue; }
+        line[length] = 0;
+        if (length > 3) kernelPrint("Thunderbolt's firmware: %s\n", line);
+        length = 0;
+    }
+    line[length] = 0;
+    if (length > 3) kernelPrint("Thunderbolt's firmware: %s\n", line);
+}
+#define LOG_LINE_HEAD           32u
+#define CRASH_BYTES             0x1000u
+
 static void takeLetters(void) {
     while (!trouble && !(readDevice(LETTERS_IN_STATE) & LETTERS_EMPTY)) {
         uint64_t letter = readDeviceWide(LETTERS_IN);
         uint32_t post = (uint32_t)readDeviceWide(LETTERS_IN + 8) & 0xFF, kind = letter >> 52 & 0xFF;
         if (post == PostManager) answerManager(letter);
-        else if (post == PostCrashes && kind == WantsMemory && hasCrashMemory) fail("its firmware has stopped");
+        else if (post == PostCrashes && kind == WantsMemory && hasCrashMemory) { tellText(crashPlace, CRASH_BYTES); fail("its firmware has stopped"); }
         else if ((post == PostCrashes || post == PostLog || post == PostReports) && kind == WantsMemory) {
             if (!(letter & 0x3FFFFFFFFFFull)) fail("its firmware wants memory");       // it has its own, and says where
-            if (post == PostCrashes) hasCrashMemory = 1;
+            if (post == PostCrashes) { hasCrashMemory = 1; crashPlace = (uint32_t)letter - FIRMWARE_MEMORY_AT; }
+            if (post == PostLog) logPlace = (uint32_t)letter - FIRMWARE_MEMORY_AT;
         }
-        else if ((post == PostLog && kind == LogLine) || (post == PostReports && (kind == ReportsStart || kind == ReportsMore))) sendLetter(post, letter);      // read
+        else if (post == PostLog && kind == LogStarts) logLineBytes = letter >> 24 & 0xFF;
+        else if (post == PostLog && kind == LogLine) {
+            tellText(logPlace + (letter & 0xFF) * (LOG_LINE_HEAD + logLineBytes) + LOG_LINE_HEAD, logLineBytes);
+            sendLetter(post, letter);           // read
+        }
+        else if (post == PostReports && (kind == ReportsStart || kind == ReportsMore)) sendLetter(post, letter);
     }
 }
 static int awaitPower(const uint32_t *power, uint32_t wanted, const char *why) {
@@ -374,6 +401,7 @@ static int startLink(uint32_t cable) {
     uint32_t cablePart = findMakersPart(0, router, MAKERS_CABLE);
     if (!cablePart) return fail("its router takes no cable");
     lanePort = 0;
+    laneState = ~0u;
     for (uint32_t port = 1; port <= ROUTER_PORTS(router); port++) {
         if (!readPort(0, port, 2, &value) || (value & 0xFFFFFF) != PORT_KIND_LANE) continue;
         if (!lanePort) lanePort = port;
@@ -385,6 +413,7 @@ static int startLink(uint32_t cable) {
     if (!writeRouter(0, cablePart + 1, cable)) return fail("its router refuses the cable");
     for (uint32_t waited = 0; waited < LINK_MILLISECONDS; waited += 10) {
         if (!readPort(0, lanePort, lanePart + 1, &value)) return fail("its router has stopped answering");
+        if (LANE_STATE(value) != laneState) kernelPrint("Thunderbolt: lane %x after %u ms\n", (unsigned)value, (unsigned)waited);
         laneState = LANE_STATE(value);
         if (laneState == LANE_IS_UP) return 1;
         takeLetters();
@@ -505,6 +534,7 @@ const char *startThunderbolt(uint32_t cable) {
     firmwarePower = ownPower = POWER_UNKNOWN;
     posts = 0;
     areAllPostsSaid = hasCrashMemory = isLinked = 0;
+    crashPlace = logPlace = logLineBytes = 0;
     for (uint32_t index = 0; index < GROUP_COUNT; index++) if (!(settings[index] = settingsOf(index, &counts[index]))) return groups[index].name;
     change(SLOW_WIRE_PIN, PIN_USE_BITS, PIN_IS_SLOW_WIRE);
     hasPower = 1;
@@ -528,7 +558,7 @@ const char *startThunderbolt(uint32_t cable) {
     if (!startLink(cable)) {
         uint32_t error = readDevice(TRANSLATE_ERROR);
         if (error >> 31) kernelPrint("Thunderbolt: it asked for memory it may not have: %x at %x\n", (unsigned)error, (unsigned)readDevice(TRANSLATE_ERROR_ADDRESS));
-        if (lanePort) kernelPrint("Thunderbolt: the lane's state is %u\n", (unsigned)laneState);
+        if (lanePort) kernelPrint("Thunderbolt: the lane's state is %u, the slow wire's pin %x\n", (unsigned)laneState, (unsigned)readDevice(SLOW_WIRE_PIN));
         return trouble;
     }
     meetDevice();

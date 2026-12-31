@@ -29,6 +29,8 @@ int volumeIsMounted(void);                                                      
 
 #define CHIP_STATE              0x1Au
 #define CHIP_AGREED             0x5Fu
+#define CHIP_OTHER_END          0x48u           // who that says it is: maker at byte 1, product at byte 11
+#define OTHER_END_BYTES         14u
 #define STATE_PLUG              0x01u
 #define AGREED_CONNECTION       (1u << 0)
 #define AGREED_TURNED           (1u << 1)       // the plug is the other way round
@@ -57,22 +59,25 @@ static int receiveByte(uint8_t *byte) {
     return 0;
 }
 
-// The first 32 bits of one of a chip's registers. Before them it says how many bytes the register has.
-static int readChip(uint8_t place, uint8_t number, uint32_t *value) {
-    uint8_t bytes[5];
+// The first bytes of one of a chip's registers. Before them it says how many the register has.
+static int readChipBytes(uint8_t place, uint8_t number, uint8_t *bytes, uint32_t count) {
     int isRight = 1;
     writeDevice(BUS_CONTROL, CONTROL_ON | CONTROL_FORGETS | CONTROL_SPEED);
     writeDevice(BUS_STATE, ~0u);
     writeDevice(BUS_SEND, SEND_BEGINS | (uint32_t)place << 1);
     writeDevice(BUS_SEND, number);
     writeDevice(BUS_SEND, SEND_BEGINS | (uint32_t)place << 1 | 1);
-    writeDevice(BUS_SEND, SEND_READS | SEND_ENDS | sizeof bytes);
-    for (uint32_t index = 0; index < sizeof bytes && isRight; index++) isRight = receiveByte(&bytes[index]);
+    writeDevice(BUS_SEND, SEND_READS | SEND_ENDS | count);
+    for (uint32_t index = 0; index < count && isRight; index++) isRight = receiveByte(&bytes[index]);
     for (uint32_t waited = 0; isRight && !(readDevice(BUS_STATE) & STATE_IS_OVER); waited++) {
         if (waited == PATIENCE_MILLISECONDS) isRight = 0; else sleepMilliseconds(1);
     }
     writeDevice(BUS_CONTROL, CONTROL_SPEED);
-    if (!isRight || bytes[0] < 4) return 0;
+    return isRight && bytes[0] >= count - 1;
+}
+static int readChip(uint8_t place, uint8_t number, uint32_t *value) {
+    uint8_t bytes[5];
+    if (!readChipBytes(place, number, bytes, sizeof bytes)) return 0;
     *value = bytes[1] | (uint32_t)bytes[2] << 8 | (uint32_t)bytes[3] << 16 | (uint32_t)bytes[4] << 24;
     return 1;
 }
@@ -160,6 +165,9 @@ static void watchSockets(void) {
         for (uint32_t index = 0; index < SOCKET_COUNT; index++) if (look(&sockets[index]) || isFirst) {
             describe(&sockets[index], text, sizeof text);
             kernelPrint("USB-C: %s", text);
+            uint8_t other[OTHER_END_BYTES];
+            if (sockets[index].state & STATE_PLUG && readChipBytes(sockets[index].place, CHIP_OTHER_END, other, sizeof other) && other[1])
+                kernelPrint("USB-C: %s: maker %02x%02x, product %02x%02x\n", sockets[index].name, other[3], other[2], other[13], other[12]);
         }
         setWires();
         if (!isPublished && volumeIsMounted()) {
