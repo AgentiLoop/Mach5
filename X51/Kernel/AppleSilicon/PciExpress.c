@@ -27,7 +27,7 @@
 #define CLOCK_THERE_1           8u
 #define WIRES_RESET             0x80u
 #define CLOCK_ON                (3u << 9)
-#define CLOCK_MAY_REST          (3u << 30)
+#define CLOCK_NEVER_RESTS       0x100u          // in LINK_CLOCK and LINK_CLOCK_OUT
 #define WIRES_MAY_CHANGE        (1u << 15)      // in the register after
 
 #define LINK_START              (LINK_REGISTERS + 0x080)
@@ -36,6 +36,7 @@
 #define LINK_IS_BUSY            4u
 #define LINK_CLOCK              (LINK_REGISTERS + 0x800)
 #define LINK_READY              (LINK_REGISTERS + 0x804)
+#define LINK_CLOCK_OUT          (LINK_REGISTERS + 0x810)    // what the chip runs by
 #define LINK_NO_RESET           (LINK_REGISTERS + 0x814)
 #define LINK_STREAMS            (LINK_REGISTERS + 0x828)    // whose requests are which stream of the translation
 #define STREAM                  1u
@@ -170,6 +171,7 @@ static int startLink(void) {
     if (!askForClocks(LINK_WIRES)) return 0;
     changeRegister(LINK_WIRES + 4, WIRES_MAY_CHANGE, 0);
     changeRegister(LINK_WIRES, 0, CLOCK_ON);
+    changeRegister(LINK_CLOCK_OUT, 0, 1);
     sleepMilliseconds(1);
     changeRegister(LINK_NO_RESET, 0, 1);
     changeRegister(PIN(PIN_NO_RESET), 0, 1);
@@ -191,8 +193,8 @@ static int startLink(void) {
     changeHead(CORE_LINK_WIDTH, 0x1F00, 0x100 | CORE_CHANGES_SPEED);
     changeHead(CORE_MAY_CHANGE, 1, 0);
 
-    changeRegister(LINK_WIRES, 0, CLOCK_MAY_REST);
-    changeRegister(LINK_CLOCK, 0x100, 0);
+    changeRegister(LINK_CLOCK_OUT, CLOCK_NEVER_RESTS, 0);
+    changeRegister(LINK_CLOCK, CLOCK_NEVER_RESTS, 0);
     writeDevice(LINK_START, 1);
     return waitForRegister(LINK_STATUS, LINK_IS_UP, LINK_IS_UP, "nothing answers on the link");
 }
