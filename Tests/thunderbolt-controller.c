@@ -64,7 +64,7 @@ static void hearLetter(uint64_t post, uint64_t letter) {
 
 // MARK: - The routers. The first: ports 1 and 2 are the socket's, 3 the rings', and Apple's part is at 0x40. The other is an older one
 static uint32_t own[256], ownPorts[5][64], other[256], otherPorts[6][64], ownHops[5][32], otherHops[6][32];
-static int hasNoScreen, isPictureTaken;
+static int hasNoScreen, isPictureTaken, isAsleep;
 static uint8_t names[128];
 static uint32_t nameBytes, bitsIn, bitsHeard, bitsOut;
 static uint32_t cableHeard, inPlace, thanksHeard;
@@ -147,6 +147,8 @@ static void hearPacket(uint32_t kind, const uint32_t *words, uint32_t count) {
         assert(ownPorts[4][0x30] >> 30 == 3);
         ownPorts[4][0x32] |= 1u << 6; ownPorts[4][0x37] = 1u << 31;
     }
+    if (from == other && place == 0x21) assert(words[3] == 3);
+    if (from == other && place == 0xB2) { assert(words[3] == (1u << 30 | 1u << 16) && other[0x21] == 3); if (!isAsleep) otherPorts[5][0x34] = 3u << 8 | 2u << 12; }     // its screens speak only now, as the real one's
     if (from == other && place == 0x24) turnWires(before, words[3]);
     if (from == other && isUsb4 && place == 26) {
         uint32_t start = other[25] & 0x7FFC;
@@ -230,7 +232,7 @@ static const void *readDeviceTree(const char *path, const char *name, uint32_t *
 
 static void begin(void) {
     memset(registers, 0, sizeof registers); registerCount = 0;
-    isDead = isMute = hasNoLink = isComputer = isUsb4 = isDamaged = wantsMemory = hasNoScreen = isPictureTaken = 0; missing = NULL;
+    isDead = isMute = hasNoLink = isComputer = isUsb4 = isDamaged = wantsMemory = hasNoScreen = isPictureTaken = isAsleep = 0; missing = NULL;
     said[0] = 0;
     treeSettings[0] = (Setting){ 0x20, 4, 0xFF00, 0x1200 }; treeSettings[1] = (Setting){ 0x20, 4, 0xF0, 0x30 }; treeLength = sizeof treeSettings;
     *at(POWER_ROUTER) = *at(POWER_ROUTER_PCI) = *at(POWER_ROUTER_USB) = 0x300;
@@ -244,12 +246,12 @@ static const char *plugIn(uint32_t cable) {
     for (int port = 1; port <= 3; port++) { ownPorts[port][1] = 0x08; ownPorts[port][2] = port < 3 ? 1 : 2; ownPorts[port][4] = 1u << 31; ownPorts[port][8] = 0x10u | 4u << 8; ownPorts[port][0x10] = 1u << 8; }
     memset(ownHops, 0, sizeof ownHops); memset(otherHops, 0, sizeof otherHops); memset(otherPorts, 0, sizeof otherPorts);
     ownPorts[4][1] = 0x30; ownPorts[4][2] = 0x0E0101; ownPorts[4][0x30] = 4u << 8; ownPorts[4][0x34] = 3u << 8 | 2u << 12;
-    otherPorts[3][2] = 1; otherPorts[3][4] = 60u << 20 | 5; otherPorts[5][2] = hasNoScreen ? 0 : 0x0E0102; otherPorts[5][1] = 0x30; otherPorts[5][0x30] = 4u << 8; otherPorts[5][0x34] = 3u << 8 | 2u << 12;
+    otherPorts[3][2] = 1; otherPorts[3][4] = 60u << 20 | 5; otherPorts[5][2] = hasNoScreen ? 0 : 0x0E0102; otherPorts[5][1] = 0x30; otherPorts[5][0x30] = 4u << 8; other[0x21] = 0x7F; if (isUsb4) otherPorts[5][0x34] = 3u << 8 | 2u << 12;
     ownHops[4][16] = 3u << 17; ownHops[4][17] = 1u << 24;               // the maker's own
     otherHops[3][16] = 1u << 31 | 77;                                   // from before
     other[0] = 0x15408086; other[1] = 0x10 | 5u << 14; other[4] = isUsb4 ? 0x20000000 : 0x03000000;
     other[0x10] = 5u << 8 | 6u << 16; other[0x11] = 0x20 | 0x10u << 16; // a long part first
-    other[0x20] = 5u << 8 | 1u << 16 | 13u << 24; other[0x24] = 0x82; other[0x2C] = 0x200;
+    other[0x20] = 5u << 8 | 1u << 16 | 13u << 24; other[0x12] = 8u << 16 | 4u << 8 | 2; other[0x24] = 0x82; other[0x2C] = 0x200;
     makeNames("LG Electronics", "UltraFine 5K");
     return startThunderbolt(cable);
 }
@@ -288,6 +290,8 @@ int main(void) {
 
     begin(); isUsb4 = 1; is(plugIn(0x13), NULL); is(thunderboltName(), "UltraFine 5K"); assert(strstr(said, "4 or USB4")); ends();
     begin(); hasNoScreen = 1; is(plugIn(1), NULL); is(thunderboltName(), "UltraFine 5K"); assert(strstr(said, "the device has no screen")); ends();
+    begin(); isAsleep = 1; is(plugIn(1), NULL); assert(!strstr(said, "picture")); is(tendThunderbolt(), NULL); assert(!strstr(said, "picture"));
+    otherPorts[5][0x34] = 2u << 8 | 2u << 12; is(tendThunderbolt(), NULL); assert(strstr(said, "a screen is at its end")); ends();       // it wakes later
     begin(); isPictureTaken = 1; is(plugIn(1), NULL); assert(strstr(said, "has no picture to take")); ends();
     begin(); isDamaged = 1; is(plugIn(1), NULL); is(thunderboltName(), "a device without a name"); ends();
     begin(); isComputer = 1; is(plugIn(1), NULL); is(thunderboltName(), NULL); assert(strstr(said, "no router answers there (1)")); ends();

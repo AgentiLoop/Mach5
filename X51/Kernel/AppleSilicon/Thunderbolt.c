@@ -349,7 +349,13 @@ static int readPort(uint32_t route, uint32_t port, uint32_t place, uint32_t *val
 #define PART_IS_MAKERS          5u
 #define PARTS_MOST              32u
 #define MAKERS_CABLE            0u              // Apple's: what the cable is. Writing it starts the link
+#define MAKERS_LINKS            6u              // Intel's: a small processor for each socket
 #define MAKERS_EVENTS           1u              // Intel's: with the wires to the memory that has its name
+#define EVENTS_ARE_OFF          0x7Cu           // in its second word: one bit for each kind
+#define LINKS_USE               0x96u
+#define LINK_FIRST_IS_USED      (1u << 16)
+#define LINK_SECOND_IS_USED     (1u << 20)
+#define LINK_IS_UP_STREAM       (1u << 30)
 #define PORT_KIND_LANE          1u
 #define PORT_IS_LOCKED          (1u << 31)
 #define LANE_PART               1u
@@ -495,6 +501,18 @@ static void takeNames(const uint8_t *bytes, uint32_t count) {
         place += bytes[place];
     }
 }
+// An older router says nothing of what is plugged into it, or of its screens, before this.
+static void letItTell(void) {
+    uint32_t part = findMakersPart(lanePort, far.words, MAKERS_EVENTS), value;
+    if (part && readRouter(lanePort, part + 1, &value, 1)) writeRouter(lanePort, part + 1, value & ~EVENTS_ARE_OFF);
+}
+// An older router is told that its link is in use, or it may let go of it.
+static void tellLinkIsUsed(void) {
+    uint32_t part = findMakersPart(lanePort, far.words, MAKERS_LINKS), port = far.words[1] >> 8 & 0x3F, value;
+    if (!part || !port || !readRouter(lanePort, part + 2, &value, 1)) return;
+    uint32_t place = part + (value >> 8 & 0xFF) + (port - 1) / 2 * (value >> 16 & 0xFFF) + LINKS_USE;
+    if (readRouter(lanePort, place, &value, 1)) writeRouter(lanePort, place, value | LINK_IS_UP_STREAM | (port & 1 ? LINK_FIRST_IS_USED : LINK_SECOND_IS_USED));
+}
 static int readNames(void) {
     uint8_t bytes[NAMES_MOST];
     uint32_t start = 0;
@@ -547,11 +565,12 @@ static int readNames(void) {
 
 static uint32_t pictureIn, pictureInPart, pictureOut, pictureOutPart;   // ports, and where their part for it is. 0: no way
 static uint32_t pictureState;
+static int hasTriedWay;
 
-static uint32_t findPort(uint32_t route, const uint32_t *router, uint32_t wanted) {     // the first of a kind
-    uint32_t kind, found = 0;
-    for (uint32_t port = 1; port <= ROUTER_PORTS(router); port++) if (readPort(route, port, 2, &kind) && (kind & 0xFFFFFF) == wanted && !found) found = port;
-    return found;
+static uint32_t findPort(uint32_t route, const uint32_t *router, uint32_t wanted, uint32_t after) {     // the next of a kind. 0: none
+    uint32_t kind;
+    for (uint32_t port = after + 1; port <= ROUTER_PORTS(router); port++) if (readPort(route, port, 2, &kind) && (kind & 0xFFFFFF) == wanted) return port;
+    return 0;
 }
 static uint32_t roomForSaid(void) {
     uint32_t state, length, words[MOST_WORDS];
@@ -579,16 +598,21 @@ static int setHop(const Hop *hop) {
     return ask(PacketWrite, hop->route, SpaceHops, hop->port, 2 * hop->number, words, 2);
 }
 
-static const char *openPictureWay(const uint32_t *near) {
-    uint32_t farPort = far.words[1] >> 8 & 0x3F, value, state, nearCan, farCan, words[2];
+// Before its screen is awake a device does not say what that can.
+static uint32_t findScreen(uint32_t *part) {
+    uint32_t can;
+    for (uint32_t port = 0; (port = findPort(lanePort, far.words, PORT_KIND_PICTURE_OUT, port));) if ((*part = findPortPart(lanePort, port, PICTURE_PART)) && readPort(lanePort, port, *part + PICTURE_CAN, &can) && can) return port;
+    return 0;
+}
+static const char *openPictureWay(uint32_t out, uint32_t outPart) {
+    uint32_t near[ROUTER_WORDS], farPort = far.words[1] >> 8 & 0x3F, value, state, nearCan, farCan, words[2];
     int isFarUsb4 = ROUTER_IS_USB4(far.words);
-    pictureIn = pictureOut = 0;
-    uint32_t in = findPort(0, near, PORT_KIND_PICTURE_IN), out = findPort(lanePort, far.words, PORT_KIND_PICTURE_OUT);
-    if (!out) return "the device has no screen";
+    if (!readRouter(0, 0, near, ROUTER_WORDS)) return "the M1's router does not answer";
+    uint32_t in = findPort(0, near, PORT_KIND_PICTURE_IN, 0);
     if (!in) return "the M1's router takes no picture";
     pictureInPart = findPortPart(0, in, PICTURE_PART);
-    pictureOutPart = findPortPart(lanePort, out, PICTURE_PART);
-    if (!pictureInPart || !pictureOutPart) return "a port for a picture is not as it should be";
+    pictureOutPart = outPart;
+    if (!pictureInPart) return "a port for a picture is not as it should be";
     if (!operate(0, OPERATION_TAKES_PICTURE, in, &state)) return "the M1's router does not answer";
     if (state & OPERATION_FAILED && !(state & OPERATION_IS_UNKNOWN)) return "the M1's router has no picture to take";
 
@@ -632,6 +656,13 @@ static const char *openPictureWay(const uint32_t *near) {
 }
 static void watchPicture(void) {
     uint32_t state, both;
+    if (!pictureIn && isLinked && !hasTriedWay) {
+        uint32_t part, out = findScreen(&part);
+        if (!out) return;
+        hasTriedWay = 1;
+        const char *why = openPictureWay(out, part);
+        if (why) kernelPrint("Thunderbolt: no way for a picture: %s\n", why);
+    }
     if (!pictureIn || !readPort(0, pictureIn, pictureInPart + 2, &state) || !readPort(0, pictureIn, pictureInPart + PICTURE_BOTH_CAN, &both)) return;
     state = (state & PICTURE_IS_THERE) | both >> 31;
     if (state == pictureState) return;
@@ -647,11 +678,10 @@ static void meetDevice(void) {
     }
     isLinked = 1;
     int hasNames = readNames();
+    if (!ROUTER_IS_USB4(far.words)) { letItTell(); tellLinkIsUsed(); }
     kernelPrint("Thunderbolt: %s%s%s, router %04x:%04x, %u ports, Thunderbolt %s\n", hasNames ? far.maker : "a device that does not say its name", hasNames ? " " : "", far.name,
                 (unsigned)(far.words[0] & 0xFFFF), (unsigned)(far.words[0] >> 16), (unsigned)ROUTER_PORTS(far.words), ROUTER_IS_USB4(far.words) ? "4 or USB4" : "3 or older");
-    uint32_t near[ROUTER_WORDS];
-    const char *why = readRouter(0, 0, near, ROUTER_WORDS) ? openPictureWay(near) : "the M1's router does not answer";
-    if (why) kernelPrint("Thunderbolt: no way for a picture: %s\n", why);
+    if (!findPort(lanePort, far.words, PORT_KIND_PICTURE_OUT, 0)) { hasTriedWay = 1; kernelPrint("Thunderbolt: the device has no screen\n"); }
     watchPicture();
 }
 
@@ -667,6 +697,7 @@ const char *startThunderbolt(uint32_t cable) {
     posts = 0;
     areAllPostsSaid = hasCrashMemory = isLinked = 0;
     crashPlace = logPlace = logLineBytes = pictureIn = pictureOut = 0;
+    hasTriedWay = 0;
     for (uint32_t index = 0; index < GROUP_COUNT; index++) if (!(settings[index] = settingsOf(index, &counts[index]))) return groups[index].name;
     change(SLOW_WIRE_PIN, PIN_USE_BITS, PIN_IS_SLOW_WIRE);
     hasPower = 1;
