@@ -99,6 +99,9 @@ const char *thunderboltName(void);              // of what is plugged in; NULL: 
 // Gpu.c
 void startGpu(void);
 
+// Sound.c: a Mac mini's loudspeaker
+void startSound(void);
+
 // Nvme.c: the Mac's own drive. Blocks are of 4096 bytes; the results 0 or an error. All sleep.
 void startDrive(void);
 int driveIsReady(void);                 // waits until it is; 0: it will not be
