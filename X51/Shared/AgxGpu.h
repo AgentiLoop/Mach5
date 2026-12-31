@@ -28,7 +28,8 @@ typedef struct {
     uint32_t begin, beginNeeds, end, endNeeds;              // the programs of each tile, and what they use
     uint32_t resume, resumeNeeds, pause, pauseNeeds;        // the same if there was no room for all shapes at once
     uint32_t mergeX, mergeY, depthClear;                    // the bits of floats; the first two are the tangent of 60 degrees / the size
-    uint32_t stencilClear, shapeSettings, sampleSettings;
+    uint32_t stencilClear, shapeSettings, sampleSettings;   // sampleSettings: where the samples of a pixel are, 4 bits each way
+    uint32_t tileSettings, samples;                         // how large a tile is, and the samples of a pixel: 1 or 4
 } GpuPicture;
 
 // AgxDrawLater does not wait: drawings are done one after the other, each when the one before is there. AgxAwait waits until no more

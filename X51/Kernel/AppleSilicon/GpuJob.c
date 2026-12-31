@@ -81,7 +81,7 @@ static void makePixels(const GpuJob *job, const GpuRenderer *renderer, const Gpu
     const uint64_t *seen = job->seen;
     GpuWorkCommand3D *work = job->here[GpuPiecePixels];
     uint64_t own = seen[GpuPiecePixels];
-    uint32_t tileSettings = 0xA000, tileCounts = (tiles->down - 1) << 12 | (tiles->across - 1), drawSettings = 0x10280;
+    uint32_t tileSettings = picture->tileSettings, tileCounts = (tiles->down - 1) << 12 | (tiles->across - 1), drawSettings = 0x10280;
     uint64_t pixels = (picture->width - 1) | (uint64_t)(picture->height - 1) << 15;
     GpuAuxFBInfo aside = { .unk1 = 0xC000, .width = picture->width, .height = picture->height, .unk3 = 0x100000 };
 
@@ -94,7 +94,7 @@ static void makePixels(const GpuJob *job, const GpuRenderer *renderer, const Gpu
     work->unk_emptybuf_addr = renderer->nothing;
     work->tvb_tilemap = seen[GpuPieceTiles];
     work->unk_40 = picture->sampleSettings;
-    work->unk_48 = 1;
+    work->unk_48 = picture->samples;
     work->tile_blocks_y = (uint16_t)tiles->largeDown;
     work->tile_blocks_x = (uint16_t)tiles->largeAcross;
     work->merge_upper_x = picture->mergeX;
@@ -233,8 +233,8 @@ static void makeShapes(const GpuJob *job, const GpuRenderer *renderer, const Gpu
     sort->iogpu_unk_55 = 0x3A0012;
     sort->iogpu_unk_56 = 1;
     sort->tvb_cluster_meta1 = FIXED(seen[GpuPieceTiles2], 4);
-    sort->unk_48 = 0xA000;
-    sort->unk_50 = 0x88;
+    sort->unk_48 = picture->tileSettings;
+    sort->unk_50 = picture->sampleSettings;
     sort->tvb_heapmeta_addr2 = seen[GpuPieceHeap];
     sort->core_mask = ~0ull;
     sort->iogpu_deflake_1 = seen[GpuPieceSettle1];
@@ -251,7 +251,7 @@ static void makeShapes(const GpuJob *job, const GpuRenderer *renderer, const Gpu
     sort->unk_f8 = 0x8C60;
     sort->unk_118 = 0x1C;
 
-    work->tiling_params = (GpuTilingParameters){ .size1 = tiles->regionWords, .unk_4 = 0x88, .unk_8 = picture->shapeSettings, .x_max = (uint16_t)(picture->width - 1), .y_max = (uint16_t)(picture->height - 1),
+    work->tiling_params = (GpuTilingParameters){ .size1 = tiles->regionWords, .unk_4 = picture->sampleSettings, .unk_8 = picture->shapeSettings, .x_max = (uint16_t)(picture->width - 1), .y_max = (uint16_t)(picture->height - 1),
         .tile_count = (tiles->down - 1) << 12 | (tiles->across - 1), .x_blocks = 3 * across | 2 * across << 9 | across << 18, .y_blocks = 3 * down | 2 * down << 9 | down << 18,
         .size2 = across * down, .size3 = 2 * across * down, .unk_24 = 0x100, .unk_28 = 0x8000 };
     work->unkptr_45c = renderer->clusters;

@@ -673,7 +673,7 @@ static int obey(Client *client, const AgxOrder *order) {
         return -X51ErrorNotFound;
     }
     const GpuPicture *picture = &order->picture;
-    if ((order->kind != AgxDraw && order->kind != AgxDrawLater) || !picture->width || !picture->height || picture->width > AGX_LARGEST || picture->height > AGX_LARGEST) return -X51ErrorInvalid;
+    if ((order->kind != AgxDraw && order->kind != AgxDrawLater) || (picture->samples != 1 && picture->samples != 4) || !picture->width || !picture->height || picture->width > AGX_LARGEST || picture->height > AGX_LARGEST) return -X51ErrorInvalid;
     int status = awaitJobs(&client->context, JOBS - 1);
     if (status < 0) return status;
     uint8_t *window = NULL;

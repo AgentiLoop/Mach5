@@ -52,7 +52,8 @@ static uint32_t typeOf(enum GpuFormat format, enum HolderKind holds) { return ho
 void describeAgxTexture(const AgxLayout *layout, uint64_t address, enum GpuFormat format, enum SamplerShape shape, enum HolderKind holds, int isCurved, int base, int last, uint64_t state[3]) {
     static const uint8_t shapes[] = { [SamplerFlat] = 2, [SamplerCube] = 6, [SamplerDeep] = 5, [SamplerLayers] = 3 };
     memset(state, 0, 24);
-    putBits(state, 0, 4, shapes[shape]);
+    putBits(state, 0, 4, layout->samples > 1 ? 4 : shapes[shape]);
+    putBits(state, 64, 1, layout->samples > 1);
     putBits(state, 4, 2, layout->rowBytes ? 0 : 2);     // in rows or tiles
     putBits(state, 6, 7, channelsOf(format));
     putBits(state, 13, 3, typeOf(format, holds));
@@ -71,7 +72,8 @@ void describeAgxTexture(const AgxLayout *layout, uint64_t address, enum GpuForma
 
 void describeAgxTarget(const AgxLayout *layout, uint64_t address, enum GpuFormat format, enum HolderKind holds, int isCurved, int level, uint64_t state[3]) {
     memset(state, 0, 24);
-    putBits(state, 0, 4, 2);
+    putBits(state, 0, 4, layout->samples > 1 ? 4 : 2);
+    putBits(state, 56, 1, layout->samples > 1);
     putBits(state, 4, 2, layout->rowBytes ? 0 : 2);
     putBits(state, 6, 7, channelsOf(format));
     putBits(state, 13, 3, typeOf(format, holds));

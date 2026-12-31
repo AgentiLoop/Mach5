@@ -4,7 +4,7 @@
 // processor's caches, but it may still be at some passes while this program makes the next: what they look at and draw in
 // is left alone until they are done (awaitPass).
 //
-// Rows of pictures begin at the bottom, as WebGL has them. Pictures of several samples have only one here.
+// Rows of pictures begin at the bottom, as WebGL has them. The four samples of a pixel are side by side.
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -127,11 +127,11 @@ static int awaitAll(void) { return awaitPass(passState.number); }
 
 typedef struct {
     uint32_t name, format;
-    int shape, width, height, depth, levels, samples, slices, usedIn, drawnIn;       // drawnIn: the number of the last pass that draws in it. samples: as many as were asked for; slices: or how deep it is; usedIn: the number of the last pass that looks at it
+    int shape, width, height, depth, levels, samples, slices, usedIn, drawnIn, changes;       // drawnIn: the number of the last pass that draws in it. changes: how often something was drawn or put there; slices: or how deep it is; usedIn: the number of the last pass that looks at it
     AgxLayout layout, stencilLayout;
     Block block, stencils;
 } Texture;
-typedef struct PixelsVariant { AgxTarget targets[FACET_COLORS]; AgxCode code; Block block; struct PixelsVariant *next; } PixelsVariant;
+typedef struct PixelsVariant { AgxTarget targets[FACET_COLORS]; AgxSamples samples; AgxCode code; Block block; struct PixelsVariant *next; } PixelsVariant;
 typedef struct CornersVariant { AgxAttribute attributes[FACET_ATTRIBUTES]; int hasPoints; AgxCode code; Block block; struct CornersVariant *next; } CornersVariant;
 typedef struct {
     Shader shaders[2];                  // of corners, and of pixels
@@ -147,7 +147,7 @@ typedef struct { int kind, usedIn; union { Texture *texture; Program *program; B
 static Named *things;                   // by their names
 static uint32_t thingRoom;
 #define OWN_NAME (1u << 30)             // of the first of ownTextures, which no page knows
-enum { OwnSource, OwnWindow, OwnOver, OwnCount };
+enum { OwnSource, OwnWindow, OwnOver, OwnJoined, OwnCount };
 static Texture ownTextures[OwnCount];
 #define ownTexture ownTextures[OwnSource]
 
@@ -193,7 +193,7 @@ static uint32_t *listEnd;
 static AgxPiece data, programs;
 static uint32_t (*cuts)[4], (*biases)[3];
 static uint64_t cutsSeen, biasesSeen;
-static struct { Targets targets; AgxTarget inside[FACET_COLORS]; int width, height, colorCount, pixelBytes, drawCount, cutCount, biasCount; Clear clears[FACET_COLORS + 1]; } pass;
+static struct { Targets targets; AgxTarget inside[FACET_COLORS]; int width, height, samples, colorCount, pixelBytes, drawCount, cutCount, biasCount; Clear clears[FACET_COLORS + 1]; } pass;
 
 static int isSame(Target one, Target other) { return one.name == other.name && one.slice == other.slice && one.level == other.level; }
 static int isUsedByPass(uint32_t name) {
@@ -214,14 +214,15 @@ static int prepareTile(const AgxCode *code, int isEnd, uint64_t textures, uint64
         const GpuNumber *number = &code->numbers[index];
         numbers[code->firstNumber + index] = (int)number->kind == AgxClearColor ? pass.clears[number->value / 4].color[number->value % 4] : number->value;
     }
-    uint64_t seen = putAgxTileProgram(&program, pass.pixelBytes, isEnd, &programs, needs);
+    uint64_t seen = putAgxTileProgram(&program, pass.pixelBytes, pass.samples, isEnd, &programs, needs);
     *place = (uint32_t)seen;            // the chip counts from AGX_PROGRAMS, whose lower half is 0
     return seen != 0;
 }
 
 static uint64_t aimAddress;             // where the window is in the pass that shows a canvas
 static int runPass(void) {
-    AgxOrder order = { .kind = AgxDrawLater, .picture = { .width = (uint32_t)pass.width, .height = (uint32_t)pass.height, .commands = set->list.seen, .scissors = cutsSeen, .depthBiases = biasesSeen, .shapeSettings = 0x202, .sampleSettings = 0x88 } };
+    AgxOrder order = { .kind = AgxDrawLater, .picture = { .width = (uint32_t)pass.width, .height = (uint32_t)pass.height, .commands = set->list.seen, .scissors = cutsSeen, .depthBiases = biasesSeen, .shapeSettings = 0x202,
+        .sampleSettings = pass.samples > 1 ? 0xEAA26E26 : 0x88, .tileSettings = agxTileSettings(pass.pixelBytes, pass.samples), .samples = (uint32_t)pass.samples } };      // the samples are where GlDraw.c has them
     GpuPicture *picture = &order.picture;
     uint64_t seen[4], *looks = takeAgx(&data, FACET_COLORS * 24, 64, &seen[0]), *all = takeAgx(&data, FACET_COLORS * 24, 64, &seen[1]), *aims = takeAgx(&data, FACET_COLORS * 24, 64, &seen[2]), *samplers = takeAgx(&data, (FACET_COLORS + 1) * 8, 64, &seen[3]);
     uint32_t loads = 0, there = 0;
@@ -242,7 +243,7 @@ static int runPass(void) {
         there |= 1u << which;
         if (!picture->color) { picture->color = address; picture->colorBytes = texture->layout.stride; }
     }
-    AgxCode begins = agxTileBegin(pass.inside, FACET_COLORS, loads), resumes = agxTileBegin(pass.inside, FACET_COLORS, there), ends = agxTileEnd(pass.inside, FACET_COLORS);
+    AgxCode begins = agxTileBegin(pass.inside, FACET_COLORS, loads, pass.samples), resumes = agxTileBegin(pass.inside, FACET_COLORS, there, pass.samples), ends = agxTileEnd(pass.inside, FACET_COLORS, pass.samples);
     int isRight = !begins.problem && !resumes.problem && !ends.problem && prepareTile(&begins, 0, seen[0], seen[3], loadCount, &picture->begin, &picture->beginNeeds)
         && prepareTile(&resumes, 0, seen[1], seen[3], count, &picture->resume, &picture->resumeNeeds) && prepareTile(&ends, 1, seen[2], 0, count, &picture->end, &picture->endNeeds);
     freeAgxCode(&begins); freeAgxCode(&resumes); freeAgxCode(&ends);
@@ -308,6 +309,8 @@ static int beginPass(const Targets *targets) {
         Texture *texture = textureOf(target.name);
         if (!texture) continue;
         texture->drawnIn = passState.number + 1;
+        texture->changes++;
+        pass.samples = texture->samples;
         if (which < FACET_COLORS) pass.colorCount = which + 1;
         pass.width = smaller(texture->width, target.level);
         pass.height = smaller(texture->height, target.level);
@@ -352,16 +355,18 @@ static void forgetTexture(uint32_t name) {
 static int makeTexture(const FacetTextureCommand *command) {
     forgetTexture(command->name);
     Named *thing = placeFor(command->name);
-    if (!thing || thing->kind != NoThing || command->format < FacetBytes || command->format > FacetHalves || !command->width || !command->height || command->width > AGX_LARGEST || command->height > AGX_LARGEST || !command->levels || command->levels > LEVELS || !command->samples || command->shape > FacetLayers) return 0;
+    if (!thing || thing->kind != NoThing || command->format < FacetBytes || command->format > FacetHalves || !command->width || !command->height || command->width > AGX_LARGEST || command->height > AGX_LARGEST || !command->levels || command->levels > LEVELS || (command->samples != 1 && (command->samples != 4 || command->shape != FacetFlat || command->levels != 1)) || command->shape > FacetLayers) return 0;
     Texture *made = calloc(1, sizeof *made);
     if (!made) return 0;
     int slices = command->shape == FacetCube ? 6 : command->shape == FacetFlat ? 1 : (int)command->depth;
     *made = (Texture){ .name = command->name, .format = command->format, .shape = (int)command->shape, .width = (int)command->width, .height = (int)command->height, .depth = (int)command->depth, .levels = (int)command->levels, .samples = (int)command->samples, .slices = slices };
-    made->layout = layoutAgxTexture(made->width, made->height, slices, made->levels, formats[made->format].texelBytes);
+    made->layout = layoutAgxTexture(made->width, made->height, slices, made->levels, formats[made->format].texelBytes * made->samples);
+    made->layout.samples = made->samples;
     int isRight = slices > 0 && slices <= 2048 && (uint64_t)made->layout.stride * (uint64_t)slices < 1u << 30;
     if (isRight) { made->block = takeBlock(made->layout.bytes, AGX_PAGE, 0); isRight = made->block.here != NULL; }
     if (isRight && made->format == FacetDepthStencil) {
-        made->stencilLayout = layoutAgxTexture(made->width, made->height, slices, made->levels, 1);
+        made->stencilLayout = layoutAgxTexture(made->width, made->height, slices, made->levels, made->samples);
+        made->stencilLayout.samples = made->samples;
         made->stencils = takeBlock(made->stencilLayout.bytes, AGX_PAGE, 0);
         isRight = made->stencils.here != NULL;
     }
@@ -389,17 +394,8 @@ static void moveRow(const AgxLayout *layout, uint8_t *there, uint32_t which, uin
     }
 }
 
-static void joinSamples(const Texture *texture, const uint8_t *from, uint8_t *to, int width, int bytes) { // of each pixel: what they are together, or the first
-    for (int x = 0; x < width; x++) for (int byte = 0; byte < bytes; byte++) {
-        const uint8_t *own = from + (size_t)(x * texture->samples * bytes + byte);
-        int sum = 0;
-        for (int sample = 0; sample < texture->samples; sample++) sum += own[sample * bytes];
-        to[x * bytes + byte] = texture->format == FacetBytes || texture->format == FacetCurvedBytes ? (uint8_t)((sum + texture->samples / 2) / texture->samples) : *own;
-    }
-}
-
 static int moveTexels(const FacetTexelsCommand *command, uint8_t *bytes, uint32_t room, int isTaken) {
-    static uint8_t line[AGX_LARGEST * 16];
+    static uint16_t line[AGX_LARGEST * 16];         // halves of a row, of four samples
     Texture *texture = textureOf(command->name);
     if (!texture || command->level >= (uint32_t)texture->levels) return 0;
     int width = smaller(texture->width, command->level), height = smaller(texture->height, command->level), count = (int)command->rowCount, first = (int)command->firstRow, samples = texture->samples;
@@ -409,21 +405,18 @@ static int moveTexels(const FacetTexelsCommand *command, uint8_t *bytes, uint32_
     Target target = { command->name, command->slice, command->level };
     if (!isTaken && first == 0 && count == height) takeClear(target); else applyClear(target);
     if ((isUsedByPass(command->name) || (!isTaken && texture->usedIn == passState.number)) && !endPass()) return 0;
+    if (!isTaken) texture->changes++;
     if (!awaitPass(!isTaken && texture->usedIn > texture->drawnIn ? texture->usedIn : texture->drawnIn)) return 0;
     for (int part = 0; part < (stencils ? 2 : 1); part++) {
         const AgxLayout *layout = part ? &texture->stencilLayout : &texture->layout;
         uint8_t *there = part ? texture->stencils.here : texture->block.here, *here = bytes + (part ? own : 0);
         int size = part ? 1 : ownBytes;
         for (int row = 0; row < count; row++, here += (size_t)(width * samples * size)) {
-            uint8_t *to = samples > 1 || (isHalf && !part) ? line : here;
-            if (!isTaken && isHalf && !part) for (int index = 0; index < width * 4; index++) { Word value; memcpy(&value, here + (size_t)(index / 4 * samples * 4 + index % 4) * 4, 4); ((uint16_t *)(void *)line)[index] = (uint16_t)floatToHalf(value.f); }
-            else if (!isTaken && samples > 1) joinSamples(texture, here, line, width, size);
+            int isMade = isHalf && !part, numbers = width * samples * 4;
+            uint8_t *to = isMade ? (uint8_t *)line : here;
+            if (!isTaken && isMade) for (int index = 0; index < numbers; index++) { Word value; memcpy(&value, here + (size_t)index * 4, 4); line[index] = (uint16_t)floatToHalf(value.f); }
             moveRow(layout, there, command->level, command->slice, 0, first + row, width, to, isTaken);
-            if (isTaken && to == line) for (int x = 0; x < width; x++) for (int sample = 0; sample < samples; sample++) {
-                uint8_t *own1 = here + (size_t)((x * samples + sample) * size);
-                if (isHalf && !part) for (int channel = 0; channel < 4; channel++) { Word value = { .f = halfToFloat(((uint16_t *)(void *)line)[x * 4 + channel]) }; memcpy(own1 + channel * 4, &value, 4); }
-                else memcpy(own1, line + x * size, (size_t)size);
-            }
+            if (isTaken && isMade) for (int index = 0; index < numbers; index++) { Word value = { .f = halfToFloat(line[index]) }; memcpy(here + (size_t)index * 4, &value, 4); }
         }
     }
     return 1;
@@ -436,13 +429,14 @@ static uint32_t weakened(uint32_t pixel, int isWeakened) { // red first in memor
     return made;
 }
 
+static const Texture *joinPicture(uint32_t name);
 static int takePicture(const FacetPictureCommand *command, uint8_t *bytes, uint32_t room) {
     const Texture *texture = textureOf(command->name);
     size_t row = (size_t)command->width * 4;
     // In another size it is made of what is fetched.
     if (!texture || texture->shape != FacetFlat || texture->format != FacetBytes || (int)command->width != texture->width || (int)command->height != texture->height || command->rowCount > command->height || command->firstRow > command->height - command->rowCount || row * command->rowCount > room) return 0;
     applyClears(command->name);
-    if ((isUsedByPass(command->name) && !endPass()) || !awaitPass(texture->drawnIn)) return 0;
+    if ((isUsedByPass(command->name) && !endPass()) || !(texture = joinPicture(command->name)) || !awaitPass(texture->drawnIn)) return 0;
     for (uint32_t line = 0; line < command->rowCount; line++) {
         uint32_t *to = (uint32_t *)(void *)(bytes + line * row);
         moveRow(&texture->layout, texture->block.here, 0, 0, 0, (int)(command->height - 1 - command->firstRow - line), texture->width, (uint8_t *)to, 1);
@@ -523,12 +517,13 @@ static int placeCode(const AgxCode *code, Block *block) {
     if (block->here) memcpy(block->here, code->bytes, (size_t)code->byteCount);
     return block->here != NULL;
 }
-static PixelsVariant *pixelsFor(Program *program, const AgxTarget targets[FACET_COLORS]) { // NULL: it cannot be
-    for (PixelsVariant *one = program->pixels; one; one = one->next) if (memcmp(one->targets, targets, sizeof one->targets) == 0) return one->block.here ? one : NULL;
+static PixelsVariant *pixelsFor(Program *program, const AgxTarget targets[FACET_COLORS], AgxSamples samples) { // NULL: it cannot be
+    for (PixelsVariant *one = program->pixels; one; one = one->next) if (memcmp(one->targets, targets, sizeof one->targets) == 0 && memcmp(&one->samples, &samples, sizeof samples) == 0) return one->block.here ? one : NULL;
     PixelsVariant *made = calloc(1, sizeof *made);
     if (!made) return NULL;
     memcpy(made->targets, targets, sizeof made->targets);
-    made->code = agxPixels(&program->shaders[1], program->links[1], program->flat, program->linkCount, targets, FACET_COLORS);
+    made->samples = samples;
+    made->code = agxPixels(&program->shaders[1], program->links[1], program->flat, program->linkCount, targets, FACET_COLORS, samples);
     made->next = program->pixels;
     program->pixels = made;
     return placeCode(&made->code, &made->block) ? made : NULL;
@@ -573,7 +568,7 @@ static int makeProgram(const FacetProgramCommand *command, const uint8_t *all, u
         }
         // Whether it can be is seen now: else X51 draws with it by itself.
         const AgxTarget usual[FACET_COLORS] = { { .isThere = 1, .format = AgxBytes, .mask = 15 } };
-        isRight = made->shaders[1].outputRegisters && pixelsFor(made, usual) && cornersFor(made, attributes, 0);
+        isRight = made->shaders[1].outputRegisters && pixelsFor(made, usual, (AgxSamples){ .count = 1 }) && cornersFor(made, attributes, 0);
     }
     if (!isRight) { freeProgram(made); return 0; }
     *thing = (Named){ .kind = ProgramThing, .program = made };
@@ -590,7 +585,7 @@ static int isTarget(Target target, const Texture *texture) { return texture && t
 static int canLook(const FacetTexture *looked, const TextureUse *use) {
     const Texture *texture = textureOf(looked->name);
     int isSmooth = looked->magnified != GL_NEAREST || (looked->minimum != GL_NEAREST && looked->minimum != GL_NEAREST_MIPMAP_NEAREST);
-    return !looked->name || (texture && texture->shape == (int)use->shape && looked->last < (uint32_t)texture->levels && looked->base <= looked->last && !(texture->format == FacetFloats && isSmooth && use->kind != LookTexel));
+    return !looked->name || (texture && (texture->samples == 1 || looked->name >= OWN_NAME) && texture->shape == (int)use->shape && looked->last < (uint32_t)texture->levels && looked->base <= looked->last && !(texture->format == FacetFloats && isSmooth && use->kind != LookTexel));
 }
 
 typedef struct { Targets targets; PixelsVariant *pixels; CornersVariant *corners; int width, height, isPartly, pixelBytes; } Plan;
@@ -598,6 +593,7 @@ typedef struct { Targets targets; PixelsVariant *pixels; CornersVariant *corners
 static int makePlan(const FacetDrawCommand *command, Program *program, Plan *plan) {
     AgxTarget inside[FACET_COLORS];
     AgxAttribute attributes[FACET_ATTRIBUTES];
+    AgxSamples samples = { 0 };
     memset(plan, 0, sizeof *plan);
     for (int which = 0; which <= FACET_COLORS; which++) {
         Target target = targetOf(which < FACET_COLORS ? command->colors[which] : command->depth.name ? command->depth : command->stencil);
@@ -605,7 +601,8 @@ static int makePlan(const FacetDrawCommand *command, Program *program, Plan *pla
         if (!target.name) continue;
         if (!isTarget(target, texture) || isDepth(texture) != (which == FACET_COLORS)) return 0;
         int width = smaller(texture->width, target.level), height = smaller(texture->height, target.level);
-        if (plan->width && (plan->width != width || plan->height != height)) return 0;
+        if (plan->width && (plan->width != width || plan->height != height || samples.count != texture->samples)) return 0;
+        samples.count = texture->samples;
         plan->width = width; plan->height = height;
         if (which < FACET_COLORS) plan->targets.colors[which] = target; else plan->targets.depth = target;
     }
@@ -624,6 +621,8 @@ static int makePlan(const FacetDrawCommand *command, Program *program, Plan *pla
     for (int side = 0; side < 2; side++) for (int index = 0; index < program->shaders[side].textureCount; index++) {
         const FacetTexture *looked = &command->textures[side][program->units[side][index]];
         if (!canLook(looked, &program->shaders[side].textures[index])) return 0;
+        const Texture *texture = textureOf(looked->name);
+        if (side && texture && texture->samples > 1) { samples.many |= 1u << index; if (isDepth(texture) || texture->format == FacetWholes) samples.first |= 1u << index; }
         for (int which = 0; which <= FACET_COLORS && looked->name; which++) if ((which < FACET_COLORS ? plan->targets.colors[which] : plan->targets.depth).name == looked->name) return 0;
     }
     memset(attributes, 0, sizeof attributes);
@@ -644,7 +643,8 @@ static int makePlan(const FacetDrawCommand *command, Program *program, Plan *pla
         uint32_t bytes = typeBytes(command->elementType);
         if (!buffer || !buffer->buffer.here || command->elementOffset % bytes || command->elementOffset > buffer->buffer.byteCount || (uint64_t)command->count * bytes > buffer->buffer.byteCount - command->elementOffset) return 0;
     }
-    plan->pixels = pixelsFor(program, inside);
+    samples.fades = command->fadesByAlpha && samples.count > 1;
+    plan->pixels = pixelsFor(program, inside, samples);
     plan->corners = cornersFor(program, attributes, command->mode == GL_POINTS);
     return plan->pixels && plan->corners;
 }
@@ -756,7 +756,7 @@ static int draw(const FacetDrawCommand *command, Program *program, const uint32_
     if (passState.isOpen && (data.room - data.used < room || programs.room - programs.used < 65536 || (uint8_t *)listEnd - set->list.here > (ptrdiff_t)(LIST_BYTES - 1024) || pass.cutCount == CUTS || pass.biasCount == CUTS) && !endPass()) return 0;
     if (!beginPass(&plan.targets)) return 0;
     // Its rows go down, and ours up: what goes round one way here goes the other way there.
-    AgxDrawing drawing = { .isFlat = program->flat, .width = (uint32_t)pass.width, .height = (uint32_t)pass.height, .cutsArea = 1, .mode = command->mode, .count = command->count, .first = command->first, .copies = command->copies, .pixelBytes = pass.pixelBytes, .isPartly = plan.isPartly,
+    AgxDrawing drawing = { .isFlat = program->flat, .width = (uint32_t)pass.width, .height = (uint32_t)pass.height, .cutsArea = 1, .mode = command->mode, .count = command->count, .first = command->first, .copies = command->copies, .samples = pass.samples, .pixelBytes = pass.pixelBytes, .isPartly = plan.isPartly,
         .hasPointSize = command->mode == GL_POINTS, .culls = !isTriangles ? 0 : command->culls == GL_FRONT ? 1 : command->culls == GL_BACK ? 2 : 0, .isFrontRight = command->front != GL_CW, .writesDepth = command->depth.name && command->depthFunction && command->writesDepth,
         .depthFunction = command->depth.name ? (int)command->depthFunction : 0, .hasStencil = command->hasStencil != 0, .seesColor = pass.colorCount > 0 };
     if (!prepareSide(&drawing.corners, &plan.corners->code, &plan.corners->block, command, program, 0, uniforms[0], same[0]) || !prepareSide(&drawing.pixels, &plan.pixels->code, &plan.pixels->block, command, program, 1, uniforms[1], same[1])) return 0;
@@ -877,7 +877,7 @@ static int copyPicture(const FacetCopyCommand *command) {
         "ivec2 q = ivec2(gl_FragCoord.xy) * 2; c = (at(q) + at(q + ivec2(1, 0)) + at(q + ivec2(0, 1)) + at(q + 1)) * 0.25;" };
     Target from = targetOf(command->from), to = targetOf(command->to);
     Texture *source = textureOf(from.name), *aim = textureOf(to.name);
-    if (from.name >= OWN_NAME || to.name >= OWN_NAME || !isTarget(from, source) || !isTarget(to, aim) || isSame(from, to) || isDepth(source) != isDepth(aim) || (source->format == FacetWholes) != (aim->format == FacetWholes) || command->how > FacetHalved || (source->format == FacetWholes && command->how != FacetNearest)) return 0;
+    if (from.name >= OWN_NAME || (to.name >= OWN_NAME && to.name != OWN_NAME + OwnJoined) || !isTarget(from, source) || !isTarget(to, aim) || isSame(from, to) || isDepth(source) != isDepth(aim) || (source->format == FacetWholes) != (aim->format == FacetWholes) || command->how > FacetHalved || (source->format == FacetWholes && command->how != FacetNearest)) return 0;
     int holds = isDepth(source) ? 2 : source->format == FacetWholes, kind = holds * 3 + (int)command->how, width = smaller(aim->width, to.level), height = smaller(aim->height, to.level);
     if (!made[kind]) {
         char pixels[1400];
@@ -906,6 +906,28 @@ static int copyPicture(const FacetCopyCommand *command) {
     drawn.textures[1][0] = (FacetTexture){ .name = OWN_NAME, .minimum = GL_NEAREST, .magnified = GL_NEAREST, .wrap = { GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE }, .base = from.level, .last = from.level };
     // Until the pass is run ownTexture may be another one, and the source something else.
     return drawWhole(&drawn, made[kind], 0, words) && endPass();
+}
+
+// The same picture with one sample a pixel, for showing it; NULL: there is no room. Nothing is drawn into it any more.
+static const Texture *joinPicture(uint32_t name) {
+    static uint32_t joined;
+    static int changes;
+    const Texture *texture = textureOf(name);
+    Texture *made = &ownTextures[OwnJoined];
+    if (!texture || texture->samples == 1) return texture;
+    if (joined == name && changes == texture->changes) return made;
+    joined = 0;
+    if (!made->block.here || made->width != texture->width || made->height != texture->height) {
+        giveBlock(&made->block);
+        *made = (Texture){ .name = OWN_NAME + OwnJoined, .format = FacetBytes, .shape = FacetFlat, .width = texture->width, .height = texture->height, .depth = 1, .levels = 1, .samples = 1, .slices = 1, .layout = layoutAgxTexture(texture->width, texture->height, 1, 1, 4) };
+        made->block = takeBlock(made->layout.bytes, AGX_PAGE, 0);
+        if (!made->block.here) return NULL;
+    }
+    const FacetCopyCommand command = { .from = { name, 0, 0 }, .to = { made->name, 0, 0 }, .area = { 0, 0, texture->width, texture->height }, .step = { 1, 1 }, .how = FacetNearest, .channels = 4 };
+    if (!copyPicture(&command)) return NULL;
+    joined = name;
+    changes = texture->changes;
+    return made;
 }
 
 // MARK: - A canvas on what is behind it, as the pixels of a window: alpha, red, green, blue in memory
@@ -984,7 +1006,7 @@ static int showByChip(const FacetCanvasCommand *command, const Texture *canvas) 
     drawn.area[0] = (int32_t)before;
     drawn.colors[0].name = OWN_NAME + OwnWindow;
     drawn.colorMask = 15;
-    for (uint32_t unit = 0; unit < 3; unit++) drawn.textures[1][unit] = (FacetTexture){ .name = unit == 2 ? isOver ? OWN_NAME + OwnOver : 0 : unit ? command->ground : command->name, .minimum = GL_NEAREST, .magnified = GL_NEAREST, .wrap = { GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE } };
+    for (uint32_t unit = 0; unit < 3; unit++) drawn.textures[1][unit] = (FacetTexture){ .name = unit == 2 ? isOver ? OWN_NAME + OwnOver : 0 : unit ? command->ground : canvas->name, .minimum = GL_NEAREST, .magnified = GL_NEAREST, .wrap = { GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE } };
     if (isStretched) drawn.textures[1][0].minimum = drawn.textures[1][0].magnified = GL_LINEAR;
     Targets targets = { .colors = { { OWN_NAME + OwnWindow, 0, 0 } } };
     if (!beginPass(&targets)) return 0;
@@ -1005,11 +1027,12 @@ static int showCanvas(const FacetCanvasCommand *command) {
     int isStretched = (int)command->shownWidth != canvas->width || (int)command->shownHeight != canvas->height;
     if (isStretched && ((int)command->shownWidth < canvas->width || (int)command->shownHeight < canvas->height || (command->hasAlpha && !command->isWeakened))) return 0;
     if (width < 1 || height < 1 || width > (int)AGX_LARGEST || height > (int)AGX_LARGEST || command->rowPixels < command->width || command->rowPixels > AGX_LARGEST) return 0;
-    if (command->ground && (!ground || ground->format != FacetBytes || ground->shape != FacetFlat || command->groundPlace[0] < 0 || command->groundPlace[1] < 0 || command->groundPlace[0] + width > ground->width || command->groundPlace[1] + height > ground->height)) return 0;
+    if (command->ground && (!ground || ground->format != FacetBytes || ground->shape != FacetFlat || ground->samples != 1 || command->groundPlace[0] < 0 || command->groundPlace[1] < 0 || command->groundPlace[0] + width > ground->width || command->groundPlace[1] + height > ground->height)) return 0;
     if (command->isAim ? !ownHost->aim || command->place > ownHost->aimBytes || byteCount > ownHost->aimBytes - command->place : !isInWork((int32_t)command->place, (size_t)byteCount, FACET_LONGEST_WORK)) return 0;
     applyClears(command->name);
     applyClears(command->ground);
     if ((isUsedByPass(command->name) || isUsedByPass(command->ground)) && !endPass()) return 0;
+    if (!(canvas = joinPicture(command->name))) return 0;
     if (showByChip(command, canvas)) return 1;
     if (isStretched || !awaitAll()) return 0;
     int left = -command->canvasPlace[0] > command->clip[0] ? -command->canvasPlace[0] : command->clip[0], right = canvas->width - command->canvasPlace[0] < command->clip[2] ? canvas->width - command->canvasPlace[0] : command->clip[2];

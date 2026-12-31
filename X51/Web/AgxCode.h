@@ -33,12 +33,15 @@ typedef struct {
     int outputCount;                    // of corners: 4 for the place, the links, and the size of a point
 } AgxCode;
 
-AgxCode agxPixels(const Shader *shader, const int *links, const uint8_t *isFlat, int linkCount, const AgxTarget *targets, int targetCount);
+// samples: how many a pixel has where it is drawn, 1 or 4. fades: alpha says how many of them are drawn. Of textures that have four
+// (many: a bit for each) a texel is what they are together, or of some (first) the first; only single texels can be looked at there.
+typedef struct { int count, fades; uint32_t many, first; } AgxSamples;
+AgxCode agxPixels(const Shader *shader, const int *links, const uint8_t *isFlat, int linkCount, const AgxTarget *targets, int targetCount, AgxSamples samples);
 AgxCode agxCorners(const Shader *shader, const AgxAttribute *attributes, int attributeCount, const int *links, int linkCount, int hasPointSize);
 // What is done for each tile before anything is drawn, and after all is. loads: a bit for each color that comes out of a texture, one
 // after the other; the others are cleared. Behind it each color goes into a texture, one after the other.
-AgxCode agxTileBegin(const AgxTarget *targets, int targetCount, uint32_t loads);
-AgxCode agxTileEnd(const AgxTarget *targets, int targetCount);
+AgxCode agxTileBegin(const AgxTarget *targets, int targetCount, uint32_t loads, int samples);
+AgxCode agxTileEnd(const AgxTarget *targets, int targetCount, int samples);
 void freeAgxCode(AgxCode *code);
 
 #endif

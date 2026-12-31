@@ -22,7 +22,14 @@ static uint32_t needs(const AgxProgram *program) { // how many registers of each
 }
 
 // What has to be in the registers before a program begins, and where it is. How it is given is known by where that lies, in 64ths.
-static uint32_t tileMemory(int pixelBytes) { return 0x0000BD4D | (uint32_t)pixelBytes / 8 << 20 | (uint32_t)pixelBytes * 4 << 24; }      // of 32 x 32 pixels
+// A tile is of 32 x 32 pixels, or fewer if they would need more than 32 KB.
+static int tileHeight(int bytes) { return bytes * 1024 < 32768 ? 32 : 16; }
+static int tileWidth(int bytes) { return bytes * 512 < 32768 ? 32 : 16; }
+uint32_t agxTileSettings(int pixelBytes, int samples) { int bytes = pixelBytes * samples; return (uint32_t)tileWidth(bytes) / 16 << 12 | (uint32_t)tileHeight(bytes) / 16 << 14 | (samples > 1 ? 2 : 0); }
+static uint32_t tileMemory(int pixelBytes, int samples) {
+    int bytes = pixelBytes * samples, wide = tileWidth(bytes), high = tileHeight(bytes);
+    return 0x4D | 1 << 8 | (high == 32 ? 0x2Fu : wide == 32 ? 0x3F : 0x36) << 10 | (samples > 1 ? 2u : 0) << 16 | (uint32_t)pixelBytes / 8 << 20 | (uint32_t)(bytes * wide * high / 256) << 24;
+}
 static uint32_t *putInputs(uint32_t *to, const AgxProgram *program) {
     uint32_t words = (uint32_t)(program->code->firstNumber + program->code->boundCount);
     if (program->textureCount) to = putLong(to, 0xDD | (uint64_t)program->textureCount << 20 | program->textures >> 3 << 27);
@@ -34,13 +41,13 @@ static uint32_t *putInputs(uint32_t *to, const AgxProgram *program) {
     return to;
 }
 
-static uint64_t putProgram(const AgxProgram *program, int isPixels, int pixelBytes, AgxPiece *programs) {
+static uint64_t putProgram(const AgxProgram *program, int isPixels, int pixelBytes, int samples, AgxPiece *programs) {
     uint64_t seen;
     const AgxCode *code = program->code;
     uint32_t *to = takeAgx(programs, 128, 64, &seen), *start = to;
     if (!to) return 0;
     to = putInputs(to, program);
-    *to++ = isPixels ? tileMemory(pixelBytes) : 0x0000904D;
+    *to++ = isPixels ? tileMemory(pixelBytes, samples) : 0x0000904D;
     uint32_t place = (uint32_t)program->place, registers = (uint32_t)(code->registerCount * 2 + 7) / 8 + 1;
     uint16_t halves[8];
     int count = 0;
@@ -96,7 +103,7 @@ uint32_t *beginAgxList(uint32_t *to, AgxPiece *data) {
 uint32_t *addAgxDrawing(uint32_t *to, const AgxDrawing *drawing, AgxPiece *programs, AgxPiece *data) {
     uint32_t bindings = 0, words[48], *next = words, flat = 0, links = (uint32_t)drawing->corners.code->linkCount;
     const AgxCode *pixels = drawing->pixels.code;
-    uint64_t corners = putProgram(&drawing->corners, 0, 0, programs), pixelsPlace = putProgram(&drawing->pixels, 1, drawing->pixelBytes ? drawing->pixelBytes : 8, programs), linksPlace = putLinks(drawing, programs, &bindings);
+    uint64_t corners = putProgram(&drawing->corners, 0, 0, 1, programs), pixelsPlace = putProgram(&drawing->pixels, 1, drawing->pixelBytes ? drawing->pixelBytes : 8, drawing->samples, programs), linksPlace = putLinks(drawing, programs, &bindings);
     if (!corners || !pixelsPlace || !linksPlace) return NULL;
     for (uint32_t link = 0; link < links; link++) flat += drawing->isFlat[link] != 0;
     int isTriangles = drawing->mode >= 4, passes = (pixels->discards || pixels->writesDepth ? 2 : 0) | (pixels->readsTile || drawing->isPartly);
@@ -151,13 +158,13 @@ uint32_t *addAgxDrawing(uint32_t *to, const AgxDrawing *drawing, AgxPiece *progr
     return to;
 }
 
-uint64_t putAgxTileProgram(const AgxProgram *program, int pixelBytes, int isEnd, AgxPiece *programs, uint32_t *need) {
+uint64_t putAgxTileProgram(const AgxProgram *program, int pixelBytes, int samples, int isEnd, AgxPiece *programs, uint32_t *need) {
     uint64_t seen;
     uint32_t place = (uint32_t)program->place, registers = (uint32_t)(program->code->registerCount * 2 + 7) / 8, *to = takeAgx(programs, 128, 64, &seen), words = (uint32_t)(program->code->firstNumber + program->code->boundCount);
     if (!to) return 0;
     memset(to, 0, 128);
     to = putInputs(to, program);
-    *to++ = tileMemory(pixelBytes);
+    *to++ = tileMemory(pixelBytes, samples);
     const uint16_t halves[] = { 0x000D, (uint16_t)place, (uint16_t)(place >> 16), (uint16_t)(0x8D | registers << 8), 0, 0x0088 };
     memcpy(to, halves, sizeof halves);
     *need = (isEnd ? 0 : 0xFFFF0000u) | 1u << 12 | (program->textureCount && !isEnd ? (uint32_t)program->textureCount / 4 + 1 : 0) << 9 | textureGroups(program) << 4 | (words ? (words * 2 + 63) / 64 : 1) << 1;

@@ -19,7 +19,7 @@ static AgxCode codeOf(const Drawn *one, int isPixels, AgxAttribute attributes[2]
     const Program *program = &one->program;
     static uint8_t isFlat[64];
     memset(isFlat, one->isCorner, sizeof isFlat);
-    if (isPixels) return agxPixels(program->pixelShader, program->links, isFlat, program->linkCount, &(AgxTarget){ .isThere = 1, .isMemory = 1, .mask = 15, .format = AgxWords }, 1);
+    if (isPixels) return agxPixels(program->pixelShader, program->links, isFlat, program->linkCount, &(AgxTarget){ .isThere = 1, .isMemory = 1, .mask = 15, .format = AgxWords }, 1, (AgxSamples){ .count = 1 });
     for (int which = 0; which < 2; which++) {
         attributes[which] = (AgxAttribute){ { -1, -1, -1, -1 }, GL_FLOAT, 4, 0, 0, 32, 0 };
         for (const ShaderField *field = program->cornerShader->inputs; field; field = field->next) if ((strcmp(field->name, "place") == 0) != which) for (int channel = 0; channel < 4; channel++) attributes[which].registers[channel] = program->cornerShader->inputRegisters[field->slot + channel];

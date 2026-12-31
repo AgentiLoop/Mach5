@@ -50,6 +50,7 @@ static struct {
     GpuNumber *numbers;
     int numberCount, numberRoom;
     const char *problem;
+    AgxSamples samples;
 } g;
 static const char noMemory[] = "there is no memory for it";
 
@@ -170,6 +171,11 @@ static void loadWord(int to, int place, int index) { add(OpLoad, to, index, NONE
 #define AT 2                    // the registers side by side: the place looked at, which gets the texel too; its level or slopes; and what is compared and by how much it is moved
 #define LEVEL 6
 #define BESIDE 12
+static void fetchSample(uint32_t unit, int sample) { // of the texel whose place is at AT, which gets all of it
+    move(FIXED(AT + 2), constant((uint32_t)sample));
+    add(OpTexture, NONE, NONE, NONE, NONE, NONE)->words = 0x31 | 1u << 6 | 1u << 8 | AT * 2u << 9 | AT * 2u << 16 | (uint64_t)unit << 32 | 4ull << 40 | 12ull << 43 | 15ull << 48;
+    add(OpWait, NONE, NONE, NONE, NONE, NONE);
+}
 static void lookUp(const TextureUse *use) {
     static const uint8_t shapes[] = { [SamplerFlat] = 2, [SamplerCube] = 6, [SamplerDeep] = 5, [SamplerLayers] = 3 };
     int axes = use->shape == SamplerFlat ? 2 : 3, isTexel = use->kind == LookTexel, how = 0, beside = 0;
@@ -186,6 +192,16 @@ static void lookUp(const TextureUse *use) {
     }
     for (int channel = 0; channel < 4; channel++) if (use->to[channel] >= 0) wanted |= 1u << channel;
     if (!wanted) return;
+    if (isTexel && g.samples.many >> unit & 1) {
+        int isFirst = g.samples.first >> unit & 1, sums[4];
+        for (int sample = 0; sample < (isFirst ? 1 : 4); sample++) {
+            for (int axis = 0; axis < 2; axis++) move(FIXED(AT + axis), from(use->place[axis]));
+            fetchSample(unit, sample);
+            for (int channel = 0; channel < 4; channel++) if (wanted >> channel & 1) { int one = move(fresh(), FIXED(AT + channel)); sums[channel] = sample ? plus(sums[channel], one) : one; }
+        }
+        for (int channel = 0; channel < 4; channel++) if (wanted >> channel & 1) move(use->to[channel], isFirst ? sums[channel] : times(sums[channel], 0.25f));
+        return;
+    }
     int slopes = use->shape == SamplerCube || use->shape == SamplerDeep ? 3 : 2;
     for (int axis = 0; axis < axes; axis++) {
         int place = from(use->place[axis]);
@@ -624,12 +640,15 @@ static int writeInstructions(void) {
         }
         case OpGive: putWord(0x11 | (a & 63) << 9 | (extra & 63) << 16 | 1u << 23 | (a >> 6) << 24 | (extra >> 6) << 26 | 8u << 28 | (op->target ? 1u << 7 : 0), 4); break;
         case OpWaitPixel: putWord(0x48 | extra << 8, 4); break;
-        case OpTileLoad: case OpTileStore: { // extra: offset, format and mask
+        case OpTileLoad: case OpTileStore: { // extra: offset, format and mask; target: a bit for each sample, or 0 for all of them
+            uint64_t samples = op->target ? (uint64_t)op->target : 255;
             uint32_t made = destination(FIXED(op->op == OpTileLoad ? LEVEL : AT), Whole), offset = extra & 511;
-            putWord((op->op == OpTileLoad ? 0x49 | 1ull << 35 : 0x09) | (uint64_t)(made & 255) << 7 | (extra >> 16 & 15) << 24 | (uint64_t)(offset & 127) << 28 | (extra >> 24) << 36 | (uint64_t)(offset >> 7) << 40 | (uint64_t)(255 & 63) << 42 | (uint64_t)(255 >> 6) << 56, 8);
+            putWord((op->op == OpTileLoad ? 0x49 | 1ull << 35 : 0x09) | (uint64_t)(made & 255) << 7 | (extra >> 16 & 15) << 24 | (uint64_t)(offset & 127) << 28 | (extra >> 24) << 36 | (uint64_t)(offset >> 7) << 40 | (samples & 63) << 42 | (samples >> 6) << 56, 8);
             break;
         }
-        case OpMask: putWord(0xC1 | 1u << 8 | (255u & 63) << 9 | (a & 63) << 16 | (255u >> 6) << 24 | (a >> 6) << 26, 4); break;
+        case OpMask: // extra: 0 all samples but these are gone, and these are tested; 1 these are gone, and nothing is tested
+            if (extra) { putWord(0xC1 | (a & 63) << 9 | 1u << 23 | (a >> 6) << 24, 4); break; }
+            putWord(0xC1 | 1u << 8 | (255u & 63) << 9 | (a & 63) << 16 | (255u >> 6) << 24 | (a >> 6) << 26, 4); break;
         case OpDepth: { uint32_t mask = halfOf(op->from[1], Low); putWord(0x41 | (mask & 63) << 9 | (a & 63) << 16 | (mask >> 6) << 24 | (a >> 6) << 26 | 1u << 29, 4); break; }
         }
     }
@@ -693,9 +712,10 @@ static int blend(const AgxTarget *target, int channel, const int *color, const i
 static int read16(int which) { int to = fresh(); Op *op = add(OpRead, to, NONE, NONE, NONE, NONE); op->extra = which; op->half[0] = Low; return to; }     // the other half is anything
 static int link(int to, int which, int how) { Op *op = add(OpLink, to, NONE, NONE, NONE, NONE); op->extra = which; op->target = how; return to; }
 
-AgxCode agxPixels(const Shader *shader, const int *links, const uint8_t *isFlat, int linkCount, const AgxTarget *targets, int targetCount) {
+AgxCode agxPixels(const Shader *shader, const int *links, const uint8_t *isFlat, int linkCount, const AgxTarget *targets, int targetCount, AgxSamples samples) {
     AgxCode code = { .linkCount = linkCount, .pointLink = -1, .depthLink = -1 };
     if (!begin(shader, 1)) { code.problem = noMemory; return code; }
+    g.samples = samples;
     int next = 1 + linkCount, places[2] = { NONE, NONE };
     for (int index = 0; index < linkCount; index++) if (links[index] >= 0) {
         if (isFlat[index]) { link(FIXED(AT), 1 + index, 2); move(links[index], FIXED(AT + 2)); } else link(links[index], 1 + index, 0);
@@ -716,15 +736,23 @@ AgxCode agxPixels(const Shader *shader, const int *links, const uint8_t *isFlat,
     translateSteps();
     if (!g.problem) {
         int mask = NONE;
-        if (shader->discarded >= 0) mask = choose(OpCompare, fresh(), WhenEqual, from(shader->discarded), constant(0), constant(255), constant(0));
+        int fades = samples.fades && samples.count > 1 && targets[0].isThere && shader->outputRegisters[3] >= 0;
+        if (fades) {
+            static const struct { float least; uint32_t seen; } steps[] = { { 0.125f, 1 }, { 0.375f, 5 }, { 0.625f, 7 }, { 0.875f, 255 } };
+            int alpha = from(shader->outputRegisters[3]);
+            mask = constant(0);
+            for (int step = 0; step < 4; step++) mask = choose(OpCompareFloat, fresh(), WhenLess, alpha, number(steps[step].least), mask, constant(steps[step].seen));
+        }
+        if (shader->discarded >= 0) mask = choose(OpCompare, fresh(), WhenEqual, from(shader->discarded), constant(0), fades ? mask : constant(255), constant(0));
         if (shader->depth >= 0) {
             int depth = least(fresh(), most(fresh(), from(shader->depth), number(0)), number(1));
-            if (mask == NONE) mask = move(fresh(), constant(255));
+            int killed = mask == NONE ? NONE : newBits(BitsXor, mask, constant(255)), all = move(fresh(), constant(255));
             add(OpWaitPixel, NONE, NONE, NONE, NONE, NONE)->extra = 1;
-            add(OpDepth, NONE, depth, mask, NONE, NONE);
+            if (killed != NONE) add(OpMask, NONE, killed, NONE, NONE, NONE)->extra = 1;     // else they would be seen without a test
+            add(OpDepth, NONE, depth, all, NONE, NONE);
             code.writesDepth = 1;
         } else if (mask != NONE) { add(OpWaitPixel, NONE, NONE, NONE, NONE, NONE)->extra = 1; add(OpMask, NONE, mask, NONE, NONE, NONE); }
-        code.discards = shader->discarded >= 0;
+        code.discards = shader->discarded >= 0 || fades;
         int hasWaited = 0;
         for (int which = 0; which < targetCount; which++) if (targets[which].isThere) {
             const AgxTarget *target = &targets[which];
@@ -744,18 +772,24 @@ AgxCode agxPixels(const Shader *shader, const int *links, const uint8_t *isFlat,
             }
             if (!hasWaited) add(OpWaitPixel, NONE, NONE, NONE, NONE, NONE)->extra = 12;
             hasWaited = 1;
+            for (int sample = 0, all = target->blends ? samples.count : 1; sample < all; sample++) { // what is there may be another color in each
+            int own[4], seen = all > 1 ? 1 << sample : 0;
+            memcpy(own, color, sizeof own);
             if (target->blends) {
                 int mixed[4];
                 int isHalf = target->format == AgxHalves;       // those come as bits
-                add(OpTileLoad, NONE, NONE, NONE, NONE, NONE)->extra = (isHalf ? target->offset | 1 << 16 : how) | 15 << 24;
+                Op *load = add(OpTileLoad, NONE, NONE, NONE, NONE, NONE);
+                load->extra = (isHalf ? target->offset | 1 << 16 : how) | 15 << 24;
+                load->target = seen;
                 for (int channel = 0; channel < 4; channel++) { there[channel] = move(fresh(), FIXED(LEVEL + channel)); if (isHalf) { int bits = there[channel]; half(there[channel] = fresh(), bits, Low); } }
                 for (int channel = 0; channel < 4; channel++) mixed[channel] = blend(target, channel, color, there);
-                memcpy(color, mixed, sizeof color);
+                memcpy(own, mixed, sizeof own);
                 code.readsTile = 1;
             }
             int count = 0;
-            for (int channel = 0; channel < 4; channel++) if (target->mask >> channel & 1) move(FIXED(AT + count++), color[channel]);
-            if (count) add(OpTileStore, NONE, NONE, NONE, NONE, NONE)->extra = how | target->mask << 24;
+            for (int channel = 0; channel < 4; channel++) if (target->mask >> channel & 1) move(FIXED(AT + count++), own[channel]);
+            if (count) { Op *store = add(OpTileStore, NONE, NONE, NONE, NONE, NONE); store->extra = how | target->mask << 24; store->target = seen; }
+            }
         }
     }
     finish(&code, AgxAttributePlaces);
@@ -763,12 +797,23 @@ AgxCode agxPixels(const Shader *shader, const int *links, const uint8_t *isFlat,
 }
 
 static const Shader nothing = { .isFragment = 1 };
-AgxCode agxTileBegin(const AgxTarget *targets, int targetCount, uint32_t loads) {
+AgxCode agxTileBegin(const AgxTarget *targets, int targetCount, uint32_t loads, int samples) {
     AgxCode code = { .pointLink = -1, .depthLink = -1 };
     if (!begin(&nothing, 1)) { code.problem = noMemory; return code; }
     int places[2], unit = 0;
     for (int axis = 0; axis < 2; axis++) places[axis] = newBits(BitsAnd, read16(80 + axis), constant(0xFFFF));
     for (int which = 0; which < targetCount; which++) if (targets[which].isThere) {
+        if (loads >> which & 1 && samples > 1) {
+            for (int sample = 0; sample < samples; sample++) {
+                for (int axis = 0; axis < 2; axis++) move(FIXED(AT + axis), places[axis]);
+                fetchSample((uint32_t)unit, sample);
+                Op *store = add(OpTileStore, NONE, NONE, NONE, NONE, NONE);
+                store->extra = targets[which].offset | targets[which].format << 16 | 15 << 24;
+                store->target = 1 << sample;
+            }
+            unit++;
+            continue;
+        }
         if (loads >> which & 1) {
             for (int axis = 0; axis < 2; axis++) move(FIXED(AT + axis), places[axis]);
             move(FIXED(LEVEL), constant(0));
@@ -781,7 +826,7 @@ AgxCode agxTileBegin(const AgxTarget *targets, int targetCount, uint32_t loads) 
     return code;
 }
 
-AgxCode agxTileEnd(const AgxTarget *targets, int targetCount) {
+AgxCode agxTileEnd(const AgxTarget *targets, int targetCount, int samples) {
     AgxCode code = { .registerCount = 4, .pointLink = -1, .depthLink = -1 };
     uint32_t unit = 0;
     bytes = NULL; byteCount = byteRoom = 0;
@@ -790,7 +835,7 @@ AgxCode agxTileEnd(const AgxTarget *targets, int targetCount) {
         uint32_t format = targets[which].format == AgxHalves ? 1 : (uint32_t)targets[which].format;     // halves go as bits
         putWord(0x62 | (uint32_t)targets[which].offset << 16, 4);
         putWord(0x800080B1u | (format & 1) << 8, 4);
-        putWord(unit++ | 2 << 8 | 9 << 11, 4);
+        putWord(unit++ | (samples > 1 ? 4u : 2) << 8 | 9 << 11, 4);
         putWord(format >> 1 | 1 << 3, 2);
     }
     putWord(0x88, 2);
