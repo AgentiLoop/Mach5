@@ -23,6 +23,7 @@
 #define FIRST_FAST          4                   // what the board calls that one; X51 counts from there
 #define PROCESSORS_ADDRESS  0x23B754000         // +4: a bit for each processor that interrupts may reach; +12: which fast ones start
 #define FAST_CLOCK_ADDRESS  0x211E20020         // of the fast processors together: which of the steps their clock is at
+#define WIRES_START         0x380000000         // a gigabyte with what is behind the back left USB-C socket
 #define PCI_DEVICES_START   0x680000000         // a gigabyte with PCI Express's own registers, and one with those of chips behind it
 #define PCI_CHIPS_START     0x6C0000000
 #define USB_ADDRESSES       { PCI_CHIPS_START }
@@ -75,6 +76,13 @@ void tellUsbTranslation(void);
 
 // Monitor.c
 int startMonitor(uint32_t leastWidth, uint32_t leastHeight);     // 0: there is none. Else the boot arguments say what it shows
+
+// Sockets.c: the USB-C sockets
+void startSockets(void);
+
+// Wires.c: those of the back left one, and Thunderbolt. Both sleep
+const char *giveWiresToThunderbolt(int isTurned);       // NULL, or what went wrong
+void takeWiresBack(void);
 
 // Gpu.c
 void startGpu(void);

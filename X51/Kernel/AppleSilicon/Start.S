@@ -330,7 +330,9 @@ kernelLevel1:                   // a gigabyte each, from KERNEL_BASE, which is p
     .fill   DEVICES_START >> 30, 8, 0
     .quad   DEVICES_START + BLOCK_BOARD
     .quad   DEVICES_START + 0x40000000 + BLOCK_BOARD    // with the drive
-    .fill   (PCI_DEVICES_START >> 30) - (DEVICES_START >> 30) - 2, 8, 0
+    .fill   (WIRES_START >> 30) - (DEVICES_START >> 30) - 2, 8, 0
+    .quad   WIRES_START + BLOCK_BOARD
+    .fill   (PCI_DEVICES_START >> 30) - (WIRES_START >> 30) - 1, 8, 0
     .quad   PCI_DEVICES_START + BLOCK_BOARD
     .quad   PCI_CHIPS_START + BLOCK_PCI
     .fill   (MEMORY_BEGIN >> 30) - (PCI_CHIPS_START >> 30) - 1, 8, 0
