@@ -22,10 +22,11 @@ const char *startThunderbolt(uint32_t cable);
 const char *tendThunderbolt(void);
 void stopThunderbolt(void);
 const char *thunderboltName(void);
-static uint32_t monitorsStarted, plugsTold, halfTold, halfPort;
+static uint32_t monitorsStarted, plugsTold, halfTold, halfPort, monitorsLost;
 static int isMonitorSlow;
 static void startSecondMonitor(void) { monitorsStarted++; }
 static int secondMonitorListens(uint32_t way, uint32_t farPort) { if (way) halfPort = farPort; else assert(farPort == 5); return !isMonitorSlow; }
+static void loseSecondMonitor(void);
 static void tellSecondMonitor(uint32_t way) { if (way) halfTold++; else plugsTold++; }
 #include "../X51/Kernel/AppleSilicon/Thunderbolt.c"
 
@@ -174,6 +175,7 @@ static void hearPacket(uint32_t kind, const uint32_t *words, uint32_t count) {
 // MARK: - The registers
 static uint32_t outPlace;
 static int isOn(PhysicalAddress address) { return (*at(address) & 0xF0) == 0xF0; }
+static void loseSecondMonitor(void) { assert(isOn(POWER_ROUTER)); monitorsLost++; }     // before the power goes
 static void check(PhysicalAddress address) {            // reaching what is not there would stop a real Mac
     if (address >> 24 != 0x381) return;
     assert(isOn(POWER_ROUTER) && isOn(POWER_ROUTER_PCI) && isOn(POWER_ROUTER_USB) && *at(RESET) == 4);
@@ -300,8 +302,8 @@ int main(void) {
     for (uint32_t index = 0; index < GROUP_COUNT; index++) assert(*at(groups[index].place + 0x20) == 0x1230);
     assert(*at(0x24A82009C) == 0x220 && *at(TRANSLATE_STREAMS) == 2);      // as in the real mini's device tree
     for (int count = 0; count < 100; count++) { sendBack(5, (uint32_t[]){ 1u << 31, 0, 1 }, 3); is(tendThunderbolt(), NULL); }      // around both rings
-    assert(thanksHeard == 101);
-    ends(); is(tendThunderbolt(), NULL);
+    assert(thanksHeard == 101 && !monitorsLost);
+    ends(); assert(monitorsLost == 1); is(tendThunderbolt(), NULL);
     is(plugIn(0x411), NULL); is(thunderboltName(), "UltraFine 5K"); ends();       // again
     stopThunderbolt();
 

@@ -101,6 +101,7 @@ const char *thunderboltName(void);              // of what is plugged in; NULL: 
 void startSecondMonitor(void);
 int secondMonitorListens(uint32_t way, uint32_t farPort);      // there is a screen, or its other half, behind that port: may the way to it be opened?
 void tellSecondMonitor(uint32_t way);   // that it is there
+void loseSecondMonitor(void);           // it is gone. Afterwards Thunderbolt and its wires may be put to rest
 
 // Gpu.c
 void startGpu(void);

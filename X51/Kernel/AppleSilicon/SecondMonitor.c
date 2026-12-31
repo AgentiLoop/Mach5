@@ -194,6 +194,7 @@ enum { PortActivates = 0, PortMostSettings = 2, PortSettings = 4, PortHasChanged
 #define LANES                   4u
 static uint32_t speeds[2], laneCounts[2], portChannels[2];      // of both ports
 static int isClockReady;
+static volatile int isLost;             // the screen was unplugged: what belongs to Thunderbolt may be at rest, and is not touched
 
 static void answerCall(Talk *talk, uint32_t channel, const Envelope *asked, const uint8_t *bytes, uint32_t byteCount) {
     uint8_t reply[512];
@@ -211,15 +212,15 @@ static void answerCall(Talk *talk, uint32_t channel, const Envelope *asked, cons
     if (kind == PortMostSettings || kind == PortMostSpeed || kind == PortSpeed || kind == PortMostLanes || kind == PortLanes || kind == PortCanSpread || kind == PortCanTellPlug) memset(values, 0, sizeof values);
     values[0] = 0;
     switch (kind) {
-    case PortActivates: openInput(way); break;
+    case PortActivates: if (!isLost) openInput(way); break;
     case PortSettings: values[0] = LANES; break;
     case PortMostSpeed: *value = SPEED_HBR3; break;         // the screen takes less
     case PortSpeed: *value = *speed; break;
     case PortSetSpeed:
         *speed = wanted;
-        if (wanted && !isClockReady && !(isClockReady = preparePictureClock())) fail("its clock does not run");
+        if (wanted && !isLost && !isClockReady && !(isClockReady = preparePictureClock())) fail("its clock does not run");
         break;
-    case PortHasChanged: if (*speed) setCrossing(way); break;
+    case PortHasChanged: if (*speed && !isLost) setCrossing(way); break;
     case PortMostLanes: *value = LANES; break;
     case PortLanes: *value = *lanes; break;
     case PortSetLanes: *lanes = wanted; break;
@@ -387,6 +388,7 @@ _Static_assert(sizeof(PortQuestion) == 64, "as the firmware has it");
 #define PORT_CAN_CONNECT        0, 12
 #define PORT_CONNECTS           0, 11
 #define PORT_TAKES_SCREEN       0, 6
+#define PORT_GIVES_SCREEN       0, 7
 #define PORT_IS_PLUGGED         8, 8
 #define TARGET_IS_THERE         (1u << 15)
 #define CONNECTS_THROUGH        0x101u          // Thunderbolt; above it is the port of the device. Without it the screen is read, and gets no picture
@@ -452,18 +454,19 @@ static int isNearer(const Size *one, const Size *other) {       // to 60 picture
 }
 
 static int connectHalf(uint32_t way);
+static int lacks(const char *what) { if (!trouble && !isLost) kernelPrint("Second monitor: %s\n", what); return 0; }       // another may be plugged in
 static int showOnSecond(void) {
     uint32_t width = (uint32_t)bootArguments.glassWidth, height = (uint32_t)bootArguments.glassHeight, bytesPerRow = (uint32_t)bootArguments.glassBytesPerRow, told[3] = { 0 }, count;
     struct { Size size; Color color; } mode = { .size = { .isUsable = 0 } };
     for (uint32_t turn = 0; turn < 150 && !((told[0] & 0xFF) && told[1] && told[2]); turn++) {     // it does not know at once, and only when both halves are there
         if (turn) listenFor(100);
-        if (!connectHalf(1)) return 0;
+        if (isLost || !connectHalf(1)) return 0;
         if (!askDisplay(AskMonitor, NULL, 0, PATIENCE_MILLISECONDS)) return 0;
         memcpy(told, displaySaid(), sizeof told);
     }
-    if (!(told[0] & 0xFF) || !told[1] || !told[2]) return fail("it finds no screen");
+    if (!(told[0] & 0xFF) || !told[1] || !told[2]) return lacks("it finds no screen");
     const uint8_t on = 1;
-    if (!askDisplay(AskPower, &on, 1, 5000)) return fail("the screen does not go on");
+    if (!askDisplay(AskPower, &on, 1, 5000)) return lacks("the screen does not go on");
     listenFor(100);
     if (!askDisplay(AskSizes, NULL, 0, PATIENCE_MILLISECONDS)) return 0;
     memcpy(&count, displaySaid(), 4);
@@ -479,42 +482,63 @@ static int showOnSecond(void) {
         memcpy(&color, displaySaid() + 4 + index * sizeof color, sizeof color);
         if (color.isUsable && color.bits <= 32 && (!mode.color.isUsable || isPlainer(&color, &mode.color))) mode.color = color;
     }
-    if (!mode.size.isUsable || !mode.color.isUsable) return fail("the screen has not the size of the first monitor");
+    if (!mode.size.isUsable || !mode.color.isUsable) return lacks("the screen has not the size of the first monitor");
     uint64_t seen = shareGlass((uint64_t)bytesPerRow * height);
-    if (!seen) return fail("the first monitor's picture does not fit");
-    if (!askDisplay(AskMode, &mode, sizeof mode, 5000)) { listenFor(500); if (!askDisplay(AskMode, &mode, sizeof mode, 5000)) return fail("the screen does not take the size"); }
+    if (!seen) return lacks("the first monitor's picture does not fit");
+    if (!askDisplay(AskMode, &mode, sizeof mode, 5000)) { listenFor(500); if (!askDisplay(AskMode, &mode, sizeof mode, 5000)) return lacks("the screen does not take the size"); }
     const Surface surface = { .planes = { { .address = seen, .bytesPerRow = bytesPerRow, .format = FORMAT_ROWS } }, .planeCount = 1, .width = width, .height = height, .format = FORMAT_TEN_BITS, .colors = COLORS_USUAL, .curve = CURVE_USUAL };
-    if (!askDisplay(AskSurface, &surface, sizeof surface, PATIENCE_MILLISECONDS)) return fail("the screen does not take the picture");
+    if (!askDisplay(AskSurface, &surface, sizeof surface, PATIENCE_MILLISECONDS)) return lacks("the screen does not take the picture");
     kernelPrint("Second monitor: its screen has %u x %u, %u pictures a second\n", (unsigned)width, (unsigned)height, (unsigned)((mode.size.rate + 0x8000) >> 16));
     return 1;
 }
 
-static volatile int farPorts[2], listens[2], isTold[2];
+static volatile int farPorts[2], listens[2], isTold[2], hasEnded;
 static int hasPlugged[2];
-int secondMonitorListens(uint32_t way, uint32_t farPort) { farPorts[way] = (int)farPort; return listens[way]; }
+int secondMonitorListens(uint32_t way, uint32_t farPort) {
+    if (hasEnded) return 1;             // the way may be opened without it too
+    if (isLost) return 0;
+    farPorts[way] = (int)farPort;
+    return listens[way];
+}
 void tellSecondMonitor(uint32_t way) { isTold[way] = 1; }
+void loseSecondMonitor(void) {
+    isLost = 1;
+    for (uint32_t waited = 0; isLost && !hasEnded && waited < 3 * PATIENCE_MILLISECONDS; waited++) sleepMilliseconds(1);
+}
 
 // As far as it can be now: a screen may have another half, which says so only when the first is in use. 0: something went wrong
 static int connectHalf(uint32_t way) {
     const uint32_t target = (TARGET_FIRST_WAY + way) | TARGET_IS_THERE, asked[12] = { CONNECTS_THROUGH, target }, wanted[8] = { CONNECTS_THROUGH | (uint32_t)farPorts[way] << 16, target }, plugged[8] = { 0, 0, 0, 0, 1 };
     if (farPorts[way] && !listens[way]) {
         clearInput(way);
-        if (!askPort(way, PORT_CAN_CONNECT, asked, 48) || !askPort(way, PORT_CONNECTS, wanted, 32) || !askPort(way, PORT_TAKES_SCREEN, NULL, 16)) return fail("its port does not connect");
+        int isRight = askPort(way, PORT_CAN_CONNECT, asked, 48) && askPort(way, PORT_CONNECTS, wanted, 32) && askPort(way, PORT_TAKES_SCREEN, NULL, 16);
         listens[way] = 1;
+        if (!isRight) return lacks("its port does not connect");
     }
     if (!isTold[way] || hasPlugged[way]) return 1;
     hasPlugged[way] = 1;
-    return askPort(way, PORT_IS_PLUGGED, plugged, 32) || fail("it does not take the screen");
+    return askPort(way, PORT_IS_PLUGGED, plugged, 32) || lacks("it does not take the screen");
+}
+static void letGo(void) {               // so that all begins anew with the next one
+    static const uint32_t unplugged[8];
+    const uint8_t off = 0;
+    for (uint32_t way = 0; way < 2 && !trouble; way++) if (hasPlugged[way]) askPort(way, PORT_IS_PLUGGED, unplugged, 32);
+    if (!trouble && hasPlugged[0]) askDisplay(AskPower, &off, 1, 5000);
+    for (uint32_t way = 0; way < 2 && !trouble; way++) if (listens[way]) askPort(way, PORT_GIVES_SCREEN, NULL, 16);
+    for (uint32_t way = 0; way < 2; way++) farPorts[way] = listens[way] = isTold[way] = hasPlugged[way] = 0, speeds[way] = laneCounts[way] = 0;
+    isClockReady = 0;                   // it goes with the wires
+    isLost = 0;
 }
 
 static void runSecondMonitor(void) {
-    if (wakeFirmware()) {
-        for (uint32_t waited = 0; connectHalf(0) && !hasPlugged[0]; waited++) { listenFor(10); if (waited == 1000) fail("the screen is not heard"); }
-        if (!trouble) showOnSecond();
+    int isShown = 0;
+    if (wakeFirmware()) while (!trouble) {      // its firmware waits for its letters to be read
+        if (isLost) { letGo(); isShown = 0; }
+        if (!isShown && connectHalf(0) && hasPlugged[0]) { isShown = 1; showOnSecond(); }
+        listenFor(isShown ? 100 : 10);
     }
-    listens[0] = listens[1] = 1;        // the ways may be opened without it too
-    if (trouble) kernelPrint("Second monitor: %s\n", trouble);
-    while (!trouble) listenFor(1000);   // else its firmware waits for its letters to be read
+    kernelPrint("Second monitor: %s\n", trouble);
+    hasEnded = 1;
     endKernelProcess();
 }
 void startSecondMonitor(void) { startKernelProcess("monitor 2", runSecondMonitor); }

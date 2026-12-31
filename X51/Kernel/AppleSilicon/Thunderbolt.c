@@ -807,6 +807,7 @@ const char *startThunderbolt(uint32_t cable) {
 // Whatever has happened: afterwards the wires may be taken back.
 void stopThunderbolt(void) {
     if (!hasPower) return;
+    if (hasMonitor) loseSecondMonitor();
     if (ringsRun) stopRings();
     if (firmwareRuns) {
         trouble = NULL;
