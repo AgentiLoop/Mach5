@@ -497,6 +497,13 @@ static int isStarted(const char *name) {
     return 0;
 }
 
+// The setting says at which side the Thunderbolt display is. Here the second one is whichever is not the main one: if that is
+// the HDMI display, it is at the other side. The same both ways.
+static int sideOfSecond(int displays) {
+    if (!systemSettings.mainDisplay || displays == DisplaysMirrored) return displays;
+    return displays == DisplaysSecondAtLeft ? DisplaysSecondAtRight : DisplaysSecondAtLeft;
+}
+
 static void showSettings(void) {
     for (int index = 0; index < 3; index++) snapButtons[index]->isOn = systemSettings.snapReach == snapReaches[index];
     for (int index = 0; index < 3; index++) orderButtons[index]->isOn = systemSettings.dockOrder == index;
@@ -510,7 +517,7 @@ static void showSettings(void) {
     for (int index = 0; index < SOUND_KIND_COUNT; index++) soundSwitches[index]->isOn = *soundKinds[index].isOn;
     if (!isSettingVolume) shownVolume = systemSettings.volume;
     for (uint32_t index = 0; index < sizes.count; index++) sizeButtons[index]->isOn = isSameSize(listedSize((int)index), shownSize);
-    for (int index = 0; index < 3; index++) secondButtons[index]->isOn = systemSettings.displays == secondButtons[index]->tag;
+    for (int index = 0; index < 3; index++) secondButtons[index]->isOn = sideOfSecond(systemSettings.displays) == secondButtons[index]->tag;
     for (int index = 0; index < 2; index++) mainButtons[index]->isOn = systemSettings.mainDisplay == index;
     for (int index = 0; index < startCount; index++) startSwitches[index]->isOn = isStarted(startSwitches[index]->label);
     redrawWindow(window);
@@ -712,7 +719,7 @@ static void turnPage(Window *shown, uint32_t usage, uint32_t modifiers) {
 static void chooseSnap(Window *shown, Button *button) { changeNumber("snapReach", snapReaches[button->tag]); }
 static void chooseOrder(Window *shown, Button *button) { changeNumber("dockOrder", button->tag); }
 static void chooseEdge(Window *shown, Button *button) { changeNumber("dockEdge", button->tag); }
-static void chooseSecond(Window *shown, Button *button) { changeNumber("displays", button->tag); }
+static void chooseSecond(Window *shown, Button *button) { changeNumber("displays", sideOfSecond(button->tag)); }
 static void chooseMain(Window *shown, Button *button) { changeNumber("mainDisplay", button->tag); }
 static void chooseNameSize(Window *shown, Button *button) { changeNumber("iconTextSize", button->tag); }
 static void chooseNameWidth(Window *shown, Button *button) { changeNumber("iconNameWidth", button->tag); }
