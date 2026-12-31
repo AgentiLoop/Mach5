@@ -16,6 +16,7 @@
 #define CONSOLE_INTERRUPT   605
 #define INTERRUPTS_ADDRESS  0x23B100000         // Apple's own controller, the first kind
 #define WATCHDOG_ADDRESS    0x23D2B0000
+#define WATCHDOG_2_CONTROL  0x23D2B8008         // of a second one
 #define FAST_START_ADDRESS  0x211050000         // where the first of the fast processors, number 4, begins; the others' follow
 #define FAST_START_STEP     0x100000
 #define START_BITS          0xFFFFFFFF000       // of what is there; above them is which processor it is

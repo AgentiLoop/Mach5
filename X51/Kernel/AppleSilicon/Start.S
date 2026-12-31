@@ -84,6 +84,8 @@ start:
     showSquare 1
     ldr     x0, =WATCHDOG_ADDRESS
     str     wzr, [x0, #0x1C]    // or the Mac would start again after a while
+    ldr     x0, =WATCHDOG_2_CONTROL
+    str     wzr, [x0]
 
     // Is there room at the kernel's place? If not one square is all there is.
     ldr     x22, =PHYSICAL(imageStart)
