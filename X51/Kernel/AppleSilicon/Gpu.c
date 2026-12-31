@@ -68,15 +68,16 @@ static uint64_t *tableIn(uint64_t *table, uint32_t index) {
     return kernelAddress(address);
 }
 
-static uint64_t *entryOf(uint64_t seen) {
-    uint64_t *table = tableIn(seen >> 39 & 1 ? highTable : lowTable, seen >> 36 & 7);
+// `low`: a context's own root, for the lower half of the addresses; the upper is the same in all.
+static uint64_t *entryOf(uint64_t *low, uint64_t seen) {
+    uint64_t *table = tableIn(seen >> 39 & 1 ? highTable : low, seen >> 36 & 7);
     if (table) table = tableIn(table, seen >> 25 & (TABLE_ENTRIES - 1));
     return table ? table + (seen >> 14 & (TABLE_ENTRIES - 1)) : NULL;
 }
 
-static int showToGpu(uint64_t seen, PhysicalAddress address, uint32_t byteCount, uint64_t bits) {
+static int showToGpu(uint64_t *low, uint64_t seen, PhysicalAddress address, uint32_t byteCount, uint64_t bits) {
     for (uint32_t offset = 0; offset < byteCount; offset += DEVICE_PAGE) {
-        uint64_t *entry = entryOf(seen + offset);
+        uint64_t *entry = entryOf(low, seen + offset);
         if (!entry) return 0;
         *entry = (address + offset) | bits;
     }
@@ -84,10 +85,11 @@ static int showToGpu(uint64_t seen, PhysicalAddress address, uint32_t byteCount,
 }
 
 // Where this kernel has what the firmware sees there; it must be memory given to it.
-static void *hereOf(uint64_t seen) {
-    const uint64_t *entry = entryOf(seen);
+static void *hereIn(uint64_t *low, uint64_t seen) {
+    const uint64_t *entry = entryOf(low, seen);
     return entry && *entry ? (uint8_t *)kernelAddress(*entry & 0xFFFFFFFFC000ull) + (seen & (DEVICE_PAGE - 1)) : NULL;
 }
+static void *hereOf(uint64_t seen) { return hereIn(lowTable, seen); }
 
 static int makeMemory(void) {
     for (uint32_t index = 0; index < sizeof gpuStartMaps / sizeof *gpuStartMaps; index++) {
@@ -99,7 +101,7 @@ static int makeMemory(void) {
             if (!*block) return 0;
             address = physicalAddress(*block);
         }
-        if (!showToGpu(gpuStartMaps[index].seen, address, byteCount, gpuStartMaps[index].bits)) return 0;
+        if (!showToGpu(lowTable, gpuStartMaps[index].seen, address, byteCount, gpuStartMaps[index].bits)) return 0;
     }
     for (const uint8_t *from = gpuStartBytes; from < gpuStartBytes + sizeof gpuStartBytes;) {
         uint64_t seen;
@@ -283,10 +285,67 @@ static int startFirmware(void) {
     return 1;
 }
 
+// MARK: - A test: one triangle, prepared elsewhere, that the GPU has to draw as another driver had it (-DGPU_TRIANGLE)
+
+#ifdef GPU_TRIANGLE
+#include "GpuTriangle.h"
+#define JOB_CONTEXT 63u
+
+static void drawTriangle(void) {
+    static uint8_t *memory[JOB_BLOCKS];
+    uint64_t *low = allocatePages(DEVICE_PAGE_ORDER);
+    if (!low) return;
+    for (uint32_t index = 0; index < sizeof jobMaps / sizeof *jobMaps; index++) {
+        uint8_t **block = &memory[jobMaps[index].block];
+        if (!*block) *block = allocatePages(orderForBytes(jobMaps[index].byteCount));
+        if (!*block || !showToGpu(jobMaps[index].context ? low : lowTable, jobMaps[index].seen, physicalAddress(*block), jobMaps[index].byteCount, jobMaps[index].bits)) { kernelPrint("GPU test: no memory\n"); return; }
+    }
+    for (const uint8_t *from = jobBytes; from < jobBytes + sizeof jobBytes;) {
+        uint16_t context, count;
+        uint64_t seen;
+        memcpy(&context, from, 2);
+        memcpy(&seen, from + 2, 8);
+        memcpy(&count, from + 10, 2);
+        for (uint32_t offset = 0; offset < count; offset++) {
+            uint8_t *place = hereIn(context ? low : lowTable, seen + offset);
+            if (!place) { kernelPrint("GPU test: nothing at %p\n", (void *)seen); return; }
+            *place = from[12 + offset];
+        }
+        from += 12 + count;
+    }
+    lockRoots();
+    roots[2 * JOB_CONTEXT] = physicalAddress(low) | (uint64_t)JOB_CONTEXT << 48 | 1;
+    roots[2 * JOB_CONTEXT + 1] = physicalAddress(highTable) | (uint64_t)JOB_CONTEXT << 48 | 1;
+    forgetTables();
+    unlockRoots();
+    uint64_t started = readTimeBase();
+    for (uint32_t index = 0; index < sizeof jobSent / sizeof *jobSent; index++) {
+        volatile uint32_t *state = hereOf(jobSent[index].state);
+        uint32_t place = state[STATE_WRITTEN];
+        memcpy(hereOf(jobSent[index].ring + place * COMMAND_BYTES), jobSent[index].bytes, COMMAND_BYTES);
+        settle();
+        state[STATE_WRITTEN] = (place + 1) % RING_ITEMS;
+        settle();
+        sendLetter(PostBells, GPU_LETTER_BELL | jobSent[index].bell);
+    }
+    const volatile uint32_t *shapes = hereOf(jobStamps[0][0]), *pixels = hereOf(jobStamps[1][0]);
+    uint64_t limit = started + timeBaseFrequency();
+    while ((*shapes != jobStamps[0][1] || *pixels != jobStamps[1][1]) && readTimeBase() < limit && !hasFailed) takeLetters();
+    uint32_t microseconds = (uint32_t)((readTimeBase() - started) / (timeBaseFrequency() / 1000000));
+    uint64_t sum = 0xCBF29CE484222325ull;
+    for (uint32_t offset = 0; offset < JOB_COLOR_BYTES; offset += 4) sum = (sum ^ *(const uint32_t *)hereIn(low, JOB_COLOR + offset)) * 0x100000001B3ull;
+    kernelPrint("GPU test: stamps %x of %x and %x of %x after %u us\n", *shapes, (unsigned)jobStamps[0][1], *pixels, (unsigned)jobStamps[1][1], (unsigned)microseconds);
+    kernelPrint("GPU test: the triangle is %s\n", sum == JOB_WANTED ? "RIGHT, every pixel of it" : "WRONG");
+}
+#else
+static void drawTriangle(void) {}
+#endif
+
 static void runGpu(void) {
     uint32_t started = uptimeMilliseconds();
     isRunning = startFirmware();
     if (isRunning) kernelPrint("GPU: its firmware runs, started in %u ms\n", (unsigned)(uptimeMilliseconds() - started));
+    if (isRunning) drawTriangle();
     while (isRunning && !hasFailed) { takeLetters(); sleepMilliseconds(10); }
     endKernelProcess();
 }
