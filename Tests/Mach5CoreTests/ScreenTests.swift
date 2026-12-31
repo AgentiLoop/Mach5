@@ -603,7 +603,7 @@ final class ScreenTests: DesktopTestCase {
         let before = dock()
         for _ in 0..<8 { try computer.typeOnKeyboard("true\n"); try computer.run(Mach5Computer.coreFrequency * 2) }
         XCTAssertNotEqual(dock(), before)
-        XCTAssertEqual(try dockOrder([8, 9, 3, 5], computer), ["Terminal", "Clock", "Home", "Monitor"])
+        XCTAssertEqual(try dockOrder([8, 9, 3, 10], computer), ["Terminal", "Clock", "Home", "Monitor"])
         computer.input.movePointer(x: 640, y: 300)
 
         // It is remembered from one start to the next.
@@ -612,7 +612,7 @@ final class ScreenTests: DesktopTestCase {
         computer.console.type("sync; shutdown -r\n")
         for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
         try computer.run(Mach5Computer.coreFrequency * 2)
-        XCTAssertEqual(try dockOrder([8, 9, 3, 5], computer), ["Terminal", "Clock", "Home", "Monitor"])
+        XCTAssertEqual(try dockOrder([8, 9, 3, 10], computer), ["Terminal", "Clock", "Home", "Monitor"])
     }
 
     /// Round at the top, square at the bottom, with nothing of the desktop under it.
@@ -631,12 +631,12 @@ final class ScreenTests: DesktopTestCase {
     private struct DockPlace {
         let edge: Int, size: Int, start: Int, length: Int
         func scaled(_ length: Int) -> Int { (length * size + 28) / 56 }
-        init(edge: Int) {       // 0 to 3: bottom, left, right, top; 12 programs and the power switch
+        init(edge: Int) {       // 0 to 3: bottom, left, right, top; 13 programs and the power switch
             let whole = edge == 1 || edge == 2 ? 800 : 1280, first = 8 + (edge == 1 ? 184 : edge == 3 ? 136 : 0), last = whole - 8 - (edge == 2 ? 124 : 0)
             var size = 57, length = 0
             repeat {
                 size -= 1
-                length = 2 * ((12 * size + 28) / 56) + 13 * ((72 * size + 28) / 56) + (14 * size + 28) / 56
+                length = 2 * ((12 * size + 28) / 56) + 14 * ((72 * size + 28) / 56) + (14 * size + 28) / 56
             } while length > last - first
             self.edge = edge; self.size = size; self.length = length
             start = max(first, min((whole - length) / 2, last - length))
@@ -696,7 +696,7 @@ final class ScreenTests: DesktopTestCase {
         try computer.run(Mach5Computer.coreFrequency)
         let settings = try window("Settings", computer)
         try showPage(.windows, of: settings, computer)
-        try click((settings.x + 190 + 104 + 49, settings.y + 32 + 154), computer)       // by name: Settings is the ninth
+        try click((settings.x + 190 + 104 + 49, settings.y + 32 + 154), computer)       // by name: Settings is the tenth
         try click(window("Terminal", computer).handle, computer)
         let terminal = try window("Terminal", computer), depth = DockPlace(edge: 3).scaled(84)
         computer.input.movePointer(x: terminal.x + 42, y: terminal.y + 16)              // with Option; without, it is above the dock
@@ -705,7 +705,7 @@ final class ScreenTests: DesktopTestCase {
         XCTAssertEqual(try window("Terminal", computer).y, 0)
         var shownAt = 0
         func choose(_ edge: Int) throws {
-            try click(DockPlace(edge: shownAt).icon(8), computer)
+            try click(DockPlace(edge: shownAt).icon(9), computer)
             XCTAssertEqual(try title(inFront: computer), "Settings")
             let now = try window("Settings", computer)
             try click((now.x + 190 + edge * 98 + 46, now.y + 32 + 302), computer)
@@ -838,16 +838,16 @@ final class ScreenTests: DesktopTestCase {
         let computer = try startedComputer()
         // The divider is 7 points before the power switch's place: 36 before its middle.
         let divider = (x: Self.dockSlots[7].x - 43, y: Self.dockSlots[7].y)
-        try drag(divider, (divider.x, divider.y - 14), computer)
-        XCTAssertTrue(try output(of: "attr /Home/.desktop/System dockIconSize", computer).contains("70"))
-        // A quarter larger, about the middle of the screen.
-        func slot(_ place: Int) -> (x: Int, y: Int) { (640 + (Self.dockSlots[place].x - 640) * 5 / 4, 738) }
+        try drag(divider, (divider.x, divider.y - 8), computer)       // more than 11 and it would not fit the screen
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/System dockIconSize", computer).contains("64"))
+        // A seventh larger, about the middle of the screen.
+        func slot(_ place: Int) -> (x: Int, y: Int) { (640 + (Self.dockSlots[place].x - 640) * 8 / 7, 738) }
         try click(slot(1), computer)
         XCTAssertEqual(try title(inFront: computer), "Clock")
         try click(slot(6), computer)
         XCTAssertEqual(try title(inFront: computer), "Terminal")
         // Down again, further than it goes.
-        let larger = (x: 640 + (divider.x - 640) * 5 / 4, y: 738)
+        let larger = (x: 640 + (divider.x - 640) * 8 / 7, y: 738)
         try drag(larger, (larger.x, 799), computer)
         let size = try output(of: "attr /Home/.desktop/System dockIconSize", computer)
         XCTAssertTrue(size.contains("24"), size)
@@ -860,7 +860,7 @@ final class ScreenTests: DesktopTestCase {
         let divider = (x: Self.dockSlots[7].x - 43, y: Self.dockSlots[7].y), item = (x: divider.x, y: 686)
         // The first icons; the pointer, which is in the picture, stays away from them.
         func dock() -> [UInt8] { part(picture(computer), x: 345, y: 716, width: 280, height: 60) }
-        func menu() -> [UInt8] { part(picture(computer), x: 882, y: 674, width: 90, height: 24) }
+        func menu() -> [UInt8] { part(picture(computer), x: 918, y: 674, width: 90, height: 24) }
         func point(_ x: Int, _ y: Int) throws {
             computer.input.movePointer(x: x, y: y)
             try computer.run(Mach5Computer.coreFrequency * 3 / 2)
