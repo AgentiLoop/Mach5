@@ -128,7 +128,7 @@ X51 loads the drivers in `/System/Drivers` and in `/Home/Drivers` when it starts
 
 ## Apple M1
 
-X51 is on its way to a real M1 Mac, beside the Mach5 and the Raspberry Pi and not in place of either. **It has not run on a real one yet**, only on `Tests/m1.c`, which has as much of an M1 as X51 uses: there it starts from memory to the desktop, with a shell on the serial console.
+X51 is on its way to a real M1 Mac, beside the Mach5 and the Raspberry Pi and not in place of either. On an M1 Mac mini it has started from memory, by itself and under m1n1's hypervisor; there a shell on the serial console runs programs and `cc`. **Its display has not been seen on a real one yet**: neither m1n1 nor X51 can use a monitor on USB-C or Thunderbolt, so a mini needs one on HDMI. On `Tests/m1.c`, which has as much of an M1 as X51 uses, it comes to the desktop.
 
 ```sh
 ./m1.sh                                    # after ./build.sh: X51/Build/Arm64/AppleM1/X51.bin, the kernel with the volume behind it
