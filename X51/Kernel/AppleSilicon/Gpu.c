@@ -17,6 +17,7 @@ int volumeIsMounted(void);                                                      
 #define FIRMWARE_RUNS           0x10u
 #define LETTERS_OUT_STATE       (FIRMWARE + 0x8110)     // for the firmware
 #define LETTERS_IN_STATE        (FIRMWARE + 0x8114)     // from it
+#define LETTERS_INTERRUPT       578u                    // there is one from it
 #define LETTERS_FULL            0x10000u
 #define LETTERS_EMPTY           0x20000u
 #define LETTERS_OUT             (FIRMWARE + 0x8800)
@@ -189,10 +190,26 @@ static int sendLetter(uint32_t post, uint64_t letter) {
     writeWide(LETTERS_OUT + 8, post);
     return 1;
 }
+// The interrupt lasts until all are fetched. They are answered later, by whoever waits.
+#define KEPT_LETTERS 64u
+static struct { uint64_t letter; uint32_t post; } keptLetters[KEPT_LETTERS];
+static uint32_t firstLetter, nextLetter, timesHeard, timesTimed;
+static const char hearing;                  // those that wait for the chip
+static void fetchLetters(void) {
+    while (!(readDevice(LETTERS_IN_STATE) & LETTERS_EMPTY)) {
+        uint64_t letter = readWide(LETTERS_IN);
+        uint32_t post = (uint32_t)readWide(LETTERS_IN + 8) & 0xFF;
+        if (post == PostGpu || nextLetter - firstLetter == KEPT_LETTERS) continue;       // only that something is in the rings
+        keptLetters[nextLetter % KEPT_LETTERS].letter = letter;
+        keptLetters[nextLetter++ % KEPT_LETTERS].post = post;
+    }
+}
+static void hearChip(void) { fetchLetters(); timesHeard++; wakeSleepers(&hearing); }
 static int takeLetter(uint32_t *post, uint64_t *letter) {
-    if (readDevice(LETTERS_IN_STATE) & LETTERS_EMPTY) return 0;
-    *letter = readWide(LETTERS_IN);
-    *post = (uint32_t)readWide(LETTERS_IN + 8) & 0xFF;
+    fetchLetters();
+    if (firstLetter == nextLetter) return 0;
+    *letter = keptLetters[firstLetter % KEPT_LETTERS].letter;
+    *post = keptLetters[firstLetter++ % KEPT_LETTERS].post;
     return 1;
 }
 static void startPost(uint32_t post) { sendLetter(PostManager, LETTER(ManagerStart) | (uint64_t)post << 32 | 2); }
@@ -272,6 +289,7 @@ static int startFirmware(void) {
     readDevice(GPU_WAKES);
     writeDevice(GPU_WAKES, 0x70001);
     if (!openTables()) { kernelPrint("GPU: the device tree does not say where its memory is\n"); return 0; }
+    handleInterrupt(LETTERS_INTERRUPT, hearChip);
     writeDevice(FIRMWARE_CONTROL, readDevice(FIRMWARE_CONTROL) | FIRMWARE_RUNS);
     sendLetter(PostManager, LETTER(ManagerPower) | 0x200 | POWER_ON);
     for (uint32_t waited = 0; firmwarePower != POWER_ON || ownPower != POWER_ON; waited++) {
@@ -429,6 +447,8 @@ static void runQueue(GpuContext *context, uint32_t which, int isNew) {
 
 // Draws a picture and waits until it is there. 0 or an error; after an error the graphics chip is not used any more.
 #define DRAWING_MILLISECONDS 2000u
+static uint64_t ticksAtWork;
+static uint32_t drawingCount;
 static int drawPicture(GpuContext *context, const GpuPicture *picture) {
     static const uint16_t places[] = { [GpuPieceDescription] = 0, [GpuPieceDescriptionMore] = 0x80, [GpuPieceWait] = 0x100, [GpuPieceBegin] = 0x180, [GpuPieceTimes] = 0x200, [GpuPiecePixelsSteps] = 0x1000, [GpuPieceShapesSteps] = 0x2000 };
     uint32_t slot = context->renderer.slot;
@@ -461,7 +481,7 @@ static int drawPicture(GpuContext *context, const GpuPicture *picture) {
     runQueue(context, GpuShapes, job.isFirst);
 
     const volatile uint32_t *shapes = &context->here->shapesStamp, *pixels = &context->here->pixelsStamp;
-    uint64_t now = readTimeBase(), patience = now + timeBaseHertz / 2000, limit = now + ticksFromMilliseconds(DRAWING_MILLISECONDS);
+    uint64_t now = readTimeBase(), limit = now + ticksFromMilliseconds(DRAWING_MILLISECONDS);
     while (*shapes != job.shapesStamp || *pixels != job.pixelsStamp) {
         takeLetters();
         takeEvents();
@@ -471,10 +491,16 @@ static int drawPicture(GpuContext *context, const GpuPicture *picture) {
             hasFailed = 1;
             return -X51ErrorDevice;
         }
-        if (now > patience) sleepMilliseconds(1);
+        if (*shapes == job.shapesStamp && *pixels == job.pixelsStamp) break;
+        uint32_t heard = timesHeard;
+        sleepOn(&hearing, 0, now + ticksFromMilliseconds(1));
+        timesTimed += heard == timesHeard;
     }
     settle();
     takeEvents();
+    const volatile uint64_t *times = job.here[GpuPieceTimes];      // when it began and ended with the pixels, and with the shapes
+    if (times[2] && times[1] > times[2]) ticksAtWork += times[1] - times[2];
+    drawingCount++;
     return 0;
 }
 
@@ -584,7 +610,31 @@ static int obey(Client *client, const AgxOrder *order) {
     }
     const GpuPicture *picture = &order->picture;
     if (order->kind != AgxDraw || !picture->width || !picture->height || picture->width > AGX_LARGEST || picture->height > AGX_LARGEST) return -X51ErrorInvalid;
-    return drawPicture(&client->context, picture);
+    if (!order->byteCount) return drawPicture(&client->context, picture);
+    if (order->byteCount % DEVICE_PAGE) return -X51ErrorInvalid;
+    uint8_t *window = holdShareAt((const void *)(uintptr_t)order->memory, order->byteCount);
+    if (!window) return -X51ErrorBadAddress;
+    int status = physicalAddress(window) % DEVICE_PAGE ? -X51ErrorInvalid : showBlock(&client->context, AGX_AIM, window, order->byteCount, OWN_WRITABLE) ? 0 : -X51ErrorOutOfMemory;
+    if (status == 0) {
+        forgetTables();
+        status = drawPicture(&client->context, picture);
+    }
+    if (hasFailed) return status;                   // the chip may still be at it: nobody else gets that memory
+    for (uint32_t offset = 0; offset < order->byteCount; offset += DEVICE_PAGE) { uint64_t *entry = entryOf(client->context.low, AGX_AIM + offset); if (entry) *entry = 0; }
+    forgetTables();
+    releaseShareAt(window);
+    return status;
+}
+
+static int readTimes(void *place, DeviceRequest *request) {
+    char text[120];
+    (void)place;
+    uint32_t each = timeBaseHertz / 1000000;
+    formatText(text, sizeof text, "busy %u of %u us, %u drawings, heard %u, timed %u\n", (unsigned)(ticksAtWork / each), (unsigned)(readTimeBase() / each), (unsigned)drawingCount, (unsigned)timesHeard, (unsigned)timesTimed);
+    uint32_t length = (uint32_t)strlen(text), start = *request->position < length ? *request->position : length, count = length - start < request->byteCount ? length - start : request->byteCount;
+    memcpy(request->bytes, text + start, count);
+    *request->position += count;
+    return (int)count;
 }
 
 static int writeClient(void *place, DeviceRequest *request) {
@@ -624,7 +674,9 @@ static void closeClient(void *place) {
 
 static void publishClients(void) {
     static const DeviceCalls calls = { .write = writeClient, .open = openClient, .close = closeClient };
+    static const DeviceCalls timesCalls = { .read = readTimes };
     while (!volumeIsMounted()) sleepMilliseconds(10);
+    publishOwnDevice("agxtimes", 0444, &timesCalls, NULL);
     for (uint32_t index = 0; index < AGX_CONTEXTS; index++) {
         char name[] = "agx0";
         name[3] = (char)('0' + index);

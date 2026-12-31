@@ -53,7 +53,7 @@ void describeAgxTexture(const AgxLayout *layout, uint64_t address, enum GpuForma
     static const uint8_t shapes[] = { [SamplerFlat] = 2, [SamplerCube] = 6, [SamplerDeep] = 5, [SamplerLayers] = 3 };
     memset(state, 0, 24);
     putBits(state, 0, 4, shapes[shape]);
-    putBits(state, 4, 2, 2);            // in tiles
+    putBits(state, 4, 2, layout->rowBytes ? 0 : 2);     // in rows or tiles
     putBits(state, 6, 7, channelsOf(format));
     putBits(state, 13, 3, typeOf(format, holds));
     putBits(state, 16, 12, format == GpuDepths ? 0 | 5 << 3 | 5 << 6 | 4 << 9 : 0 | 1 << 3 | 2 << 6 | 3 << 9);      // where red, green, blue and alpha come from; 5 and 4 are the numbers 0 and 1
@@ -64,6 +64,7 @@ void describeAgxTexture(const AgxLayout *layout, uint64_t address, enum GpuForma
     putBits(state, 66, 36, address >> 4);
     putBits(state, 102, 1, layout->levels > 1);
     putBits(state, 108, 1, isCurved != 0);
+    if (layout->rowBytes) { putBits(state, 110, 18, (layout->rowBytes - 16) >> 4); return; }
     putBits(state, 110, 14, (uint32_t)(shape == SamplerCube ? 1 : layout->slices) - 1);
     putBits(state, 126, 1, 1);          // slices begin at pages
 }
@@ -71,7 +72,7 @@ void describeAgxTexture(const AgxLayout *layout, uint64_t address, enum GpuForma
 void describeAgxTarget(const AgxLayout *layout, uint64_t address, enum GpuFormat format, enum HolderKind holds, int isCurved, int level, uint64_t state[3]) {
     memset(state, 0, 24);
     putBits(state, 0, 4, 2);
-    putBits(state, 4, 2, 2);
+    putBits(state, 4, 2, layout->rowBytes ? 0 : 2);
     putBits(state, 6, 7, channelsOf(format));
     putBits(state, 13, 3, typeOf(format, holds));
     putBits(state, 16, 8, 0 | 1 << 2 | 2 << 4 | 3 << 6);
@@ -79,6 +80,7 @@ void describeAgxTarget(const AgxLayout *layout, uint64_t address, enum GpuFormat
     putBits(state, 38, 14, (uint32_t)layout->height - 1);
     putBits(state, 58, 1, layout->levels > 1);
     putBits(state, 64, 36, address >> 4);
+    if (layout->rowBytes) { putBits(state, 104, 21, layout->rowBytes - 4); return; }
     putBits(state, 100, 4, (uint32_t)level);
     putBits(state, 104, 4, (uint32_t)layout->levels - 1);
     putBits(state, 124, 1, 1);

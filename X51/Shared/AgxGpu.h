@@ -14,6 +14,7 @@
 #define AGX_PROGRAMS 0x1100000000ull        // 4 GB that programs for the chip have to be in; commands count their addresses from here
 #define AGX_START 0x10000000ull             // memory can be shown from here
 #define AGX_END 0x6000000000ull             // to here
+#define AGX_AIM 0x6200000000ull             // where AgxDraw has a window's memory
 #define AGX_LARGEST 16384u                  // pixels each way
 
 // What is drawn: commands and programs, and pictures. Addresses are the chip's.
@@ -30,9 +31,12 @@ typedef struct {
 
 enum AgxOrderKind { AgxShow = 0x41475831, AgxHide, AgxDraw };
 typedef struct {
-    uint32_t kind, byteCount;       // AgxShow: whole pages of a share of the kind X51ShareMain, from its beginning
-    uint64_t memory, address;       // AgxShow: where the program has it, and where the chip is to; AgxHide: `address`, as it was shown
+    uint32_t kind, byteCount;       // AgxShow: whole pages of a share, from its beginning. AgxDraw: the same of one that is at AGX_AIM for this drawing alone, or 0
+    uint64_t memory, address;       // AgxShow, AgxDraw: where the program has it. AgxShow: where the chip is to; AgxHide: `address`, as it was shown
     GpuPicture picture;             // AgxDraw
 } AgxOrder;
+
+// /dev/agxtimes says in one line how long the chip was at work since the start, and how long that is ago, both in microseconds, how many
+// drawings that were, and how often a wait ended by the chip's word and by the clock.
 
 #endif

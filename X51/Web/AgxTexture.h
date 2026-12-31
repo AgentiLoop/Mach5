@@ -8,6 +8,7 @@ typedef struct { uint32_t offset, tileWidth, tileHeight, acrossTiles; } AgxLevel
 typedef struct {
     int width, height, slices, levels, texelBytes;      // slices: 6 of a cube, those of an array, or how deep it is
     AgxLevel level[LEVELS];
+    uint32_t rowBytes;                                  // of one level that lies in rows, as a window does, or 0: tiles
     uint32_t stride, bytes;                             // stride: from a slice, with all its levels, to the next
 } AgxLayout;
 
