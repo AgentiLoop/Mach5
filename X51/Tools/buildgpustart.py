@@ -38,8 +38,9 @@ named = {one["name"]: one["va"] for one in start["objects"]}
 print("// Made by Tools/buildgpustart.py from m1n1's description of the GPU's firmware. Do not change it by hand.\n// Copyright The Asahi Linux Contributors, MIT licence (https://github.com/AsahiLinux/m1n1, 1.6.1).")
 print("#define GPU_START_BLOCKS %du" % len(blocks))
 print("#define GPU_START_DATA 0x%X" % start["initdata"])
-for name, key in (("COMMANDS", "Channel.DevCtrl"), ("EVENTS", "Channel.Event"), ("LOG", "Channel.FWLog")):
+for name, key in (("COMMANDS", "Channel.DevCtrl"), ("EVENTS", "Channel.Event"), ("LOG", "Channel.FWLog"), ("TRACE", "Channel.KTrace"), ("COUNTS", "Channel.Stats"), ("SHAPES", "Channel.TA_1"), ("PIXELS", "Channel.3D_1")):
     print("#define GPU_%s_RING 0x%X\n#define GPU_%s_STATE 0x%X" % (name, named[key + ".ring"], name, named[key + ".state"]))
+for name, key, offset in (("SHAPES", "InitData_GPUGlobalStatsTA", 4), ("PIXELS", "InitData_GPUGlobalStats3D", 8)): print("#define GPU_%s_STATISTICS 0x%X" % (name, named[key] + offset))
 print("#define GPU_FIRMWARE_STATUS 0x%X" % named["InitData_FWStatus"])
 print("// Where the firmware sees it, how long it is, the entry's bits, and which block of memory, or which registers, it is.")
 print("static const struct { uint64_t seen; uint32_t byteCount; uint64_t bits, what; } gpuStartMaps[] = {")

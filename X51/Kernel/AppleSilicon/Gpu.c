@@ -3,6 +3,7 @@
 // description of it (MIT licence, The Asahi Linux Contributors).
 #include "Peripherals.h"
 #include "GpuStart.h"
+#include "GpuJob.h"
 
 #define GPU_POWER               0x23B7003F8
 #define GPU_REGISTERS           0x204000000
@@ -239,17 +240,20 @@ static void takeLetters(void) {
 #define STATE_WRITTEN           (0x20 / 4)      // in words; the first is what has been read
 enum { CommandStart = 0x1A, CommandIsBusy = 0x23 };
 
-static void giveCommand(uint32_t kind) {
+static void giveCommandWith(uint32_t kind, const uint32_t *words, uint32_t count) {
     volatile uint32_t *state = hereOf(GPU_COMMANDS_STATE);
     uint32_t place = state[STATE_WRITTEN];
     uint32_t *item = hereOf(GPU_COMMANDS_RING + place * COMMAND_BYTES);
     memset(item, 0, COMMAND_BYTES);
     item[0] = kind;
+    for (uint32_t index = 0; index < count; index++) item[1 + index] = words[index];
     settle();
     state[STATE_WRITTEN] = (place + 1) % RING_ITEMS;
     settle();
     sendLetter(PostBells, GPU_LETTER_BELL | BELL_COMMANDS);
 }
+
+static void giveCommand(uint32_t kind) { giveCommandWith(kind, NULL, 0); }
 
 static int startFirmware(void) {
     uint32_t length = 0;
@@ -285,68 +289,249 @@ static int startFirmware(void) {
     return 1;
 }
 
-// MARK: - A test: one triangle, prepared elsewhere, that the GPU has to draw as another driver had it (-DGPU_TRIANGLE)
+// MARK: - What the firmware says
 
-#ifdef GPU_TRIANGLE
-#include "GpuTriangle.h"
-#define JOB_CONTEXT 63u
+#define EVENT_BYTES             0x38u
+enum { EventFault = 0, EventDone = 1, EventTimeout = 4, EventWantsMemory = 7, EventBadRing = 8 };
+enum { CommandHasMemory = 0x0D };
 
-static void drawTriangle(void) {
-    static uint8_t *memory[JOB_BLOCKS];
-    uint64_t *low = allocatePages(DEVICE_PAGE_ORDER);
-    if (!low) return;
-    for (uint32_t index = 0; index < sizeof jobMaps / sizeof *jobMaps; index++) {
-        uint8_t **block = &memory[jobMaps[index].block];
-        if (!*block) *block = allocatePages(orderForBytes(jobMaps[index].byteCount));
-        if (!*block || !showToGpu(jobMaps[index].context ? low : lowTable, jobMaps[index].seen, physicalAddress(*block), jobMaps[index].byteCount, jobMaps[index].bits)) { kernelPrint("GPU test: no memory\n"); return; }
-    }
-    for (const uint8_t *from = jobBytes; from < jobBytes + sizeof jobBytes;) {
-        uint16_t context, count;
-        uint64_t seen;
-        memcpy(&context, from, 2);
-        memcpy(&seen, from + 2, 8);
-        memcpy(&count, from + 10, 2);
-        for (uint32_t offset = 0; offset < count; offset++) {
-            uint8_t *place = hereIn(context ? low : lowTable, seen + offset);
-            if (!place) { kernelPrint("GPU test: nothing at %p\n", (void *)seen); return; }
-            *place = from[12 + offset];
+static void giveCommandWith(uint32_t kind, const uint32_t *words, uint32_t count);
+
+// Nobody reads its log, traces and statistics, but rings must not get full.
+static void emptyRing(uint64_t seen) {
+    volatile uint32_t *state = hereOf(seen);
+    if (state[0] != state[STATE_WRITTEN]) state[0] = state[STATE_WRITTEN];
+}
+
+static void takeEvents(void) {
+    volatile uint32_t *state = hereOf(GPU_EVENTS_STATE);
+    while (state[0] != state[STATE_WRITTEN]) {
+        settle();
+        const uint32_t *event = hereOf(GPU_EVENTS_RING + state[0] * EVENT_BYTES);
+        if (event[0] == EventWantsMemory) giveCommandWith(CommandHasMemory, (uint32_t[]){ 1, event[2], event[1], event[3] }, 4);    // there is no more: it draws in parts
+        else if (event[0] != EventDone) {
+            kernelPrint("GPU: a drawing failed: event %u, %x %x %x\n", (unsigned)event[0], (unsigned)event[1], (unsigned)event[2], (unsigned)event[3]);
+            hasFailed = 1;
         }
-        from += 12 + count;
+        state[0] = (state[0] + 1) % RING_ITEMS;
     }
+    for (uint32_t index = 0; index < 6; index++) emptyRing(GPU_LOG_STATE + index * COMMAND_BYTES);
+    emptyRing(GPU_TRACE_STATE);
+    emptyRing(GPU_COUNTS_STATE);
+}
+
+// MARK: - Contexts: each has addresses of its own, and draws one picture after the other
+
+#define ENTRY_USUAL             (1ull << 55 | 1ull << 54 | 1u << 10 | 2u << 2 | 3)
+#define SEEN_WRITABLE           (ENTRY_USUAL | 1u << 6)                         // by the firmware
+#define SEEN_WORK               (ENTRY_USUAL | 1ull << 53 | 1u << 6)
+#define OWN_WRITABLE            (ENTRY_USUAL | 1ull << 53 | 1u << 11)           // by the graphics chip, in this context
+#define OWN_PROGRAMS            (OWN_WRITABLE | 1u << 6)
+
+#define KERNEL_PLACE(slot)      (0xFFFFFFA001000000ull + (slot) * 0x100000ull)
+#define WORK_PLACE(slot)        (0xFFFFFFA020000000ull + (slot) * 0x100000ull)
+#define TIMES_PLACE(slot)       (0xFFFFFFA071000000ull + (slot) * DEVICE_PAGE)
+#define OWN_PLACE               0x6000000000ull         // of what a drawing needs besides what the program has
+#define PIECES_PLACE            0x6100000000ull
+#define EMPTY_PLACE             0x6FFFFF8000ull
+#define PROGRAMS_PLACE          0x1100000000ull
+#define BLOCKS                  16u
+#define LISTS_BYTES             0x18000u
+#define JOB_PLACE               0xC000u         // in the first piece, after GpuRendererMemory
+#define JOB_BYTES               0x8000u
+_Static_assert(sizeof(GpuRendererMemory) <= JOB_PLACE, "there is room");
+#define PIECE_ALIGNMENT         0x8000u
+
+typedef struct {
+    uint64_t *low;
+    GpuRenderer renderer;
+    GpuRendererMemory *here;
+    uint8_t *kernel, *work, *times, *pieces;
+    uint32_t piecesOrder, clustersBytes, jobCount;
+    int hasPieces;
+} GpuContext;
+
+static int showBlock(GpuContext *context, uint64_t seen, const void *memory, uint32_t byteCount, uint64_t bits) { return showToGpu(context->low, seen, physicalAddress(memory), byteCount, bits); }
+
+static int openContext(GpuContext *context, uint32_t slot) {
+    uint32_t kernelBytes = JOB_PLACE + JOB_BYTES, ownBytes = LISTS_BYTES + BLOCKS * GPU_BLOCK_BYTES;
+    uint8_t *own = allocatePages(orderForBytes(ownBytes)), *empty = allocatePages(DEVICE_PAGE_ORDER);
+    *context = (GpuContext){ .low = allocatePages(DEVICE_PAGE_ORDER), .kernel = allocatePages(orderForBytes(kernelBytes)), .work = allocatePages(DEVICE_PAGE_ORDER), .times = allocatePages(DEVICE_PAGE_ORDER) };
+    if (!own || !empty || !context->low || !context->kernel || !context->work || !context->times) return 0;
+    context->here = (GpuRendererMemory *)context->kernel;
+    context->renderer = (GpuRenderer){ .context = 1 + slot, .slot = slot, .eventShapes = slot * 2, .eventPixels = slot * 2 + 1, .programs = PROGRAMS_PLACE,
+        .shapesStatistics = GPU_SHAPES_STATISTICS, .pixelsStatistics = GPU_PIXELS_STATISTICS };
+    if (!showBlock(context, KERNEL_PLACE(slot), context->kernel, kernelBytes, SEEN_WRITABLE) || !showBlock(context, WORK_PLACE(slot), context->work, DEVICE_PAGE, SEEN_WORK)
+        || !showBlock(context, TIMES_PLACE(slot), context->times, DEVICE_PAGE, SEEN_WRITABLE) || !showBlock(context, OWN_PLACE, own, ownBytes, OWN_WRITABLE)
+        || !showBlock(context, EMPTY_PLACE, empty, DEVICE_PAGE, OWN_WRITABLE)) return 0;
+    makeGpuRenderer(&context->renderer, context->here, KERNEL_PLACE(slot), (uint32_t *)own, OWN_PLACE, (uint32_t *)(own + GPU_PAGE_LIST_BYTES), OWN_PLACE + GPU_PAGE_LIST_BYTES, OWN_PLACE + LISTS_BYTES, BLOCKS);
     lockRoots();
-    roots[2 * JOB_CONTEXT] = physicalAddress(low) | (uint64_t)JOB_CONTEXT << 48 | 1;
-    roots[2 * JOB_CONTEXT + 1] = physicalAddress(highTable) | (uint64_t)JOB_CONTEXT << 48 | 1;
+    uint64_t identifier = (uint64_t)context->renderer.context << 48;
+    roots[2 * context->renderer.context] = physicalAddress(context->low) | identifier | 1;
+    roots[2 * context->renderer.context + 1] = physicalAddress(highTable) | identifier | 1;
     forgetTables();
     unlockRoots();
-    uint64_t started = readTimeBase();
-    for (uint32_t index = 0; index < sizeof jobSent / sizeof *jobSent; index++) {
-        volatile uint32_t *state = hereOf(jobSent[index].state);
-        uint32_t place = state[STATE_WRITTEN];
-        memcpy(hereOf(jobSent[index].ring + place * COMMAND_BYTES), jobSent[index].bytes, COMMAND_BYTES);
-        settle();
-        state[STATE_WRITTEN] = (place + 1) % RING_ITEMS;
-        settle();
-        sendLetter(PostBells, GPU_LETTER_BELL | jobSent[index].bell);
+    return 1;
+}
+
+// Memory for the parts of a drawing whose size depends on the picture's. It stays for the next.
+static int placePieces(GpuContext *context, const GpuPicture *picture, GpuJob *job) {
+    uint32_t place = 0, clusters = gpuClustersBytes(picture);
+    for (uint32_t piece = GpuPieceTiles; piece <= GPU_PIECES; piece++) {
+        uint32_t byteCount = piece == GPU_PIECES ? clusters : gpuPieceBytes(picture, piece);
+        uint64_t seen = byteCount ? PIECES_PLACE + place : 0;
+        if (piece == GPU_PIECES) context->renderer.clusters = seen; else job->seen[piece] = seen;
+        place = (place + byteCount + PIECE_ALIGNMENT - 1) & ~(PIECE_ALIGNMENT - 1);
     }
-    const volatile uint32_t *shapes = hereOf(jobStamps[0][0]), *pixels = hereOf(jobStamps[1][0]);
-    uint64_t limit = started + timeBaseFrequency();
-    while ((*shapes != jobStamps[0][1] || *pixels != jobStamps[1][1]) && readTimeBase() < limit && !hasFailed) takeLetters();
-    uint32_t microseconds = (uint32_t)((readTimeBase() - started) / (timeBaseFrequency() / 1000000));
-    uint64_t sum = 0xCBF29CE484222325ull;
-    for (uint32_t offset = 0; offset < JOB_COLOR_BYTES; offset += 4) sum = (sum ^ *(const uint32_t *)hereIn(low, JOB_COLOR + offset)) * 0x100000001B3ull;
-    kernelPrint("GPU test: stamps %x of %x and %x of %x after %u us\n", *shapes, (unsigned)jobStamps[0][1], *pixels, (unsigned)jobStamps[1][1], (unsigned)microseconds);
-    kernelPrint("GPU test: the triangle is %s\n", sum == JOB_WANTED ? "RIGHT, every pixel of it" : "WRONG");
+    uint32_t order = orderForBytes(place), isNew = !context->hasPieces || order > context->piecesOrder;
+    if (isNew) {
+        uint8_t *pieces = allocatePages(order);
+        if (!pieces || !showBlock(context, PIECES_PLACE, pieces, PAGE_SIZE << order, OWN_WRITABLE)) return 0;
+        forgetTables();
+        if (context->hasPieces) releasePages(context->pieces, context->piecesOrder);
+        context->pieces = pieces;
+        context->piecesOrder = order;
+        context->hasPieces = 1;
+    }
+    if (isNew || clusters != context->clustersBytes) memset(context->pieces + (context->renderer.clusters - PIECES_PLACE), 0, clusters);
+    context->clustersBytes = clusters;
+    job->here[GpuPieceSamplers] = context->pieces + (job->seen[GpuPieceSamplers] - PIECES_PLACE);
+    memset(job->here[GpuPieceSamplers], 0, gpuPieceBytes(picture, GpuPieceSamplers));
+    memset(context->pieces + (job->seen[GpuPieceTiles] - PIECES_PLACE), 0, gpuPieceBytes(picture, GpuPieceTiles));
+    memset(context->pieces + (job->seen[GpuPieceHeap] - PIECES_PLACE), 0, gpuPieceBytes(picture, GpuPieceHeap));
+    return 1;
+}
+
+static void addWork(GpuContext *context, uint32_t which, uint64_t work) {
+    volatile uint32_t *written = which == GpuShapes ? &context->here->shapesPointers.cpu_wptr : &context->here->pixelsPointers.cpu_wptr;
+    uint32_t place = *written;
+    context->here->rings[which][place] = work;
+    settle();
+    *written = (place + 1) % GPU_QUEUE_LENGTH;
+}
+
+static void runQueue(GpuContext *context, uint32_t which, int isNew) {
+    volatile uint32_t *state = hereOf(which == GpuShapes ? GPU_SHAPES_STATE : GPU_PIXELS_STATE);
+    uint32_t place = state[STATE_WRITTEN];
+    GpuRunCmdQueueMsg *message = hereOf((which == GpuShapes ? GPU_SHAPES_RING : GPU_PIXELS_RING) + place * COMMAND_BYTES);
+    *message = (GpuRunCmdQueueMsg){ .queue_type = which, .cmdqueue_addr = which == GpuShapes ? context->renderer.shapesQueue : context->renderer.pixelsQueue,
+        .head = which == GpuShapes ? context->here->shapesPointers.cpu_wptr : context->here->pixelsPointers.cpu_wptr,
+        .event_number = which == GpuShapes ? context->renderer.eventShapes : context->renderer.eventPixels, .new_queue = (uint32_t)isNew };
+    settle();
+    state[STATE_WRITTEN] = (place + 1) % RING_ITEMS;
+    settle();
+    sendLetter(PostBells, GPU_LETTER_BELL | (1u << 2 | which));
+}
+
+// Draws a picture and waits until it is there. 0 or an error; after an error the graphics chip is not used any more.
+#define DRAWING_MILLISECONDS 2000u
+static int drawPicture(GpuContext *context, const GpuPicture *picture) {
+    static const uint16_t places[] = { [GpuPieceDescription] = 0, [GpuPieceDescriptionMore] = 0x80, [GpuPieceWait] = 0x100, [GpuPieceBegin] = 0x180, [GpuPieceTimes] = 0x200, [GpuPiecePixelsSteps] = 0x1000, [GpuPieceShapesSteps] = 0x2000 };
+    uint32_t slot = context->renderer.slot;
+    GpuJob job = { .isFirst = context->jobCount == 0 };
+    if (!isRunning || hasFailed) return -X51ErrorDevice;
+    if (!placePieces(context, picture, &job)) return -X51ErrorOutOfMemory;
+    memset(context->kernel + JOB_PLACE, 0, JOB_BYTES);
+    memset(context->work, 0, DEVICE_PAGE);
+    for (uint32_t piece = 0; piece <= GpuPieceTimes; piece++) {
+        int isWork = piece == GpuPiecePixels || piece == GpuPieceShapes;
+        uint32_t offset = isWork ? (piece == GpuPieceShapes) * 0x1000u : places[piece];
+        job.here[piece] = isWork ? context->work + offset : context->kernel + JOB_PLACE + offset;
+        job.seen[piece] = isWork ? WORK_PLACE(slot) + offset : KERNEL_PLACE(slot) + JOB_PLACE + offset;
+    }
+    // This the graphics chip itself uses.
+    job.seen[GpuPieceDescriptionMore] = job.seen[GpuPieceHeap] + 0x400;
+    job.seen[GpuPieceUserTimes] = TIMES_PLACE(slot);
+    context->jobCount++;
+    job.shapesStamp = (GPU_SHAPES_STAMP | slot << 16) + context->jobCount * 0x100;
+    job.pixelsStamp = (GPU_PIXELS_STAMP | slot << 16) + context->jobCount * 0x100;
+    job.pixelsStampBefore = job.pixelsStamp - 0x100;
+    context->here->counter.count++;
+    context->here->eventCount += 2;
+    makeGpuJob(&job, &context->renderer, picture);
+    addWork(context, GpuPixels, job.seen[GpuPieceWait]);
+    addWork(context, GpuPixels, job.seen[GpuPiecePixels]);
+    if (job.isFirst) addWork(context, GpuShapes, job.seen[GpuPieceBegin]);
+    addWork(context, GpuShapes, job.seen[GpuPieceShapes]);
+    runQueue(context, GpuPixels, job.isFirst);
+    runQueue(context, GpuShapes, job.isFirst);
+
+    const volatile uint32_t *shapes = &context->here->shapesStamp, *pixels = &context->here->pixelsStamp;
+    uint64_t now = readTimeBase(), patience = now + timeBaseHertz / 2000, limit = now + ticksFromMilliseconds(DRAWING_MILLISECONDS);
+    while (*shapes != job.shapesStamp || *pixels != job.pixelsStamp) {
+        takeLetters();
+        takeEvents();
+        now = readTimeBase();
+        if (hasFailed || now > limit) {
+            kernelPrint("GPU: a drawing is not done: %x of %x, %x of %x\n", (unsigned)*shapes, (unsigned)job.shapesStamp, (unsigned)*pixels, (unsigned)job.pixelsStamp);
+            hasFailed = 1;
+            return -X51ErrorDevice;
+        }
+        if (now > patience) sleepMilliseconds(1);
+    }
+    settle();
+    takeEvents();
+    return 0;
+}
+
+// MARK: - A test (-DGPU_TEST): pictures whose programs and commands were made elsewhere, and what they have to look like
+
+#ifdef GPU_TEST
+#include "GpuTest.h"
+
+// Pixels lie in squares of 64, and in those in the order of their coordinates' bits by turns.
+static uint32_t placeOfPixel(uint32_t x, uint32_t y, uint32_t width) {
+    uint32_t place = 0;
+    for (uint32_t bit = 0; bit < 6; bit++) place |= (x >> bit & 1) << 2 * bit | (y >> bit & 1) << (2 * bit + 1);
+    return (y / 64 * ((width + 63) / 64) + x / 64) * 4096 + place;
+}
+
+static void testDrawing(void) {
+    static GpuContext contexts[sizeof tests / sizeof *tests];
+    for (uint32_t number = 0; number < sizeof tests / sizeof *tests; number++) {
+        const GpuPicture *picture = &tests[number].picture;
+        GpuContext *context = &contexts[number];
+        uint8_t *color = NULL;
+        if (!openContext(context, number)) { kernelPrint("GPU test %u: no memory\n", (unsigned)number); return; }
+        for (uint32_t index = 0; index < tests[number].bindCount; index++) {
+            uint64_t seen = tests[number].binds[index].seen;
+            uint32_t byteCount = tests[number].binds[index].byteCount;
+            uint8_t *memory = allocatePages(orderForBytes(byteCount));
+            if (!memory || !showBlock(context, seen, memory, byteCount, seen >> 32 == PROGRAMS_PLACE >> 32 ? OWN_PROGRAMS : OWN_WRITABLE)) { kernelPrint("GPU test %u: no memory\n", (unsigned)number); return; }
+            if (seen == picture->color) color = memory;
+        }
+        for (const uint8_t *from = tests[number].bytes; from < tests[number].bytes + tests[number].byteCount;) {
+            uint64_t seen;
+            uint16_t count;
+            memcpy(&seen, from, 8);
+            memcpy(&count, from + 8, 2);
+            for (uint32_t offset = 0; offset < count; offset++) *(uint8_t *)hereIn(context->low, seen + offset) = from[10 + offset];
+            from += 10 + count;
+        }
+        forgetTables();
+        for (uint32_t round = 1; round <= 3; round++) {
+            memset(color, 0xEE, (uint32_t)picture->colorBytes);
+            uint64_t started = readTimeBase();
+            int status = drawPicture(context, picture);
+            uint32_t microseconds = (uint32_t)((readTimeBase() - started) / (timeBaseHertz / 1000000));
+            uint64_t sum = 0xCBF29CE484222325ull;
+            for (uint32_t y = 0; y < picture->height; y++) for (uint32_t x = 0; x < picture->width; x++) sum = (sum ^ ((const uint32_t *)color)[placeOfPixel(x, y, picture->width)]) * 0x100000001B3ull;
+            kernelPrint("GPU test %u, drawing %u: %u x %u, %s, %u us\n", (unsigned)number, (unsigned)round, (unsigned)picture->width, (unsigned)picture->height,
+                        status < 0 ? "FAILED" : sum == tests[number].wanted ? "every pixel right" : "WRONG", (unsigned)microseconds);
+            if (status < 0) return;
+        }
+    }
 }
 #else
-static void drawTriangle(void) {}
+static void testDrawing(void) { (void)openContext; (void)drawPicture; }     // until programs can ask for it
 #endif
 
 static void runGpu(void) {
     uint32_t started = uptimeMilliseconds();
     isRunning = startFirmware();
     if (isRunning) kernelPrint("GPU: its firmware runs, started in %u ms\n", (unsigned)(uptimeMilliseconds() - started));
-    if (isRunning) drawTriangle();
-    while (isRunning && !hasFailed) { takeLetters(); sleepMilliseconds(10); }
+    if (isRunning) testDrawing();
+    while (isRunning && !hasFailed) { takeLetters(); takeEvents(); sleepMilliseconds(10); }
     endKernelProcess();
 }
 
