@@ -18,7 +18,7 @@ typedef struct { float x, y, z, s, t, q, fog; uint8_t color[4]; } Corner;
 // what alpha it is about, whether alpha has its highest bit, whether there is fog; blend: how often the color counts for each alpha and besides, whether that
 // alpha is a given one, and which; alphas: what goes out as alpha, and which alpha the texture has.
 typedef struct { float screen[4], size[4], ends[4], fog[4], way[4], tests[4], blend[4], alphas[4], wraps[4]; } Frame;
-typedef struct { uint32_t at, width, height, mark; int isThere; F3Texture color; uint32_t format, seen[GS_PAGES]; } Aim;        // a picture that is drawn into; seen: which version of a page is in it
+typedef struct { uint32_t at, width, height, mark; int isThere; F3Texture color; uint32_t format, seen[GS_PAGES], alphas; } Aim;        // a picture that is drawn into; seen: which version of a page is in it; alphas: one more with each change of its alpha
 typedef struct { uint32_t at, width, height, mark; int isThere; F3Texture name; } Depth;
 typedef struct { uint64_t tex0, alpha, content; uint32_t table, sum, mark; F3Texture name; } Kept;     // sum: of the versions of its pages; content: of what is in it
 typedef struct { uint8_t program, isSmooth, isRepeated, test, writesDepth, blends, source, aim, equation, leaves; } How;
@@ -31,7 +31,7 @@ struct GsDraw {
     F3State patchState;
     F3Texture patches;
     uint32_t nextPatch, *patchTexels;
-    F3Program programs[4], showing;                 // 1: with a texture, 2: some pixels are left out
+    F3Program programs[8], showing;                 // 1: with a texture, 2: some pixels are left out, 4: it depends on the alpha that is there
     F3State showings[2], loading;
     F3Buffer whole;
     struct { How how; F3State name; } states[MOST_STATES];
@@ -43,6 +43,7 @@ struct GsDraw {
     Kept textures[MOST_TEXTURES];
     int textureCount;
     F3Texture copy; uint32_t copyWidth, copyHeight; // of a picture that is drawn into while it is looked at
+    F3Texture under; uint32_t underWidth, underHeight, underAlphas; int underAim;       // of one whose alpha says where may be drawn, as it was at that count of changes
     uint32_t mark;
     int times;
     volatile int wantedWidth, wantedHeight, wantedScale, isOriginal;
@@ -65,9 +66,12 @@ static const char blockText[] = "layout(std140) uniform Frame { vec4 screen; vec
 static const char cornerText[] = "layout(location = 0) in vec3 place; layout(location = 1) in vec4 look; layout(location = 2) in vec4 color;\n"
     "out vec4 c; out vec4 at;\n"
     "void main() { c = color * 255.0; at = look; gl_Position = vec4((place.xy + screen.zw) * screen.xy - 1.0, place.z * 2.0 - 1.0, 1.0); }\n";
-static const char pixelText[] = "#if HAS_TEXTURE\nuniform sampler2D picture;\n#endif\nin vec4 c; in vec4 at; out vec4 o;\n"
+// wraps.z: which alpha there has to be already, with its highest bit or without; 2: any. blend.z: 2: that alpha is what is blended with. The GPU's own
+// blending cannot do that: 128 is all of it here.
+static const char pixelText[] = "#if HAS_TEXTURE\nuniform sampler2D picture;\n#endif\n#if HAS_UNDER\nuniform sampler2D under;\n#endif\nin vec4 c; in vec4 at; out vec4 o;\n"
     "float turn(float v, float how, float least, float most) { return how < 1.5 ? v : how < 2.5 ? clamp(v, least + 0.5, most + 0.5) : mod(v, least + 1.0) + most; }\n"
     "void main() { vec4 r = floor(c + 0.01);\n"
+    "#if HAS_UNDER\n    float there = texelFetch(under, ivec2(gl_FragCoord.xy), 0).a * 255.0 / 128.0; if (wraps.z < 1.5 && (there > 0.999) != (wraps.z > 0.5)) discard;\n#endif\n"
     "#if HAS_TEXTURE\n"
     "    vec2 p = way.z > 0.5 ? at.xy : at.xy / at.z * size.zw; p += way.w; p = vec2(turn(p.x, wraps.x, ends.x, ends.z), turn(p.y, wraps.y, ends.y, ends.w));\n"
     "    vec4 t = texture(picture, p * size.xy) * 255.0;\n"
@@ -81,6 +85,7 @@ static const char pixelText[] = "#if HAS_TEXTURE\nuniform sampler2D picture;\n#e
     "    float f = tests.x, l = tests.y; bool good = f < 0.5 ? false : f < 1.5 ? true : f < 2.5 ? r.a < l : f < 3.5 ? r.a <= l : f < 4.5 ? r.a == l : f < 5.5 ? r.a >= l : f < 6.5 ? r.a > l : r.a != l;\n"
     "    if (!good) discard;\n#endif\n"
     "    float alpha = blend.z > 0.5 ? blend.w : r.a / 128.0;\n"
+    "#if HAS_UNDER\n    if (blend.z > 1.5) alpha = there;\n#endif\n"
     "    if (tests.z > 0.5 && r.a < 128.0) r.a += 128.0;\n"
     "    vec3 out_ = r.rgb / 255.0 * abs(blend.x * alpha + blend.y); if (alphas.x > 1.5) out_ = vec3(alpha);\n"
     "    o = vec4(min(out_, vec3(1.0)), alphas.x > 0.5 ? min(alpha, 1.0) : r.a / 255.0); }\n";
@@ -93,8 +98,8 @@ static const char showText[] = "#version 300 es\nprecision highp float; uniform 
 
 static F3Program makeProgram(GsDraw *drawer, int kind, char *problem, size_t room) {
     static char texts[2][4000];
-    for (int side = 0; side < 2; side++) snprintf(texts[side], sizeof texts[side], "#version 300 es\nprecision highp float;\n#define HAS_TEXTURE %d\n#define HAS_TEST %d\n%s%s", kind & 1, kind >> 1, blockText, side ? pixelText : cornerText);
-    return f3MakeProgram(drawer->space, &(F3ProgramDescription){ .corners = texts[0], .pixels = texts[1], .blocks = { "Frame" }, .textures = { kind & 1 ? "picture" : NULL } }, problem, room);
+    for (int side = 0; side < 2; side++) snprintf(texts[side], sizeof texts[side], "#version 300 es\nprecision highp float;\n#define HAS_TEXTURE %d\n#define HAS_TEST %d\n#define HAS_UNDER %d\n%s%s", kind & 1, kind >> 1 & 1, kind >> 2, blockText, side ? pixelText : cornerText);
+    return f3MakeProgram(drawer->space, &(F3ProgramDescription){ .corners = texts[0], .pixels = texts[1], .blocks = { "Frame" }, .textures = { kind & 1 ? "picture" : kind & 4 ? "under" : NULL, (kind & 5) == 5 ? "under" : NULL } }, problem, room);
 }
 static F3State stateFor(GsDraw *drawer, const How *how) {
     for (int index = 0; index < drawer->stateCount; index++) if (!memcmp(&drawer->states[index].how, how, sizeof *how)) return drawer->states[index].name;
@@ -200,6 +205,7 @@ static void putPatches(GsDraw *drawer, int number, const uint32_t (*places)[2], 
     }
     if (corners) f3Draw(drawer->space, &(F3Draw){ .state = drawer->patchState, .streams = { F3StreamBuffer }, .first = first, .count = corners, .textures = { drawer->patches }, .blocks = { (const float[12]){ [8] = 2 } } });
     drawer->nextPatch += count;
+    drawer->aims[number].alphas++;
     drawer->report.loaded += count;
 }
 // The pages that this area is in are as in the memory, where that is newer.
@@ -236,6 +242,7 @@ static int aimFor(GsDraw *drawer, uint32_t at, uint32_t width, uint32_t format, 
         aim->at = at; aim->width = width; aim->format = format; aim->height = height; aim->isThere = 1;
         aim->color = f3MakeTexture(drawer->space, &(F3TextureDescription){ .width = (int)width * 64 * drawer->times, .height = (int)height * drawer->times, .format = F3Bytes });
         for (uint32_t page = 0; page < GS_PAGES; page++) aim->seen[page] = drawer->gs->versions[page] - 1;
+        aim->alphas++;
     }
     drawer->aims[number].mark = ++drawer->mark;
     if (format < 2) drawer->aims[number].format = drawer->aims[number].format == Ct32 ? Ct32 : format;
@@ -336,23 +343,23 @@ static Seen textureFor(GsDraw *drawer, uint64_t tex0, uint32_t width, uint32_t h
 // MARK: - Drawing
 
 // Of (A - B) * C + D: what the shader gives, and what the GPU does with it. A second time is needed if the picture's alpha is another than that.
+static int asksPicture(uint64_t alpha, uint32_t format) { return BITS(alpha, 4, 2) == 1 && BITS(alpha, 0, 2) != BITS(alpha, 2, 2) && format != Ct24; }        // whether the picture's own alpha is asked for
 static void setBlending(GsDraw *drawer, How *how, Frame *frame, uint32_t format, int *needsAlpha) {
     uint64_t alpha = drawer->context.alpha;
     uint32_t a = BITS(alpha, 0, 2), b = BITS(alpha, 2, 2), c = BITS(alpha, 4, 2), d = BITS(alpha, 6, 2);
-    int color = (a == 0) - (b == 0), more = d == 0, there = (a == 1) - (b == 1), rest = d == 1, isPictures = c == 1 && format != Ct24;
+    int color = (a == 0) - (b == 0), more = d == 0, there = (a == 1) - (b == 1), rest = d == 1, isPictures = asksPicture(alpha, format);
     how->blends = 1;
     frame->blend[0] = (float)color; frame->blend[1] = (float)more;
-    frame->blend[2] = c != 0; frame->blend[3] = c == 1 ? 1 : (float)BITS(alpha, 32, 8) / 128;
+    frame->blend[2] = isPictures ? 2 : c != 0; frame->blend[3] = c == 1 ? 1 : (float)BITS(alpha, 32, 8) / 128;
     how->source = F3One; how->equation = F3Add;
     if (color < 0 && !more) how->equation = F3SubtractReversed;
     int usesAlpha = 0;
     if (!there) how->aim = rest ? F3One : F3Zero;
-    else if (there < 0 && rest) { how->aim = isPictures ? F3OtherAimAlpha : F3OtherSourceAlpha; usesAlpha = 1; }
-    else if (there < 0) { how->aim = isPictures ? F3AimAlpha : F3SourceAlpha; how->equation = F3Subtract; usesAlpha = 1; }
-    else if (!rest) { how->aim = isPictures ? F3AimAlpha : F3SourceAlpha; usesAlpha = 1; }
+    else if (there < 0 && rest) { how->aim = F3OtherSourceAlpha; usesAlpha = 1; }
+    else if (there < 0) { how->aim = F3SourceAlpha; how->equation = F3Subtract; usesAlpha = 1; }
+    else if (!rest) { how->aim = F3SourceAlpha; usesAlpha = 1; }
     else { how->aim = F3One; if (!color && !more) { how->source = F3AimColor; frame->alphas[0] = 2; } else drawer->report.inexact++; }
-    if (isPictures && color) { how->source = F3AimAlpha; frame->blend[0] = (float)color * 2; drawer->report.inexact++; }
-    if (usesAlpha && !isPictures) frame->alphas[0] = 1;
+    if (usesAlpha) frame->alphas[0] = 1;
     *needsAlpha = frame->alphas[0] != 0 && !(how->leaves & 8);
 }
 static void flush(GsDraw *drawer) {
@@ -406,6 +413,22 @@ static void flush(GsDraw *drawer) {
         if (drawer->wholes[page] != aimed) { memset(drawer->owners[page], aimed, GS_BLOCKS); drawer->wholes[page] = (int8_t)aimed; }
     }
 
+    // Where may be drawn, for all of them at once: what they write into alpha themselves counts for the next ones.
+    int asksUnder = (test >> 14 & 1 && format != Ct24) || (drawer->mode >> 6 & 1 && asksPicture(now->alpha, format));
+    if (asksUnder) {
+        if (drawer->underWidth != aim->width || drawer->underHeight != aim->height) {
+            if (drawer->under) f3ForgetTexture(drawer->space, drawer->under);
+            drawer->under = f3MakeTexture(drawer->space, &(F3TextureDescription){ .width = (int)aim->width * 64 * drawer->times, .height = (int)aim->height * drawer->times, .format = F3Bytes });
+            drawer->underWidth = aim->width; drawer->underHeight = aim->height; drawer->underAim = -1;
+        }
+        if (drawer->underAim != aimed || drawer->underAlphas != aim->alphas) {
+            f3Target(drawer->space, &(F3Target){ .color = drawer->under });
+            f3Draw(drawer->space, &(F3Draw){ .state = drawer->loading, .streams = { drawer->whole }, .count = 6, .textures = { aim->color }, .blocks = { (const float[12]){ -1, -1, 2, 2, 0, 0, 1, 1, 2, 0, 0, 0 } } });
+            drawer->underAim = aimed; drawer->underAlphas = aim->alphas;
+        }
+        how.program |= 4;
+        frame.wraps[2] = test >> 14 & 1 ? (float)(test >> 15 & 1) : 2;
+    }
     int isNew, times = drawer->times;
     F3Texture depth = depthFor(drawer, BITS(now->depth, 0, 9) * 32, aim, &isNew);
     f3Target(drawer->space, &(F3Target){ .color = aim->color, .depthTexture = depth, .clears = isNew ? F3ClearDepth : 0, .depth = 0 });
@@ -422,12 +445,12 @@ static void flush(GsDraw *drawer) {
     static const uint8_t depthTests[4] = { F3Never, F3Always, F3GreaterEqual, F3Greater };
     how.test = test >> 16 & 1 ? depthTests[BITS(test, 17, 2)] : F3Always;
     how.writesDepth = test >> 16 & 1 && !(now->depth >> 32 & 1);
-    if (test >> 14 & 1 && format != Ct24) drawer->report.inexact++;
+    if (!(how.leaves & 8)) { aim->alphas++; if (asksUnder && count > 6) drawer->report.inexact++; }
     int needsAlpha = 0;
     frame.blend[1] = 1; frame.blend[2] = 1;
     if (drawer->mode >> 6 & 1) setBlending(drawer, &how, &frame, format, &needsAlpha);
 
-    F3Draw draw = { .streams = { F3StreamBuffer }, .first = first, .count = count, .textures = { picture }, .blocks = { &frame }, .area = { (int)left * times, (int)top * times, (int)right * times, (int)bottom * times } };
+    F3Draw draw = { .streams = { F3StreamBuffer }, .first = first, .count = count, .textures = { picture ? picture : asksUnder ? drawer->under : 0, picture && asksUnder ? drawer->under : 0 }, .blocks = { &frame }, .area = { (int)left * times, (int)top * times, (int)right * times, (int)bottom * times } };
     uint32_t condition = test & 1 ? BITS(test, 1, 3) : 1, fails = BITS(test, 12, 2);
     // Those that fail the alpha test may still leave something: they come in a second round, with the opposite test.
     for (int round = 0; round < 2; round++) {
@@ -532,7 +555,8 @@ static void setSize(GsDraw *drawer) {
     for (int number = 0; number < MOST_AIMS; number++) if (drawer->aims[number].isThere) forgetAim(drawer, number);
     for (int number = 0; number < MOST_DEPTHS; number++) if (drawer->depths[number].isThere) { f3ForgetTexture(drawer->space, drawer->depths[number].name); drawer->depths[number].isThere = 0; }
     if (drawer->copy) f3ForgetTexture(drawer->space, drawer->copy);
-    drawer->copy = 0; drawer->copyWidth = drawer->copyHeight = 0;
+    if (drawer->under) f3ForgetTexture(drawer->space, drawer->under);
+    drawer->copy = drawer->under = 0; drawer->copyWidth = drawer->copyHeight = drawer->underWidth = drawer->underHeight = 0;
     drawer->times = times;
 }
 static void show(Gs *gs, void *context) {
@@ -583,7 +607,7 @@ GsDraw *gsDrawOpen(Gs *gs, int width, int height, int scale, char *problem, size
     memset(drawer->owners, -1, sizeof drawer->owners); memset(drawer->wholes, -1, sizeof drawer->wholes);
     drawer->space = f3Open(width, height, scale, 0);
     if (!drawer->space) { snprintf(problem, room, "This computer has no GPU that X51 knows."); gsDrawClose(drawer); return NULL; }
-    for (int kind = 0; kind < 4; kind++) if (!(drawer->programs[kind] = makeProgram(drawer, kind, problem, room))) { gsDrawClose(drawer); return NULL; }
+    for (int kind = 0; kind < 8; kind++) if (!(drawer->programs[kind] = makeProgram(drawer, kind, problem, room))) { gsDrawClose(drawer); return NULL; }
     drawer->showing = f3MakeProgram(drawer->space, &(F3ProgramDescription){ .corners = wholeText, .pixels = showText, .blocks = { "Part" }, .textures = { "picture" } }, problem, room);
     if (drawer->showing) drawer->patching = f3MakeProgram(drawer->space, &(F3ProgramDescription){ .corners = patchText, .pixels = showText, .blocks = { "Part" }, .textures = { "picture" } }, problem, room);
     if (!drawer->patching) { gsDrawClose(drawer); return NULL; }

@@ -165,6 +165,8 @@ static void setWhole(Vu *vu, uint32_t number, uint32_t value) {
     vu->changed = (int)number; vu->before = vu->i[number]; vu->changedAt = vu->cycle;
     vu->i[number] = (uint16_t)value;
 }
+// The same from memory or from flags: a jump behind that sees it, as it does not come out of a calculation.
+static void setKnown(Vu *vu, uint32_t number, uint32_t value) { setWhole(vu, number, value); vu->changed = -1; }
 static void loadParts(Vu *vu, uint32_t code, uint32_t place) { const Quad from = *placeOf(vu, place); if (FT) EACH_PART vu->f[FT].w[n] = from.w[n]; }
 static void storeParts(Vu *vu, uint32_t code, uint32_t place) { Quad *to = placeOf(vu, place); EACH_PART to->w[n] = vu->f[FS].w[n]; }
 static uint32_t loadWhole(Vu *vu, uint32_t code, uint32_t place) { const Quad *from = placeOf(vu, place); EACH_PART return from->h[n * 2]; return 0; }
@@ -219,7 +221,7 @@ static int special(Vu *vu, uint32_t code, uint32_t number) {
     case 0x3B: return 1;
     case 0x3C: setWhole(vu, IT, vu->f[FS].h[FROM * 2]); return 1;
     case 0x3D: if (FT) EACH_PART vu->f[FT].sw[n] = (int16_t)vu->i[IS]; return 1;
-    case 0x3E: setWhole(vu, IT, loadWhole(vu, code, vu->i[IS])); return 1;
+    case 0x3E: setKnown(vu, IT, loadWhole(vu, code, vu->i[IS])); return 1;
     case 0x3F: storeWhole(vu, code, vu->i[IS]); return 1;
     case 0x40: vu->random = 0x3F800000 | ((vu->random << 1 | ((vu->random >> 4 ^ vu->random >> 22) & 1)) & 0x7FFFFF); if (FT) EACH_PART vu->f[FT].w[n] = vu->random; return 1;
     case 0x41: if (FT) EACH_PART vu->f[FT].w[n] = vu->random; return 1;
@@ -265,22 +267,22 @@ static int lower(Vu *vu, uint32_t code, uint32_t at) {
     switch (code >> 25) {
     case 0x00: loadParts(vu, code, (uint32_t)(vu->i[IS] + offset) & 0xFFFF); return 1;
     case 0x01: storeParts(vu, code, (uint32_t)(vu->i[IT] + offset) & 0xFFFF); return 1;
-    case 0x04: setWhole(vu, IT, loadWhole(vu, code, (uint32_t)(vu->i[IS] + offset) & 0xFFFF)); return 1;
+    case 0x04: setKnown(vu, IT, loadWhole(vu, code, (uint32_t)(vu->i[IS] + offset) & 0xFFFF)); return 1;
     case 0x05: storeWhole(vu, code, (uint32_t)(vu->i[IS] + offset) & 0xFFFF); return 1;
     case 0x08: setWhole(vu, IT, vu->i[IS] + long15); return 1;
     case 0x09: setWhole(vu, IT, vu->i[IS] - long15); return 1;
-    case 0x10: setWhole(vu, 1, vu->seenClip == (code & 0xFFFFFF)); return 1;
+    case 0x10: setKnown(vu, 1, vu->seenClip == (code & 0xFFFFFF)); return 1;
     case 0x11: vu->clip = vu->seenClip = code & 0xFFFFFF; vu->laterCount = 0; return 1;
-    case 0x12: setWhole(vu, 1, (vu->seenClip & code & 0xFFFFFF) != 0); return 1;
-    case 0x13: setWhole(vu, 1, ((vu->seenClip | code) & 0xFFFFFF) == 0xFFFFFF); return 1;
-    case 0x14: setWhole(vu, IT, vu->seenStatus == flags12); return 1;
+    case 0x12: setKnown(vu, 1, (vu->seenClip & code & 0xFFFFFF) != 0); return 1;
+    case 0x13: setKnown(vu, 1, ((vu->seenClip | code) & 0xFFFFFF) == 0xFFFFFF); return 1;
+    case 0x14: setKnown(vu, IT, vu->seenStatus == flags12); return 1;
     case 0x15: vu->status = (vu->status & 0x3F) | (flags12 & 0xFC0); vu->seenStatus = (vu->seenStatus & 0x3F) | (flags12 & 0xFC0); return 1;
-    case 0x16: setWhole(vu, IT, vu->seenStatus & flags12); return 1;
-    case 0x17: setWhole(vu, IT, vu->seenStatus | flags12); return 1;
-    case 0x18: setWhole(vu, IT, vu->seenMac == vu->i[IS]); return 1;
-    case 0x1A: setWhole(vu, IT, vu->seenMac & vu->i[IS]); return 1;
-    case 0x1B: setWhole(vu, IT, vu->seenMac | vu->i[IS]); return 1;
-    case 0x1C: setWhole(vu, IT, vu->seenClip & 0xFFF); return 1;
+    case 0x16: setKnown(vu, IT, vu->seenStatus & flags12); return 1;
+    case 0x17: setKnown(vu, IT, vu->seenStatus | flags12); return 1;
+    case 0x18: setKnown(vu, IT, vu->seenMac == vu->i[IS]); return 1;
+    case 0x1A: setKnown(vu, IT, vu->seenMac & vu->i[IS]); return 1;
+    case 0x1B: setKnown(vu, IT, vu->seenMac | vu->i[IS]); return 1;
+    case 0x1C: setKnown(vu, IT, vu->seenClip & 0xFFF); return 1;
     case 0x20: branch(vu, next); return 1;
     case 0x21: setWhole(vu, IT, at / 8 + 2); branch(vu, next); return 1;
     case 0x24: branch(vu, asked(vu, IS) * 8u); return 1;
