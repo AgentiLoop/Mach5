@@ -14,7 +14,9 @@
 #define AGX_PROGRAMS 0x1100000000ull        // 4 GB that programs for the chip have to be in; commands count their addresses from here
 #define AGX_START 0x10000000ull             // memory can be shown from here
 #define AGX_END 0x6000000000ull             // to here
-#define AGX_AIM 0x6200000000ull             // where AgxDraw has a window's memory
+#define AGX_AIM 0x6200000000ull             // where a drawing has a window's memory: here, or up to three times AGX_AIM_STEP further on
+#define AGX_AIM_STEP 0x10000000ull
+#define AGX_AIMS 4u
 #define AGX_LARGEST 16384u                  // pixels each way
 
 // What is drawn: commands and programs, and pictures. Addresses are the chip's.
@@ -29,9 +31,11 @@ typedef struct {
     uint32_t stencilClear, shapeSettings, sampleSettings;
 } GpuPicture;
 
-enum AgxOrderKind { AgxShow = 0x41475831, AgxHide, AgxDraw };
+// AgxDrawLater does not wait: drawings are done one after the other, each when the one before is there. AgxAwait waits until no more
+// than `byteCount` of those given last are left.
+enum AgxOrderKind { AgxShow = 0x41475831, AgxHide, AgxDraw, AgxDrawLater, AgxAwait };
 typedef struct {
-    uint32_t kind, byteCount;       // AgxShow: whole pages of a share, from its beginning. AgxDraw: the same of one that is at AGX_AIM for this drawing alone, or 0
+    uint32_t kind, byteCount;       // AgxShow: whole pages of a share, from its beginning. AgxDraw: the same of one that is at `address`, one of the AGX_AIMs, for this drawing alone, or 0
     uint64_t memory, address;       // AgxShow, AgxDraw: where the program has it. AgxShow: where the chip is to; AgxHide: `address`, as it was shown
     GpuPicture picture;             // AgxDraw
 } AgxOrder;

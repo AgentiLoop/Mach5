@@ -1,7 +1,8 @@
 // Facet's commands (Facet.h), which GlCard.c writes, for the graphics chip of Apple's M1: this program makes what the chip
 // reads, and the kernel's driver (Shared/AgxGpu.h) has it drawn. What is drawn into the same pictures is one pass, which is
-// only run when somebody wants to see what it made, or when there is no room for more of it. The driver waits until a
-// pass is done, and the chip looks into the processor's caches: so between passes all memory here is simply as it is.
+// only run when somebody wants to see what it made, or when there is no room for more of it. The chip looks into the
+// processor's caches, but it may still be at some passes while this program makes the next: what they look at and draw in
+// is left alone until they are done (awaitPass).
 //
 // Rows of pictures begin at the bottom, as WebGL has them. Pictures of several samples have only one here.
 #include <errno.h>
@@ -33,10 +34,12 @@ static uint8_t *work;                   // the commands, and what belongs to the
 static const CardHost *ownHost;
 static Slab slabs[SLABS];
 static uint64_t nextSeen[2] = { DATA_START, PROGRAMS_START };
-static Block *leaving;                  // what the pass that is open may still look at
+typedef struct { Block block; int number; } Leaving;    // number: of the last pass then
+static Leaving *leaving;                // what passes may still look at
 static int leavingCount, leavingRoom;
-static struct { int isOpen, number; } passState;
+static struct { int isOpen, number, done; } passState;     // number: of the one that is open, or was last. All up to `done` are done, as far as is known
 
+static int awaitAll(void);
 static int give(const AgxOrder *order) { return !hasFailed && write(file, order, sizeof *order) == sizeof *order; }
 
 static Slab *makeSlab(uint32_t byteCount, int isPrograms) {
@@ -69,12 +72,17 @@ static Block takeFrom(Slab *slab, uint32_t byteCount, uint32_t step) {
     }
     return (Block){ .here = NULL };
 }
-static Block takeBlock(uint32_t byteCount, uint32_t step, int isPrograms) {
+static Block findBlock(uint32_t byteCount, uint32_t step, int isPrograms) {
     if (!byteCount || byteCount > 1u << 30) return (Block){ .here = NULL };
     for (int index = 0; index < SLABS; index++) if (slabs[index].here && slabs[index].isPrograms == isPrograms) { Block block = takeFrom(&slabs[index], byteCount, step); if (block.here) return block; }
     Slab *slab = makeSlab(byteCount > SLAB_BYTES - AGX_PAGE ? byteCount : SLAB_BYTES - AGX_PAGE, isPrograms);
     if (!slab && byteCount < SLAB_BYTES - AGX_PAGE) slab = makeSlab(byteCount, isPrograms);
     return slab ? takeFrom(slab, byteCount, step) : (Block){ .here = NULL };
+}
+static Block takeBlock(uint32_t byteCount, uint32_t step, int isPrograms) {
+    Block block = findBlock(byteCount, step, isPrograms);
+    if (!block.here && leavingCount && awaitAll()) block = findBlock(byteCount, step, isPrograms);
+    return block;
 }
 static void freeBlock(Block block) {
     Slab *slab = &slabs[block.slab];
@@ -88,25 +96,38 @@ static void freeBlock(Block block) {
     *slab = (Slab){ .here = NULL };
 }
 static void giveBlock(Block *block) {
-    if (block->here && !passState.isOpen) freeBlock(*block);
+    if (block->here && !passState.isOpen && passState.done == passState.number) freeBlock(*block);
     else if (block->here) {
         if (leavingCount == leavingRoom) {
             int room = leavingRoom ? leavingRoom * 2 : 64;
-            Block *grown = realloc(leaving, (size_t)room * sizeof *grown);
+            Leaving *grown = realloc(leaving, (size_t)room * sizeof *grown);
             if (!grown) return;         // then it stays
             leaving = grown;
             leavingRoom = room;
         }
-        leaving[leavingCount++] = *block;
+        leaving[leavingCount++] = (Leaving){ *block, passState.number };
     }
     *block = (Block){ .here = NULL };
 }
+
+// Until that pass is done, and those before it. The one that is open is not run by this.
+static int awaitPass(int number) {
+    int given = passState.number - passState.isOpen, count = 0;
+    if (number > given) number = given;
+    if (number <= passState.done) return !hasFailed;
+    if (!give(&(AgxOrder){ .kind = AgxAwait, .byteCount = (uint32_t)(given - number) })) { hasFailed = 1; return 0; }
+    passState.done = number;
+    for (int index = 0; index < leavingCount; index++) if (leaving[index].number <= number) freeBlock(leaving[index].block); else leaving[count++] = leaving[index];
+    leavingCount = count;
+    return 1;
+}
+static int awaitAll(void) { return awaitPass(passState.number); }
 
 // MARK: - What there is
 
 typedef struct {
     uint32_t name, format;
-    int shape, width, height, depth, levels, samples, slices, usedIn;       // samples: as many as were asked for; slices: or how deep it is; usedIn: the number of the last pass that looks at it
+    int shape, width, height, depth, levels, samples, slices, usedIn, drawnIn;       // drawnIn: the number of the last pass that draws in it. samples: as many as were asked for; slices: or how deep it is; usedIn: the number of the last pass that looks at it
     AgxLayout layout, stencilLayout;
     Block block, stencils;
 } Texture;
@@ -166,7 +187,8 @@ static int clearCount;
 #define DATA_BYTES (12u << 20)
 #define PROGRAMS_BYTES (4u << 20)
 #define CUTS 4096                       // different areas, and ways to move depths, in one pass
-static Block listBlock, dataBlock, programsBlock;
+#define SETS 3                          // passes that can be made or under way at the same time
+static struct { Block list, data, programs; int number; } sets[SETS], *set = sets;     // number: of the pass that had it last
 static uint32_t *listEnd;
 static AgxPiece data, programs;
 static uint32_t (*cuts)[4], (*biases)[3];
@@ -197,8 +219,9 @@ static int prepareTile(const AgxCode *code, int isEnd, uint64_t textures, uint64
     return seen != 0;
 }
 
+static uint64_t aimAddress;             // where the window is in the pass that shows a canvas
 static int runPass(void) {
-    AgxOrder order = { .kind = AgxDraw, .picture = { .width = (uint32_t)pass.width, .height = (uint32_t)pass.height, .commands = listBlock.seen, .scissors = cutsSeen, .depthBiases = biasesSeen, .shapeSettings = 0x202, .sampleSettings = 0x88 } };
+    AgxOrder order = { .kind = AgxDrawLater, .picture = { .width = (uint32_t)pass.width, .height = (uint32_t)pass.height, .commands = set->list.seen, .scissors = cutsSeen, .depthBiases = biasesSeen, .shapeSettings = 0x202, .sampleSettings = 0x88 } };
     GpuPicture *picture = &order.picture;
     uint64_t seen[4], *looks = takeAgx(&data, FACET_COLORS * 24, 64, &seen[0]), *all = takeAgx(&data, FACET_COLORS * 24, 64, &seen[1]), *aims = takeAgx(&data, FACET_COLORS * 24, 64, &seen[2]), *samplers = takeAgx(&data, (FACET_COLORS + 1) * 8, 64, &seen[3]);
     uint32_t loads = 0, there = 0;
@@ -237,21 +260,17 @@ static int runPass(void) {
     }
     picture->mergeX = bitsOf(1.732051f / (float)pass.width);
     picture->mergeY = bitsOf(1.732051f / (float)pass.height);
-    if (pass.targets.colors[0].name == OWN_NAME + OwnWindow) { order.memory = (uint64_t)(uintptr_t)ownHost->aim; order.byteCount = ((uint32_t)ownHost->aimBytes + AGX_PAGE - 1) & ~(AGX_PAGE - 1); }
+    if (pass.targets.colors[0].name == OWN_NAME + OwnWindow) { order.memory = (uint64_t)(uintptr_t)ownHost->aim; order.address = aimAddress; order.byteCount = ((uint32_t)ownHost->aimBytes + AGX_PAGE - 1) & ~(AGX_PAGE - 1); }
     endAgxList(listEnd);
     return isRight && give(&order);
 }
 
-static void leavePass(void) {
-    passState.isOpen = 0;
-    for (int index = 0; index < leavingCount; index++) freeBlock(leaving[index]);
-    leavingCount = 0;
-}
+static void leavePass(void) { passState.isOpen = 0; passState.number--; }        // it was never run: the next has its number
 static int endPass(void) {
     if (!passState.isOpen) return 1;
     int isDone = runPass();
     if (!isDone && (pass.targets.colors[0].name != OWN_NAME + OwnWindow || errno == EIO)) hasFailed = 1;      // a window may be in memory that cannot be shown
-    leavePass();
+    if (isDone) passState.isOpen = 0; else leavePass();
     return isDone;
 }
 
@@ -281,22 +300,26 @@ static int beginPass(const Targets *targets) {
     pass.targets = *targets;
     pass.pixelBytes = layoutTile(targets, pass.inside);
     if (!pass.pixelBytes) return 0;
+    set = &sets[(passState.number + 1) % SETS];
+    if (!awaitPass(set->number)) return 0;
+    set->number = passState.number + 1;
     for (int which = 0; which <= FACET_COLORS; which++) {
         Target target = which < FACET_COLORS ? targets->colors[which] : targets->depth;
-        const Texture *texture = textureOf(target.name);
+        Texture *texture = textureOf(target.name);
         if (!texture) continue;
+        texture->drawnIn = passState.number + 1;
         if (which < FACET_COLORS) pass.colorCount = which + 1;
         pass.width = smaller(texture->width, target.level);
         pass.height = smaller(texture->height, target.level);
         pass.clears[which] = takeClear(target);
     }
-    data = (AgxPiece){ dataBlock.here, dataBlock.seen, 0, DATA_BYTES };
-    programs = (AgxPiece){ programsBlock.here, programsBlock.seen, 0, PROGRAMS_BYTES };
+    data = (AgxPiece){ set->data.here, set->data.seen, 0, DATA_BYTES };
+    programs = (AgxPiece){ set->programs.here, set->programs.seen, 0, PROGRAMS_BYTES };
     cuts = takeAgx(&data, CUTS * sizeof *cuts, 64, &cutsSeen);
     biases = takeAgx(&data, CUTS * sizeof *biases, 64, &biasesSeen);
     memset(biases[0], 0, sizeof biases[0]);
     pass.biasCount = 1;
-    listEnd = beginAgxList((uint32_t *)(void *)listBlock.here, &data);
+    listEnd = beginAgxList((uint32_t *)(void *)set->list.here, &data);
     passState.isOpen = 1;
     passState.number++;
     return 1;
@@ -386,6 +409,7 @@ static int moveTexels(const FacetTexelsCommand *command, uint8_t *bytes, uint32_
     Target target = { command->name, command->slice, command->level };
     if (!isTaken && first == 0 && count == height) takeClear(target); else applyClear(target);
     if ((isUsedByPass(command->name) || (!isTaken && texture->usedIn == passState.number)) && !endPass()) return 0;
+    if (!awaitPass(!isTaken && texture->usedIn > texture->drawnIn ? texture->usedIn : texture->drawnIn)) return 0;
     for (int part = 0; part < (stencils ? 2 : 1); part++) {
         const AgxLayout *layout = part ? &texture->stencilLayout : &texture->layout;
         uint8_t *there = part ? texture->stencils.here : texture->block.here, *here = bytes + (part ? own : 0);
@@ -418,7 +442,7 @@ static int takePicture(const FacetPictureCommand *command, uint8_t *bytes, uint3
     // In another size it is made of what is fetched.
     if (!texture || texture->shape != FacetFlat || texture->format != FacetBytes || (int)command->width != texture->width || (int)command->height != texture->height || command->rowCount > command->height || command->firstRow > command->height - command->rowCount || row * command->rowCount > room) return 0;
     applyClears(command->name);
-    if (isUsedByPass(command->name) && !endPass()) return 0;
+    if ((isUsedByPass(command->name) && !endPass()) || !awaitPass(texture->drawnIn)) return 0;
     for (uint32_t line = 0; line < command->rowCount; line++) {
         uint32_t *to = (uint32_t *)(void *)(bytes + line * row);
         moveRow(&texture->layout, texture->block.here, 0, 0, 0, (int)(command->height - 1 - command->firstRow - line), texture->width, (uint8_t *)to, 1);
@@ -433,9 +457,9 @@ static int putBuffer(const FacetBufferCommand *command, const uint8_t *bytes) {
     Named *thing = placeFor(command->name);
     if (!thing || !command->size || command->offset > command->size || command->byteCount > command->size - command->offset || (thing->kind != NoThing && thing->kind != BufferThing)) return 0;
     thing->kind = BufferThing;
-    int isAll = !command->offset && command->byteCount == command->size, isUsed = passState.isOpen && thing->usedIn == passState.number;
+    int isAll = !command->offset && command->byteCount == command->size, isUsed = thing->usedIn > passState.done;
     if (!thing->buffer.here || thing->buffer.byteCount != command->size || (isUsed && isAll)) { giveBlock(&thing->buffer); thing->buffer = takeBlock(command->size, GRAIN, 0); }     // something may still be drawn with what was there
-    else if (isUsed && !endPass()) return 0;
+    else if (isUsed && ((thing->usedIn == passState.number && !endPass()) || !awaitPass(thing->usedIn))) return 0;
     if (!thing->buffer.here) return 0;
     memcpy(thing->buffer.here + command->offset, bytes, command->byteCount);
     return 1;
@@ -729,7 +753,7 @@ static int draw(const FacetDrawCommand *command, Program *program, const uint32_
         }
     }
     if (room > DATA_BYTES / 2) return 0;
-    if (passState.isOpen && (data.room - data.used < room || programs.room - programs.used < 65536 || (uint8_t *)listEnd - listBlock.here > (ptrdiff_t)(LIST_BYTES - 1024) || pass.cutCount == CUTS || pass.biasCount == CUTS) && !endPass()) return 0;
+    if (passState.isOpen && (data.room - data.used < room || programs.room - programs.used < 65536 || (uint8_t *)listEnd - set->list.here > (ptrdiff_t)(LIST_BYTES - 1024) || pass.cutCount == CUTS || pass.biasCount == CUTS) && !endPass()) return 0;
     if (!beginPass(&plan.targets)) return 0;
     // Its rows go down, and ours up: what goes round one way here goes the other way there.
     AgxDrawing drawing = { .isFlat = program->flat, .width = (uint32_t)pass.width, .height = (uint32_t)pass.height, .cutsArea = 1, .mode = command->mode, .count = command->count, .first = command->first, .copies = command->copies, .pixelBytes = pass.pixelBytes, .isPartly = plan.isPartly,
@@ -930,6 +954,11 @@ static Program *showingProgram(int kind) {
 
 // By the chip, straight into the memory of the window. 0: it has to be done here.
 #define ROW_STEP 128u                   // bytes: where the chip begins to write
+static int lateNumber;                  // the pass that shows a canvas which nobody has waited for
+static int awaitCanvas(void) { int number = lateNumber; lateNumber = 0; return number && awaitPass(number); }
+// Scripts are done with it: the chip can begin while the page paints what is above it.
+static void beginCanvas(uint32_t name) { applyClears(name); if (isUsedByPass(name)) endPass(); }
+
 static int showByChip(const FacetCanvasCommand *command, const Texture *canvas) {
     static FacetDrawCommand drawn;
     uint32_t rowBytes = command->rowPixels * 4, before = command->place % ROW_STEP / 4;       // so many pixels at the left stay as they are
@@ -937,8 +966,10 @@ static int showByChip(const FacetCanvasCommand *command, const Texture *canvas) 
     if (!command->isAim || command->place % 4 || rowBytes % 16 || before + command->width > AGX_LARGEST || before + command->width > command->rowPixels || (isOver && (!overPixels(command) || overWidth % 4))) return 0;
     Program *program = showingProgram((isStretched ? ShowsStretched : 0) | (command->ground ? ShowsGround : 0) | (isOver ? ShowsOver : 0));
     if (!program || program->shaders[1].uniformWords > 32 || !endPass()) return 0;
+    static uint32_t aimTurn;
+    aimAddress = AGX_AIM + aimTurn++ % AGX_AIMS * AGX_AIM_STEP;
     ownTextures[OwnWindow] = (Texture){ .name = OWN_NAME + OwnWindow, .format = FacetBytes, .width = (int)(before + command->width), .height = (int)command->height, .depth = 1, .levels = 1, .samples = 1, .slices = 1,
-        .layout = { .width = (int)(before + command->width), .height = (int)command->height, .slices = 1, .levels = 1, .texelBytes = 4, .rowBytes = rowBytes, .stride = rowBytes * command->height, .bytes = rowBytes * command->height }, .block = { .seen = AGX_AIM + command->place - before * 4 } };
+        .layout = { .width = (int)(before + command->width), .height = (int)command->height, .slices = 1, .levels = 1, .texelBytes = 4, .rowBytes = rowBytes, .stride = rowBytes * command->height, .bytes = rowBytes * command->height }, .block = { .seen = aimAddress + command->place - before * 4 } };
     if (isOver) ownTextures[OwnOver] = (Texture){ .name = OWN_NAME + OwnOver, .format = FacetBytes, .width = overWidth, .height = overHeight, .depth = 1, .levels = 1, .samples = 1, .slices = 1,
         .layout = { .width = overWidth, .height = overHeight, .slices = 1, .levels = 1, .texelBytes = 4, .rowBytes = (uint32_t)overWidth * 4 }, .block = overBlock };
     const uint32_t color = command->groundColor;
@@ -959,7 +990,9 @@ static int showByChip(const FacetCanvasCommand *command, const Texture *canvas) 
     if (!beginPass(&targets)) return 0;
     pass.clears[0].what = before == 0;          // else what is there is brought first, or all is drawn anew
     if (!drawWhole(&drawn, program, 0, words)) { leavePass(); return 0; }
-    return endPass();
+    if (!endPass()) return 0;
+    lateNumber = passState.number;
+    return ownHost->showsLater || awaitPass(lateNumber);
 }
 
 static int showCanvas(const FacetCanvasCommand *command) {
@@ -978,7 +1011,7 @@ static int showCanvas(const FacetCanvasCommand *command) {
     applyClears(command->ground);
     if ((isUsedByPass(command->name) || isUsedByPass(command->ground)) && !endPass()) return 0;
     if (showByChip(command, canvas)) return 1;
-    if (isStretched) return 0;
+    if (isStretched || !awaitAll()) return 0;
     int left = -command->canvasPlace[0] > command->clip[0] ? -command->canvasPlace[0] : command->clip[0], right = canvas->width - command->canvasPlace[0] < command->clip[2] ? canvas->width - command->canvasPlace[0] : command->clip[2];
     if (left < 0) left = 0;
     if (right > width) right = width;
@@ -1145,11 +1178,15 @@ int openAgx(CardHost *host) {
     if (file < 0) return 0;
     for (uint32_t index = 0; index < 128; index++) for (uint32_t bit = 0; bit < 7; bit++) spread[index] |= (uint16_t)((index >> bit & 1) << 2 * bit);
     work = calloc(1, WORK_BYTES);
-    listBlock = takeBlock(LIST_BYTES, AGX_PAGE, 0);
-    dataBlock = takeBlock(DATA_BYTES, AGX_PAGE, 0);
-    programsBlock = takeBlock(PROGRAMS_BYTES, AGX_PAGE, 1);
-    if (!work || !listBlock.here || !dataBlock.here || !programsBlock.here) { close(file); file = -1; free(work); return 0; }
+    int isRight = work != NULL;
+    for (int index = 0; index < SETS && isRight; index++) {
+        sets[index].list = takeBlock(LIST_BYTES, AGX_PAGE, 0);
+        sets[index].data = takeBlock(DATA_BYTES, AGX_PAGE, 0);
+        sets[index].programs = takeBlock(PROGRAMS_BYTES, AGX_PAGE, 1);
+        isRight = sets[index].list.here && sets[index].data.here && sets[index].programs.here;
+    }
+    if (!isRight) { close(file); file = -1; free(work); return 0; }
     ownHost = host;
-    *host = (CardHost){ .aim = host->aim, .aimBytes = host->aimBytes, .memory = work, .size = WORK_BYTES, .open = host->open, .run = runCommands, .forget = host->forget, .isDirect = 1, .canCopy = 1, .makeOver = makeOver, .putOver = putOver, .canDraw = canDraw, .name = "X51, Apple M1" };
+    *host = (CardHost){ .aim = host->aim, .aimBytes = host->aimBytes, .memory = work, .size = WORK_BYTES, .open = host->open, .run = runCommands, .forget = host->forget, .isDirect = 1, .canCopy = 1, .awaitCanvas = awaitCanvas, .beginCanvas = beginCanvas, .makeOver = makeOver, .putOver = putOver, .canDraw = canDraw, .name = "X51, Apple M1" };
     return 1;
 }

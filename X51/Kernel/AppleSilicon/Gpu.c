@@ -195,16 +195,19 @@ static int sendLetter(uint32_t post, uint64_t letter) {
 static struct { uint64_t letter; uint32_t post; } keptLetters[KEPT_LETTERS];
 static uint32_t firstLetter, nextLetter, timesHeard, timesTimed;
 static const char hearing;                  // those that wait for the chip
-static void fetchLetters(void) {
+static void fetchLetters(void) {        // whoever takes them wakes all that wait: the interrupt may not come any more
+    int hasSome = 0;
     while (!(readDevice(LETTERS_IN_STATE) & LETTERS_EMPTY)) {
+        hasSome = 1;
         uint64_t letter = readWide(LETTERS_IN);
         uint32_t post = (uint32_t)readWide(LETTERS_IN + 8) & 0xFF;
         if (post == PostGpu || nextLetter - firstLetter == KEPT_LETTERS) continue;       // only that something is in the rings
         keptLetters[nextLetter % KEPT_LETTERS].letter = letter;
         keptLetters[nextLetter++ % KEPT_LETTERS].post = post;
     }
+    if (hasSome) { timesHeard++; wakeSleepers(&hearing); }
 }
-static void hearChip(void) { fetchLetters(); timesHeard++; wakeSleepers(&hearing); }
+static void hearChip(void) { fetchLetters(); }
 static int takeLetter(uint32_t *post, uint64_t *letter) {
     fetchLetters();
     if (firstLetter == nextLetter) return 0;
@@ -355,35 +358,44 @@ static void takeEvents(void) {
 #define TIMES_PLACE(slot)       (0xFFFFFFA071000000ull + (slot) * DEVICE_PAGE)
 #define OWN_PLACE               0x6000000000ull         // of what a drawing needs besides what the program has
 #define PIECES_PLACE            0x6100000000ull
+#define PIECES_STEP             0x10000000ull           // from one job's to the next one's
 #define EMPTY_PLACE             0x6FFFFF8000ull
 #define PROGRAMS_PLACE          0x1100000000ull
 #define BLOCKS                  16u
 #define LISTS_BYTES             0x18000u
 #define JOB_PLACE               0xC000u         // in the first piece, after GpuRendererMemory
-#define JOB_BYTES               0x8000u
+#define JOB_BYTES               0x4000u
+#define JOBS                    4u              // that can be under way in a context, one behind the other
 _Static_assert(sizeof(GpuRendererMemory) <= JOB_PLACE, "there is room");
 #define PIECE_ALIGNMENT         0x8000u
 
+typedef struct {                                // what a job has as long as it is under way; the pieces stay for the next
+    uint8_t *pieces, *window;
+    uint32_t piecesOrder, clustersBytes, windowBytes, shapesStamp, pixelsStamp;
+    uint64_t windowAddress;
+    const volatile uint64_t *times;
+    int hasPieces;
+} JobPlace;
 typedef struct {
     uint64_t *low;
     GpuRenderer renderer;
     GpuRendererMemory *here;
-    uint8_t *kernel, *work, *times, *pieces;
-    uint32_t piecesOrder, clustersBytes, jobCount;
-    int hasPieces;
+    uint8_t *kernel, *work, *times;
+    uint32_t jobCount, doneCount;               // the job with number n has places[n % JOBS]
+    JobPlace places[JOBS];
 } GpuContext;
 
 static int showBlock(GpuContext *context, uint64_t seen, const void *memory, uint32_t byteCount, uint64_t bits) { return showToGpu(context->low, seen, physicalAddress(memory), byteCount, bits); }
 
 static int openContext(GpuContext *context, uint32_t slot) {
-    uint32_t kernelBytes = JOB_PLACE + JOB_BYTES, ownBytes = LISTS_BYTES + BLOCKS * GPU_BLOCK_BYTES;
+    uint32_t kernelBytes = JOB_PLACE + JOBS * JOB_BYTES, ownBytes = LISTS_BYTES + BLOCKS * GPU_BLOCK_BYTES;
     uint8_t *own = allocatePages(orderForBytes(ownBytes)), *empty = allocatePages(DEVICE_PAGE_ORDER);
-    *context = (GpuContext){ .low = allocatePages(DEVICE_PAGE_ORDER), .kernel = allocatePages(orderForBytes(kernelBytes)), .work = allocatePages(DEVICE_PAGE_ORDER), .times = allocatePages(DEVICE_PAGE_ORDER) };
+    *context = (GpuContext){ .low = allocatePages(DEVICE_PAGE_ORDER), .kernel = allocatePages(orderForBytes(kernelBytes)), .work = allocatePages(orderForBytes(JOBS * DEVICE_PAGE)), .times = allocatePages(DEVICE_PAGE_ORDER) };
     if (!own || !empty || !context->low || !context->kernel || !context->work || !context->times) return 0;
     context->here = (GpuRendererMemory *)context->kernel;
     context->renderer = (GpuRenderer){ .context = 1 + slot, .slot = slot, .eventShapes = slot * 2, .eventPixels = slot * 2 + 1, .programs = PROGRAMS_PLACE,
         .shapesStatistics = GPU_SHAPES_STATISTICS, .pixelsStatistics = GPU_PIXELS_STATISTICS };
-    if (!showBlock(context, KERNEL_PLACE(slot), context->kernel, kernelBytes, SEEN_WRITABLE) || !showBlock(context, WORK_PLACE(slot), context->work, DEVICE_PAGE, SEEN_WORK)
+    if (!showBlock(context, KERNEL_PLACE(slot), context->kernel, kernelBytes, SEEN_WRITABLE) || !showBlock(context, WORK_PLACE(slot), context->work, JOBS * DEVICE_PAGE, SEEN_WORK)
         || !showBlock(context, TIMES_PLACE(slot), context->times, DEVICE_PAGE, SEEN_WRITABLE) || !showBlock(context, OWN_PLACE, own, ownBytes, OWN_WRITABLE)
         || !showBlock(context, EMPTY_PLACE, empty, DEVICE_PAGE, OWN_WRITABLE)) return 0;
     makeGpuRenderer(&context->renderer, context->here, KERNEL_PLACE(slot), (uint32_t *)own, OWN_PLACE, (uint32_t *)(own + GPU_PAGE_LIST_BYTES), OWN_PLACE + GPU_PAGE_LIST_BYTES, OWN_PLACE + LISTS_BYTES, BLOCKS);
@@ -397,30 +409,32 @@ static int openContext(GpuContext *context, uint32_t slot) {
 }
 
 // Memory for the parts of a drawing whose size depends on the picture's. It stays for the next.
-static int placePieces(GpuContext *context, const GpuPicture *picture, GpuJob *job) {
+static int placePieces(GpuContext *context, uint32_t number, const GpuPicture *picture, GpuJob *job) {
+    JobPlace *own = &context->places[number];
+    const uint64_t start = PIECES_PLACE + number * PIECES_STEP;
     uint32_t place = 0, clusters = gpuClustersBytes(picture);
     for (uint32_t piece = GpuPieceTiles; piece <= GPU_PIECES; piece++) {
         uint32_t byteCount = piece == GPU_PIECES ? clusters : gpuPieceBytes(picture, piece);
-        uint64_t seen = byteCount ? PIECES_PLACE + place : 0;
+        uint64_t seen = byteCount ? start + place : 0;
         if (piece == GPU_PIECES) context->renderer.clusters = seen; else job->seen[piece] = seen;
         place = (place + byteCount + PIECE_ALIGNMENT - 1) & ~(PIECE_ALIGNMENT - 1);
     }
-    uint32_t order = orderForBytes(place), isNew = !context->hasPieces || order > context->piecesOrder;
+    uint32_t order = orderForBytes(place), isNew = !own->hasPieces || order > own->piecesOrder;
     if (isNew) {
         uint8_t *pieces = allocatePages(order);
-        if (!pieces || !showBlock(context, PIECES_PLACE, pieces, PAGE_SIZE << order, OWN_WRITABLE)) return 0;
+        if (!pieces || !showBlock(context, start, pieces, PAGE_SIZE << order, OWN_WRITABLE)) return 0;
         forgetTables();
-        if (context->hasPieces) releasePages(context->pieces, context->piecesOrder);
-        context->pieces = pieces;
-        context->piecesOrder = order;
-        context->hasPieces = 1;
+        if (own->hasPieces) releasePages(own->pieces, own->piecesOrder);
+        own->pieces = pieces;
+        own->piecesOrder = order;
+        own->hasPieces = 1;
     }
-    if (isNew || clusters != context->clustersBytes) memset(context->pieces + (context->renderer.clusters - PIECES_PLACE), 0, clusters);
-    context->clustersBytes = clusters;
-    job->here[GpuPieceSamplers] = context->pieces + (job->seen[GpuPieceSamplers] - PIECES_PLACE);
+    if (isNew || clusters != own->clustersBytes) memset(own->pieces + (context->renderer.clusters - start), 0, clusters);
+    own->clustersBytes = clusters;
+    job->here[GpuPieceSamplers] = own->pieces + (job->seen[GpuPieceSamplers] - start);
     memset(job->here[GpuPieceSamplers], 0, gpuPieceBytes(picture, GpuPieceSamplers));
-    memset(context->pieces + (job->seen[GpuPieceTiles] - PIECES_PLACE), 0, gpuPieceBytes(picture, GpuPieceTiles));
-    memset(context->pieces + (job->seen[GpuPieceHeap] - PIECES_PLACE), 0, gpuPieceBytes(picture, GpuPieceHeap));
+    memset(own->pieces + (job->seen[GpuPieceTiles] - start), 0, gpuPieceBytes(picture, GpuPieceTiles));
+    memset(own->pieces + (job->seen[GpuPieceHeap] - start), 0, gpuPieceBytes(picture, GpuPieceHeap));
     return 1;
 }
 
@@ -445,27 +459,87 @@ static void runQueue(GpuContext *context, uint32_t which, int isNew) {
     sendLetter(PostBells, GPU_LETTER_BELL | (1u << 2 | which));
 }
 
-// Draws a picture and waits until it is there. 0 or an error; after an error the graphics chip is not used any more.
+// After an error the graphics chip is not used any more.
 #define DRAWING_MILLISECONDS 2000u
+#define SHAPES_WAIT 0x280u              // where a job has that
 static uint64_t ticksAtWork;
 static uint32_t drawingCount;
-static int drawPicture(GpuContext *context, const GpuPicture *picture) {
+static uint64_t lastAtWork;             // when it last ended
+
+static void hideWindow(GpuContext *context, JobPlace *place) {
+    if (!place->window) return;
+    for (uint32_t offset = 0; offset < place->windowBytes; offset += DEVICE_PAGE) { uint64_t *entry = entryOf(context->low, place->windowAddress + offset); if (entry) *entry = 0; }
+    forgetTables();
+    releaseShareAt(place->window);
+    place->window = NULL;
+}
+
+// Those that are done give back what they had.
+static void takeDone(GpuContext *context) {
+    while (context->doneCount != context->jobCount) {
+        JobPlace *place = &context->places[(context->doneCount + 1) % JOBS];
+        if ((int32_t)(*(volatile uint32_t *)&context->here->shapesStamp - place->shapesStamp) < 0 || (int32_t)(*(volatile uint32_t *)&context->here->pixelsStamp - place->pixelsStamp) < 0) return;
+        settle();
+        uint64_t began = place->times[2], ended = place->times[1];      // with the shapes, and with the pixels
+        if (began < lastAtWork) began = lastAtWork;
+        if (place->times[2] && ended > began) { ticksAtWork += ended - began; lastAtWork = ended; }
+        drawingCount++;
+        context->doneCount++;
+        hideWindow(context, place);
+    }
+}
+
+// Until no more than so many are left. 0 or an error.
+static int awaitJobs(GpuContext *context, uint32_t left) {
+    uint32_t done = context->doneCount;
+    uint64_t limit = readTimeBase() + ticksFromMilliseconds(DRAWING_MILLISECONDS);
+    for (;;) {
+        takeLetters();
+        takeEvents();
+        takeDone(context);
+        if (hasFailed) return -X51ErrorDevice;
+        if (context->jobCount - context->doneCount <= left) return 0;
+        uint64_t now = readTimeBase();
+        if (context->doneCount != done) { done = context->doneCount; limit = now + ticksFromMilliseconds(DRAWING_MILLISECONDS); }
+        if (now > limit) {
+            const JobPlace *place = &context->places[(done + 1) % JOBS];
+            kernelPrint("GPU: a drawing is not done: %x of %x, %x of %x\n", (unsigned)context->here->shapesStamp, (unsigned)place->shapesStamp, (unsigned)context->here->pixelsStamp, (unsigned)place->pixelsStamp);
+            hasFailed = 1;
+            return -X51ErrorDevice;
+        }
+        uint32_t heard = timesHeard;
+        sleepOn(&hearing, 0, now + ticksFromMilliseconds(4));       // the chip says when; this is in case it said so before all was written
+        timesTimed += heard == timesHeard;
+    }
+}
+
+// Gives the chip a picture to draw, behind those it still has. `window`: held memory that is at `windowAddress` until it is done, or NULL.
+static int givePicture(GpuContext *context, const GpuPicture *picture, uint8_t *window, uint64_t windowAddress, uint32_t windowBytes) {
     static const uint16_t places[] = { [GpuPieceDescription] = 0, [GpuPieceDescriptionMore] = 0x80, [GpuPieceWait] = 0x100, [GpuPieceBegin] = 0x180, [GpuPieceTimes] = 0x200, [GpuPiecePixelsSteps] = 0x1000, [GpuPieceShapesSteps] = 0x2000 };
-    uint32_t slot = context->renderer.slot;
+    uint32_t slot = context->renderer.slot, number = (context->jobCount + 1) % JOBS;
     GpuJob job = { .isFirst = context->jobCount == 0 };
     if (!isRunning || hasFailed) return -X51ErrorDevice;
-    if (!placePieces(context, picture, &job)) return -X51ErrorOutOfMemory;
-    memset(context->kernel + JOB_PLACE, 0, JOB_BYTES);
-    memset(context->work, 0, DEVICE_PAGE);
+    JobPlace *own = &context->places[number];
+    uint8_t *small = context->kernel + JOB_PLACE + number * JOB_BYTES;
+    if (!placePieces(context, number, picture, &job)) return -X51ErrorOutOfMemory;
+    if (window) {
+        if (!showBlock(context, windowAddress, window, windowBytes, OWN_WRITABLE)) return -X51ErrorOutOfMemory;
+        forgetTables();
+        own->window = window;
+        own->windowAddress = windowAddress;
+        own->windowBytes = windowBytes;
+    }
+    memset(small, 0, JOB_BYTES);
+    memset(context->work + number * DEVICE_PAGE, 0, DEVICE_PAGE);
     for (uint32_t piece = 0; piece <= GpuPieceTimes; piece++) {
         int isWork = piece == GpuPiecePixels || piece == GpuPieceShapes;
         uint32_t offset = isWork ? (piece == GpuPieceShapes) * 0x1000u : places[piece];
-        job.here[piece] = isWork ? context->work + offset : context->kernel + JOB_PLACE + offset;
-        job.seen[piece] = isWork ? WORK_PLACE(slot) + offset : KERNEL_PLACE(slot) + JOB_PLACE + offset;
+        job.here[piece] = isWork ? context->work + number * DEVICE_PAGE + offset : small + offset;
+        job.seen[piece] = isWork ? WORK_PLACE(slot) + number * DEVICE_PAGE + offset : KERNEL_PLACE(slot) + JOB_PLACE + number * JOB_BYTES + offset;
     }
     // This the graphics chip itself uses.
     job.seen[GpuPieceDescriptionMore] = job.seen[GpuPieceHeap] + 0x400;
-    job.seen[GpuPieceUserTimes] = TIMES_PLACE(slot);
+    job.seen[GpuPieceUserTimes] = TIMES_PLACE(slot) + number * 0x100;
     context->jobCount++;
     job.shapesStamp = (GPU_SHAPES_STAMP | slot << 16) + context->jobCount * 0x100;
     job.pixelsStamp = (GPU_PIXELS_STAMP | slot << 16) + context->jobCount * 0x100;
@@ -473,34 +547,20 @@ static int drawPicture(GpuContext *context, const GpuPicture *picture) {
     context->here->counter.count++;
     context->here->eventCount += 2;
     makeGpuJob(&job, &context->renderer, picture);
+    own->shapesStamp = job.shapesStamp;
+    own->pixelsStamp = job.pixelsStamp;
+    own->times = job.here[GpuPieceTimes];
+    if (!job.isFirst) { // what the one before draws may be looked at: the shapes wait for its pixels
+        *(GpuWorkCommandBarrier *)(small + SHAPES_WAIT) = (GpuWorkCommandBarrier){ .magic = 4, .stamp_addr = context->renderer.pixelsStamps[1], .wait_value = job.pixelsStampBefore,
+            .event = context->renderer.eventPixels, .stamp_self = job.shapesStamp, .uuid = 2 };
+        addWork(context, GpuShapes, KERNEL_PLACE(slot) + JOB_PLACE + number * JOB_BYTES + SHAPES_WAIT);
+    }
     addWork(context, GpuPixels, job.seen[GpuPieceWait]);
     addWork(context, GpuPixels, job.seen[GpuPiecePixels]);
     if (job.isFirst) addWork(context, GpuShapes, job.seen[GpuPieceBegin]);
     addWork(context, GpuShapes, job.seen[GpuPieceShapes]);
     runQueue(context, GpuPixels, job.isFirst);
     runQueue(context, GpuShapes, job.isFirst);
-
-    const volatile uint32_t *shapes = &context->here->shapesStamp, *pixels = &context->here->pixelsStamp;
-    uint64_t now = readTimeBase(), limit = now + ticksFromMilliseconds(DRAWING_MILLISECONDS);
-    while (*shapes != job.shapesStamp || *pixels != job.pixelsStamp) {
-        takeLetters();
-        takeEvents();
-        now = readTimeBase();
-        if (hasFailed || now > limit) {
-            kernelPrint("GPU: a drawing is not done: %x of %x, %x of %x\n", (unsigned)*shapes, (unsigned)job.shapesStamp, (unsigned)*pixels, (unsigned)job.pixelsStamp);
-            hasFailed = 1;
-            return -X51ErrorDevice;
-        }
-        if (*shapes == job.shapesStamp && *pixels == job.pixelsStamp) break;
-        uint32_t heard = timesHeard;
-        sleepOn(&hearing, 0, now + ticksFromMilliseconds(1));
-        timesTimed += heard == timesHeard;
-    }
-    settle();
-    takeEvents();
-    const volatile uint64_t *times = job.here[GpuPieceTimes];      // when it began and ended with the pixels, and with the shapes
-    if (times[2] && times[1] > times[2]) ticksAtWork += times[1] - times[2];
-    drawingCount++;
     return 0;
 }
 
@@ -508,6 +568,8 @@ static int drawPicture(GpuContext *context, const GpuPicture *picture) {
 
 #ifdef GPU_TEST
 #include "GpuTest.h"
+
+static int drawPicture(GpuContext *context, const GpuPicture *picture) { int status = givePicture(context, picture, NULL, 0, 0); return status < 0 ? status : awaitJobs(context, 0); }
 
 // Pixels lie in squares of 64, and in those in the order of their coordinates' bits by turns.
 static uint32_t placeOfPixel(uint32_t x, uint32_t y, uint32_t width) {
@@ -605,25 +667,32 @@ static int obey(Client *client, const AgxOrder *order) {
     if (hasFailed) return -X51ErrorDevice;
     if (order->kind == AgxShow) return showShare(client, order);
     if (order->kind == AgxHide) {
+        int status = awaitJobs(&client->context, 0);       // the chip may still be at it
+        if (status < 0) return status;
         for (Shown *shown = client->shown; shown < client->shown + SHOWN_LIMIT; shown++) if (shown->byteCount && shown->address == order->address) { hideShare(client, shown); return 0; }
         return -X51ErrorNotFound;
     }
     const GpuPicture *picture = &order->picture;
-    if (order->kind != AgxDraw || !picture->width || !picture->height || picture->width > AGX_LARGEST || picture->height > AGX_LARGEST) return -X51ErrorInvalid;
-    if (!order->byteCount) return drawPicture(&client->context, picture);
-    if (order->byteCount % DEVICE_PAGE) return -X51ErrorInvalid;
-    uint8_t *window = holdShareAt((const void *)(uintptr_t)order->memory, order->byteCount);
-    if (!window) return -X51ErrorBadAddress;
-    int status = physicalAddress(window) % DEVICE_PAGE ? -X51ErrorInvalid : showBlock(&client->context, AGX_AIM, window, order->byteCount, OWN_WRITABLE) ? 0 : -X51ErrorOutOfMemory;
-    if (status == 0) {
-        forgetTables();
-        status = drawPicture(&client->context, picture);
+    if ((order->kind != AgxDraw && order->kind != AgxDrawLater) || !picture->width || !picture->height || picture->width > AGX_LARGEST || picture->height > AGX_LARGEST) return -X51ErrorInvalid;
+    int status = awaitJobs(&client->context, JOBS - 1);
+    if (status < 0) return status;
+    uint8_t *window = NULL;
+    if (order->byteCount) {
+        uint64_t aim = order->address - AGX_AIM;
+        if (order->address < AGX_AIM || aim % AGX_AIM_STEP || aim / AGX_AIM_STEP >= AGX_AIMS || order->byteCount % DEVICE_PAGE || order->byteCount > AGX_AIM_STEP) return -X51ErrorInvalid;
+        for (uint32_t index = 0; index < JOBS; index++) if (client->context.places[index].window && client->context.places[index].windowAddress == order->address) return -X51ErrorBusy;
+        window = holdShareAt((const void *)(uintptr_t)order->memory, order->byteCount);
+        if (!window) return -X51ErrorBadAddress;
+        if (physicalAddress(window) % DEVICE_PAGE) { releaseShareAt(window); return -X51ErrorInvalid; }
     }
-    if (hasFailed) return status;                   // the chip may still be at it: nobody else gets that memory
-    for (uint32_t offset = 0; offset < order->byteCount; offset += DEVICE_PAGE) { uint64_t *entry = entryOf(client->context.low, AGX_AIM + offset); if (entry) *entry = 0; }
-    forgetTables();
-    releaseShareAt(window);
-    return status;
+    uint32_t before = client->context.jobCount;
+    status = givePicture(&client->context, picture, window, order->address, order->byteCount);
+    if (status < 0) {
+        if (client->context.jobCount == before) for (uint32_t index = 0; index < JOBS; index++) if (client->context.places[index].window == window) client->context.places[index].window = NULL;
+        if (window) releaseShareAt(window);
+        return status;
+    }
+    return order->kind == AgxDraw ? awaitJobs(&client->context, 0) : 0;
 }
 
 static int readTimes(void *place, DeviceRequest *request) {
@@ -641,7 +710,12 @@ static int writeClient(void *place, DeviceRequest *request) {
     AgxOrder order;
     if (request->byteCount != sizeof order) return -X51ErrorInvalid;
     memcpy(&order, request->bytes, sizeof order);
-    int status = beginTurn();
+    int status;
+    if (order.kind == AgxAwait) { // others go on meanwhile
+        status = hasFailed ? -X51ErrorDevice : awaitJobs(&((Client *)place)->context, order.byteCount);
+        return status < 0 ? status : (int)sizeof order;
+    }
+    status = beginTurn();
     if (status < 0) return status;
     status = obey(place, &order);
     endTurnOfClient();
@@ -667,6 +741,7 @@ static void closeClient(void *place) {
     Client *client = place;
     while (isDrawing) sleepOn(&isDrawing, 0, 0);
     isDrawing = 1;
+    if (client->isMade && !hasFailed) awaitJobs(&client->context, 0);
     for (Shown *shown = client->shown; shown < client->shown + SHOWN_LIMIT; shown++) if (shown->byteCount) hideShare(client, shown);
     endTurnOfClient();
     client->isOpen = 0;

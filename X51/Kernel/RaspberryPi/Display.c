@@ -233,7 +233,21 @@ static void copyRow(uint8_t *to, const uint32_t *from, int count) {
     volatile uint32_t *pixels = (volatile uint32_t *)to;
 #ifdef APPLE_SILICON
     if (glass.isDeep) {
-        for (int x = 0; x < count; x++) {
+        int x = 0;
+        #define ONE_OF_TWO 0x000000FF000000FFull
+        #define HIGHEST_OF_TWO 0x0000000300000003ull     // or the second pixel's would get into the first
+        if ((uintptr_t)to & 4) x = -1;          // that one by itself, below
+        for (int first = x < 0; first + 4 <= count; first += 4) { // four at a time: the glass is slow to reach, however little is written there
+            uint64_t two[2];
+            memcpy(two, from + first, sizeof two);
+            for (int half = 0; half < 2; half++) {
+                uint64_t red = two[half] >> 8 & ONE_OF_TWO, green = two[half] >> 16 & ONE_OF_TWO, blue = two[half] >> 24 & ONE_OF_TWO;
+                two[half] = red << 22 | (red >> 6 & HIGHEST_OF_TWO) << 20 | green << 12 | (green >> 6 & HIGHEST_OF_TWO) << 10 | blue << 2 | (blue >> 6 & HIGHEST_OF_TWO);
+            }
+            __asm__ volatile("stp %0, %1, [%2]" :: "r"(two[0]), "r"(two[1]), "r"(pixels + first) : "memory");
+        }
+        int start = x < 0, end = start + (count > start ? (count - start) / 4 * 4 : 0);
+        for (x = start ? 0 : end; x < count; x = x + 1 == start ? end : x + 1) {
             uint32_t red = from[x] >> 8 & 255, green = from[x] >> 16 & 255, blue = from[x] >> 24;
             pixels[x] = (red << 2 | red >> 6) << 20 | (green << 2 | green >> 6) << 10 | (blue << 2 | blue >> 6);
         }
@@ -386,6 +400,7 @@ static void bringToGlass(Area area) {
 }
 
 // The same without the kernel, and with the help of others if it is much.
+#ifndef APPLE_SILICON
 #define ROWS_IN_BAND 32
 static void bringBandToGlass(void *context, int band) {
     Area area = *(const Area *)context;
@@ -393,11 +408,16 @@ static void bringBandToGlass(void *context, int band) {
     if (area.bottom > area.top + ROWS_IN_BAND) area.bottom = area.top + ROWS_IN_BAND;
     bringRowsToGlass(area);
 }
+#endif
 static void bringToGlassTogether(Area area) {
     area = placeOnGlass(area);
     if (!glass.memory || isNothing(area)) return;
+#ifdef APPLE_SILICON        // several at a time would only wait for the glass together
+    bringRowsToGlass(area);
+#else
     if ((area.right - area.left) * (area.bottom - area.top) < 1 << 17) bringRowsToGlass(area);
     else doBands(bringBandToGlass, &area, (area.bottom - area.top + ROWS_IN_BAND - 1) / ROWS_IN_BAND);
+#endif
 }
 
 static void blacken(Area area) {
