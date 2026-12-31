@@ -64,5 +64,8 @@ const void *readDeviceTree(const char *path, const char *name, uint32_t *length)
 // PciExpress.c
 int reachUsbControllers(void);          // 0: they cannot be reached. May sleep
 void tellUsbTranslation(void);
+
+// Gpu.c
+void startGpu(void);
 #endif
 #endif

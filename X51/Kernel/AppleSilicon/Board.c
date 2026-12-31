@@ -60,6 +60,7 @@ int prepareStorage(void) {
     storageDevice.blockCount = (uint32_t)(head[1] / STRATA_BLOCK_SIZE);
     kernelPrint("The volume is in memory, %u MB: nothing written to it stays.\n", (unsigned)(head[1] >> 20));
     startUsb();
+    if (openDeviceTree()) startGpu();
     return 0;
 }
 
