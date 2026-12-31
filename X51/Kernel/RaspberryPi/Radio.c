@@ -2,6 +2,8 @@
 // /System/Firmware; that finds networks, joins them and does all that keeps them secret (WPA2). X51
 // tells it what to do and exchanges frames with it.
 //
+// An M1 Mac's chip is of the same family. It has another program and another way to it (AppleSilicon/RadioRings.c).
+//
 // One kernel process does everything with the chip. It starts when a program first asks for the Wi-Fi.
 #include "Radio.h"
 
@@ -9,6 +11,7 @@
 
 #define FIRMWARE_FOLDER "/System/Firmware/"
 
+#ifndef APPLE_SILICON
 // Registers of the chip's inside, function 1.
 #define INSIDE_WINDOW           0x1000Au    // which 32 KB of the inside are seen below
 #define INSIDE_FRAMES           0x1000Du
@@ -48,6 +51,7 @@
 #define MESSAGE_HALTED          0x10u       // the chip's own program has ended
 #define ANSWER_TAKEN            2u
 #define ANSWER_AGAIN            1u          // the last frame did not get here whole
+#endif
 
 // What goes over function 2 has this in front.
 typedef struct __attribute__((packed)) { uint16_t length, notLength; uint8_t number, channel, next, dataPlace, flow, limit, version, unused; } Head;
@@ -78,15 +82,20 @@ static const char radioChannel;             // the process sleeps on this
 #define UNANSWERED_SECONDS 25u          // so long frames may go out while none come, before the network is joined anew
 static const char *trouble;             // why it has to be started again; NULL: it does not
 static uint64_t lastPacket, firstUnanswered, noRoomSince;
-static uint32_t failedReads;
 static uint8_t ownAddress[6];
 
+#ifndef APPLE_SILICON
+static uint32_t failedReads;
 static uint32_t common, processorControl, processorMemory, busPart, airControl, programBytes, window;
 static uint8_t packet[PACKET_BYTES] __attribute__((aligned(8))), answer[PACKET_BYTES] __attribute__((aligned(8)));
 static uint8_t sendNumber, sendLimit, sendFlow;
 static uint16_t commandIdentifier;
 static int hasAnswer;
+#else
+static uint32_t joinVersion, scanVersion;   // of what the chip's program is told for that
+#endif
 
+#ifndef APPLE_SILICON
 // MARK: - The chip's inside
 
 static void setWindow(uint32_t address) {
@@ -200,9 +209,11 @@ static int prepareChip(void) {
     return status;
 }
 
+#endif
+
 // MARK: - The chip's program
 
-static int openFirmware(const char *name, Location *location, uint32_t *length) {
+int openRadioFile(const char *name, Location *location, uint32_t *length) {
     char path[64];
     StrataNodeInformation information;
     formatText(path, sizeof path, FIRMWARE_FOLDER "%s", name);
@@ -227,13 +238,30 @@ static uint32_t condense(uint8_t *text, uint32_t length) {
     return end;
 }
 
+uint32_t prepareRadioSettings(uint8_t *buffer, uint32_t length, const uint8_t address[6]) {
+    uint32_t count = condense(buffer, length);
+    memcpy(buffer + count, "macaddr=", 8);
+    count += 8;
+    for (int index = 0; index < 6; index++) {
+        buffer[count++] = (uint8_t)"0123456789abcdef"[address[index] >> 4];
+        buffer[count++] = (uint8_t)"0123456789abcdef"[address[index] & 15];
+        buffer[count++] = index < 5 ? ':' : 0;
+    }
+    buffer[count++] = 0;
+    while (count & 3) buffer[count++] = 0;
+    // They are at the very end of its memory, and behind them how many words they are, twice.
+    *(uint32_t *)(buffer + count) = (count / 4 & 0xFFFF) | ~(count / 4) << 16;
+    return count + 4;
+}
+
+#ifndef APPLE_SILICON
 static int loadProgram(void) {
     enum { Portion = 32768, SettingsLimit = 8192 };
     Location location;
     uint32_t length, firstWord = 0;
     uint8_t *buffer = allocatePageRow(2 * Portion / PAGE_SIZE), *check = buffer + Portion;
     if (!buffer) return -X51ErrorOutOfMemory;
-    int status = openFirmware("Radio", &location, &length);
+    int status = openRadioFile("Radio", &location, &length);
     if (status == 0) {
         for (uint32_t offset = 0; offset < length && status >= 0; offset += Portion) {
             uint32_t count = length - offset < Portion ? length - offset : Portion;
@@ -248,26 +276,15 @@ static int loadProgram(void) {
         }
         releaseNode(location);
     }
-    if (status >= 0) status = openFirmware("RadioSettings", &location, &length);
+    if (status >= 0) status = openRadioFile("RadioSettings", &location, &length);
     if (status == 0) {
         memset(buffer, 0, Portion);
         status = length > SettingsLimit ? -X51ErrorFileTooLarge : readVolumeNode(location, 0, buffer, length);
         releaseNode(location);
     }
     if (status >= 0) {
-        uint32_t count = condense(buffer, length);
-        memcpy(buffer + count, "macaddr=", 8);
-        count += 8;
-        for (int index = 0; index < 6; index++) {
-            buffer[count++] = (uint8_t)"0123456789abcdef"[ownAddress[index] >> 4];
-            buffer[count++] = (uint8_t)"0123456789abcdef"[ownAddress[index] & 15];
-            buffer[count++] = index < 5 ? ':' : 0;
-        }
-        buffer[count++] = 0;
-        while (count & 3) buffer[count++] = 0;
-        // At the very end of its memory, and behind them how many words they are, twice.
-        *(uint32_t *)(buffer + count) = (count / 4 & 0xFFFF) | ~(count / 4) << 16;
-        status = moveInside(1, PROGRAM_START + programBytes - 4 - count, buffer, count + 4);
+        uint32_t count = prepareRadioSettings(buffer, length, ownAddress);
+        status = moveInside(1, PROGRAM_START + programBytes - count, buffer, count);
     }
     releasePageRow(buffer, 2 * Portion / PAGE_SIZE);
     if (status < 0) return status;
@@ -297,6 +314,8 @@ static int startProgram(void) {
     return -X51ErrorTimedOut;
 }
 
+#endif
+
 // MARK: - What comes from the chip
 
 static uint32_t bigWord(const uint8_t *bytes) { return (uint32_t)bytes[0] << 24 | (uint32_t)bytes[1] << 16 | (uint32_t)bytes[2] << 8 | bytes[3]; }
@@ -309,6 +328,9 @@ static void showLink(void) {
     else nextJoin = readTimeBase() + ticksFromMilliseconds(2000);
     kernelPrint(isIn ? "Wi-Fi: joined %s\n" : "Wi-Fi: lost %s\n", radio.name);
     linkHasChanged(LinkRadio, isIn);
+#ifdef APPLE_SILICON
+    if (!isIn) { toSend->count = 0; closeRadioWay(); }
+#endif
     notifyStream(&radio);
 }
 
@@ -345,7 +367,7 @@ static void takeFound(const uint8_t *found, uint32_t length) {
     if (place == radio.foundCount) radio.foundCount++;
 }
 
-static void takeEvent(const uint8_t *event, uint32_t length) {
+void takeRadioEvent(const uint8_t *event, uint32_t length) {
     if (length < 72 || event[12] != 0x88 || event[13] != 0x6C) return;
     event += 24;                    // the Ethernet head, and Broadcom's
     uint32_t flags = event[2] << 8 | event[3], kind = bigWord(event + 4), status = bigWord(event + 8), reason = bigWord(event + 12);
@@ -372,7 +394,8 @@ static void takeEvent(const uint8_t *event, uint32_t length) {
     }
 }
 
-static void takeFrame(const uint8_t *frame, uint32_t length) {
+int hasRoomForRadioFrame(void) { return received->count < QUEUE_LENGTH; }
+void takeRadioFrame(const uint8_t *frame, uint32_t length) {
     if (length < 14 || length > sizeof received->frames[0].bytes || received->count == QUEUE_LENGTH) return;
     uint32_t place = (received->first + received->count++) % QUEUE_LENGTH;
     received->frames[place].length = length;
@@ -381,6 +404,7 @@ static void takeFrame(const uint8_t *frame, uint32_t length) {
     if (isListening) { isListening = 0; framesHaveArrived(); }
 }
 
+#ifndef APPLE_SILICON
 // One packet. 0: there was none.
 static int takePacket(void) {
     Head *head = (Head *)packet;
@@ -407,8 +431,8 @@ static int takePacket(void) {
     if (place + 4 > length) return 1;
     place += 4 + packet[place + 3] * 4u;
     if (place >= length) return 1;
-    if (channel == ChannelEvents) takeEvent(packet + place, length - place);
-    if (channel == ChannelFrames) takeFrame(packet + place, length - place);
+    if (channel == ChannelEvents) takeRadioEvent(packet + place, length - place);
+    if (channel == ChannelFrames) takeRadioFrame(packet + place, length - place);
     return 1;
 }
 
@@ -425,9 +449,19 @@ static int takePackets(void) {
     while (count < 64 && takePacket()) count++;
     return count;
 }
+#else
+static int takePackets(void) {
+    int count = takeRadioPackets();
+    if (count) lastPacket = readTimeBase();
+    const char *what = radioTrouble();
+    if (what) trouble = what;
+    return count;
+}
+#endif
 
 // MARK: - What it is told
 
+#ifndef APPLE_SILICON
 static int sendPacket(uint8_t *bytes, uint32_t length, uint32_t channel, uint32_t dataPlace) {
     *(Head *)bytes = (Head){ (uint16_t)length, (uint16_t)~length, sendNumber, (uint8_t)channel, 0, (uint8_t)dataPlace, 0, 0, 0, 0 };
     int status = moveRadioBytes(RadioFrames, 1, 0, 0, bytes, (length + 3) & ~3u);
@@ -458,37 +492,92 @@ static int runCommand(uint32_t command, int isSetting, const char *name, const v
     else if (resultLength) memcpy(result, answer + sizeof(CommandHead), resultLength);
     return status;
 }
+#else
+static int runCommand(uint32_t command, int isSetting, const char *name, const void *data, uint32_t length, void *result, uint32_t resultLength) {
+    static uint8_t message[PACKET_BYTES];
+    uint32_t nameLength = name ? (uint32_t)strlen(name) + 1 : 0, whole = nameLength + length > resultLength ? nameLength + length : resultLength;
+    int error = 0;
+    (void)isSetting;                    // the command says so
+    if (whole > sizeof message) return -X51ErrorMessageTooLong;
+    memset(message, 0, whole);
+    if (nameLength) memcpy(message, name, nameLength);
+    if (length) memcpy(message + nameLength, data, length);
+    int status = beginRadioCommand(command, message, whole);
+    memset(message, 0, whole);          // it may have been the password
+    uint64_t limit = readTimeBase() + ticksFromMilliseconds(3000);
+    while (status == 0 && !radioHasAnswered()) {
+        if (takePackets() == 0) sleepMilliseconds(1);
+        if (trouble) status = -X51ErrorDevice;
+        else if (readTimeBase() > limit) status = -X51ErrorTimedOut;
+    }
+    if (status == 0 && (error = endRadioCommand(result, resultLength)) != 0) status = -X51ErrorInvalid;
+    if (status < 0) kernelPrint("Wi-Fi: command %u %s: error %d, %d\n", (unsigned)command, name ? name : "", -status, error);
+    return status;
+}
+#endif
 static int setNumber(uint32_t command, uint32_t value) { return runCommand(command, 1, NULL, &value, 4, NULL, 0); }
 static int setNamed(const char *name, uint32_t value) { return runCommand(CommandSet, 1, name, &value, 4, NULL, 0); }
 
-// Which channels may be used how, for this chip's program.
-static int loadChannels(void) {
+// Which channels may be used how, for this chip's program, and other tables of its: from a file, or `length` bytes.
+static int loadTable(const char *command, const char *file, const uint8_t *bytes, uint32_t length) {
     enum { Portion = 1400 };
     struct __attribute__((packed)) { uint16_t flags, kind; uint32_t length, check; uint8_t bytes[Portion]; } *part = kernelAllocate(sizeof *part);
     Location location;
-    uint32_t length;
     if (!part) return -X51ErrorOutOfMemory;
-    int status = openFirmware("RadioChannels", &location, &length);
+    int status = file ? openRadioFile(file, &location, &length) : 0;
     if (status == 0) {
         for (uint32_t offset = 0; offset < length && status >= 0; offset += Portion) {
             uint32_t count = length - offset < Portion ? length - offset : Portion;
             memset(part, 0, sizeof *part);
-            status = readVolumeNode(location, offset, part->bytes, count);
+            if (file) status = readVolumeNode(location, offset, part->bytes, count); else memcpy(part->bytes, bytes + offset, count);
             part->flags = 0x1000 | (offset == 0 ? 2 : 0) | (offset + count == length ? 4 : 0);
             part->kind = 2;
             part->length = (count + 7) & ~7u;
-            if (status >= 0) status = runCommand(CommandSet, 1, "clmload", part, 12 + part->length, NULL, 0);
+            if (status >= 0) status = runCommand(CommandSet, 1, command, part, 12 + part->length, NULL, 0);
         }
-        releaseNode(location);
+        if (file) releaseNode(location);
     }
     kernelRelease(part, sizeof *part);
     return status;
 }
 
+#ifdef APPLE_SILICON
+// Apple's program has its tables under the board's name, and what was measured of this one Mac is in the device tree.
+static int loadTables(void) {
+    char name[32];
+    uint8_t version[16] = { 0 };
+    uint32_t length;
+    const char *board = readDeviceTree("arm-io/wlan", "module-instance", &length);
+    int status = runCommand(CommandSet, 1, "cur_etheraddr", ownAddress, 6, NULL, 0);
+    if (status < 0) return status;
+    formatText(name, sizeof name, "%s.clmb", board);
+    status = loadTable("clmload", name, NULL, 0);
+    if (status < 0) return status;
+    formatText(name, sizeof name, "%s.txcb", board);
+    status = loadTable("txcapload", name, NULL, 0);
+    if (status < 0) return status;
+    const uint8_t *measured = readDeviceTree("arm-io/wlan", "wifi-calibration-msf", &length);
+    if (measured && length) loadTable("calload", NULL, measured, length);
+    // How it wants to be told what to look for and what to join. An older one does not know of versions.
+    scanVersion = runCommand(CommandGet, 0, "scan_ver", NULL, 0, version, 6) == 0 ? version[4] : 1;
+    if (runCommand(CommandGet, 0, "join_ver", NULL, 0, version, 8) == 0) joinVersion = version[4];
+    else {
+        joinVersion = 0;
+        if (runCommand(CommandGet, 0, "wlc_ver", NULL, 0, version, 16) == 0) joinVersion = version[12] >= 17 || (version[12] == 16 && version[14] >= 1) || (version[12] == 14 && (version[14] == 2 || version[14] == 4));
+    }
+    kernelPrint("Wi-Fi: versions %u to look and %u to join\n", (unsigned)scanVersion, (unsigned)joinVersion);
+    return scanVersion <= 3 && joinVersion <= 1 ? 0 : -X51ErrorNotSupported;
+}
+#endif
+
 static int setUp(void) {
     char version[128];
     uint8_t events[16];
-    int status = loadChannels();
+#ifdef APPLE_SILICON
+    int status = loadTables();
+#else
+    int status = loadTable("clmload", "RadioChannels", NULL, 0);
+#endif
     if (status >= 0) status = runCommand(CommandGet, 0, "cur_etheraddr", NULL, 0, ownAddress, 6);
     if (status < 0) return status;
     if (runCommand(CommandGet, 0, "ver", NULL, 0, version, sizeof version) == 0) {
@@ -499,7 +588,9 @@ static int setUp(void) {
     memset(events, 0, sizeof events);
     static const uint8_t wantedEvents[] = { EventJoined, EventLeft, EventLeftByOther, EventDropped, EventDroppedByOther, EventLink, EventKeys, EventFound };
     for (uint32_t index = 0; index < sizeof wantedEvents; index++) events[wantedEvents[index] / 8] |= (uint8_t)(1u << wantedEvents[index] % 8);
+#ifndef APPLE_SILICON
     setNamed("bus:txglom", 0);
+#endif
     setNamed("roam_off", 1);        // X51 joins again itself
     // Where the chip chooses a station itself: first that, then what the strength is by itself; each a kind, the length of what follows, and that.
     static const uint8_t preferences[] = { 4, 2, FAST_BAND_MORE, 1, 1, 2, 0, 0 };
@@ -536,6 +627,16 @@ static void startScan(void) {
     setNumber(CommandPassiveScan, 0);
     isScanning = 1;             // it may be over before the command is
     scanEnd = readTimeBase() + (uint64_t)12 * timeBaseHertz;
+#ifdef APPLE_SILICON
+    if (scanVersion >= 2) {
+        struct __attribute__((packed)) {
+            uint32_t version; uint16_t action, identifier, ownVersion, length; uint32_t nameLength; uint8_t name[32], station[6], kind, nameKind;
+            uint32_t way; int32_t probes, activeTime, passiveTime, homeTime; uint32_t channels;
+        } newer = { scanVersion, 1, 0x5151, (uint16_t)scanVersion, sizeof newer - 8, 0, { 0 }, { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, 2, 0, 0, -1, -1, -1, -1, 0 };
+        if (runCommand(CommandSet, 1, "escan", &newer, sizeof newer, NULL, 0) < 0) isScanning = 0;
+        return;
+    }
+#endif
     if (runCommand(CommandSet, 1, "escan", &scan, sizeof scan, NULL, 0) < 0) isScanning = 0;
 }
 
@@ -560,6 +661,17 @@ static void join(void) {
     if (status == 0 && isSecret) status = runCommand(CommandPassword, 1, NULL, &password, sizeof password, NULL, 0);
     if (status == 0) status = setNumber(CommandAuthentication, 0);
     if (status == 0) status = setNamed("wpa_auth", isSecret ? 0x80 : 0);    // WPA2, by password
+#ifdef APPLE_SILICON
+    if (status == 0 && joinVersion == 1) {
+        struct {
+            uint16_t version, unused; uint8_t start[56];
+            uint16_t stationVersion, flags; uint8_t station[6]; uint16_t alsoUnused; uint32_t channelCount; uint16_t channels[2];
+        } newer = { .version = 1, .stationVersion = 1, .channelCount = name.channelCount, .channels = { name.channels[0] } };
+        memcpy(newer.start, &name, sizeof newer.start);
+        memcpy(newer.station, name.station, 6);
+        status = runCommand(CommandSet, 1, "join", &newer, sizeof newer, NULL, 0);
+    } else
+#endif
     if (status == 0) status = runCommand(CommandSet, 1, "join", &name, sizeof name, NULL, 0);
     if (status < 0 && status != -X51ErrorTimedOut) status = runCommand(CommandJoin, 1, NULL, &name, 4 + sizeof name.name, NULL, 0);     // a program that does not know that
     memset(&password, 0, sizeof password);
@@ -568,6 +680,18 @@ static void join(void) {
 
 // MARK: - The process
 
+#ifdef APPLE_SILICON
+static int isReadyToSend(void) { return radioTakesFrames(toSend->frames[toSend->first].bytes); }
+
+static void sendFrames(void) {
+    while (toSend->count && isReadyToSend()) {
+        sendFrameToRadio(toSend->frames[toSend->first].bytes, toSend->frames[toSend->first].length);
+        toSend->first = (toSend->first + 1) % QUEUE_LENGTH;
+        toSend->count--;
+        if (!firstUnanswered) firstUnanswered = readTimeBase();
+    }
+}
+#else
 static int isReadyToSend(void) { return (uint8_t)(sendLimit - sendNumber) - 1u < 0x7F && !(sendFlow & 1 << ChannelFrames); }
 
 static void sendFrames(void) {
@@ -582,6 +706,7 @@ static void sendFrames(void) {
         if (!firstUnanswered) firstUnanswered = readTimeBase();
     }
 }
+#endif
 
 static void giveUpRadio(int error) {
     kernelPrint("Wi-Fi: does not start: error %d\n", -error);
@@ -608,11 +733,15 @@ static void changeNetwork(void) {
 }
 
 static int startChip(void) {
+#ifdef APPLE_SILICON
+    int status = startRadioRings(ownAddress);
+#else
     sendNumber = sendLimit = sendFlow = 0;
     int status = startRadioBus();
     if (status == 0) status = prepareChip();
     if (status == 0) status = loadProgram();
     if (status == 0) status = startProgram();
+#endif
     if (status == 0) status = setUp();
     lastPacket = readTimeBase();
     firstUnanswered = noRoomSince = 0;
@@ -649,8 +778,12 @@ static void startChipAgain(void) {
 }
 
 static void runRadio(void) {
+#ifdef APPLE_SILICON
+    readRadioOwnAddress(ownAddress);
+#else
     readCableAddress(ownAddress);
     ownAddress[5]++;                // the next is the Wi-Fi's on a Pi
+#endif
     int status = startChip();
     if (status < 0) giveUpRadio(status);
     radio.state = X51RadioIdle;
@@ -729,6 +862,9 @@ static int waitForRadio(const int *isWanted, const int *isUnderWay) {
 int controlRadio(uint32_t operation, uintptr_t address) {
     static const int nothing;
     struct X51RadioNetwork next;
+#ifdef APPLE_SILICON
+    if (!readRadioOwnAddress(ownAddress)) return -X51ErrorNotSupported;
+#endif
     if (operation == X51NetworkGetRadio) {
         if (radio.state == X51RadioJoined) { wantsLink = 1; waitForRadio(&wantsLink, &nothing); }
         else radio.channel = 0;

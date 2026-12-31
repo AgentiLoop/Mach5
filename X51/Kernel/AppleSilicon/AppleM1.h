@@ -32,6 +32,10 @@
 #define USB_MEMORY_OFFSET   (USB_SEES_MEMORY_AT - SHARED_MEMORY_ADDRESS)
 #define ETHERNET_ADDRESS    (PCI_CHIPS_START + 0x100000)
 #define ETHERNET_SEES_MEMORY_AT 0x10000000      // where that chip finds what its driver shares with it
+#define HAS_RADIO                               // Wi-Fi: a chip on PCI Express
+#define RADIO_MEMORY        (PCI_CHIPS_START + 0x4000000)       // its own; up to 64 MB of it
+#define RADIO_REGISTERS     (PCI_CHIPS_START + 0x8000000)
+#define RADIO_SEES_MEMORY_AT 0x10000000         // where it finds what the driver shares with it
 
 // What iBoot's boot arguments have at which byte. x0 has their address.
 #define BOOT_VIRTUAL_BASE   8
@@ -82,6 +86,18 @@ void tellEthernetTranslation(void);
 
 // Ethernet.c, which has what Peripherals.h says of it too
 int hasEthernet(void);                  // 0: this Mac has no socket for a cable, or no driver for its chip
+
+int reachRadio(uint64_t memory, uint32_t byteCount);     // the same for the Wi-Fi's chip, which may use that memory and no other
+uint32_t readRadioHead(uint32_t offset);
+void writeRadioHead(uint32_t offset, uint32_t value);
+void tellRadioTranslation(void);
+
+// Power.c: what the chip for the Mac's power switches
+int giveRadioPower(void);               // 0: it does not. Sleeps
+
+// Board.c
+int readRadioOwnAddress(uint8_t address[6]);    // 0: this Mac has no Wi-Fi
+void prepareNetwork(void);
 
 // Monitor.c
 int startMonitor(uint32_t leastWidth, uint32_t leastHeight);     // 0: there is none. Else the boot arguments say what it shows

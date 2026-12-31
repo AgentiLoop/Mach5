@@ -1,15 +1,16 @@
-// The way to the chips on PCI Express in a Mac mini: behind the second of three links the controller of its USB-A sockets, and
-// behind the third the network's. iBoot leaves them off. So this switches a link on and starts it, gives the chip addresses, and
-// lets it reach the memory its driver (UsbXhci.c, Ethernet.c) shares with it, and nothing else, through Apple's address
-// translation for devices.
+// The way to the chips on PCI Express: the Wi-Fi's behind the first of three links, and in a Mac mini the controller of the USB-A
+// sockets behind the second and Ethernet's behind the third. iBoot leaves them off. So this switches a link on and starts it,
+// gives the chip addresses, and lets it reach the memory its driver (RadioRings.c, UsbXhci.c, Ethernet.c) shares with it, and
+// nothing else, through Apple's address translation for devices.
 //
 // Where registers are and what their bits do is known from Asahi Linux; which values this Mac needs its device tree says.
-#include "Peripherals.h"
+#include "Radio.h"
 
 typedef struct {
     uint32_t number;            // of 0 to 2: Wi-Fi, USB, Ethernet
     const char *path;
     uint32_t clockPin, resetPin;
+    int (*givePower)(void);     // while the chip is held in reset; NULL: it has some
     uint32_t firstAddress, lastAddress;     // what is behind it, as seen there: whole megabytes
 } Link;
 #define LINK_BUS(link)          ((link)->number + 1)    // the number the bus behind it gets
@@ -169,6 +170,10 @@ static int startLink(const Link *link) {
     PhysicalAddress head = CONFIGURATION(0, link->number);
     changeRegister(PIN(link->clockPin), PIN_WHAT_FOR, PIN_IS_THE_LINKS | PIN_LISTENS);
     changeRegister(PIN(link->resetPin), PIN_WHAT_FOR | 1, PIN_SAYS);       // the chip is held in reset
+    if (link->givePower) {
+        if (!link->givePower()) return 0;
+        sleepMilliseconds(100);
+    }
     applySettings(link->path, "apcie-config-tunables", LINK_REGISTERS(link));
     changeRegister(LINK_CLOCK(link), 0, 1);
     changeRegister(LINK_WIRES(link) + 4, 0, WIRES_MAY_CHANGE);
@@ -266,7 +271,7 @@ static void giveAddress(const Link *link, uint32_t place, uint32_t address) {
 
 // MARK: - The USB-A sockets' controller
 
-static const Link usbLink = { 1, "arm-io/apcie/pci-bridge1", 151, 153, SEEN_BEHIND(PCI_CHIPS_START), SEEN_BEHIND(PCI_CHIPS_START) };
+static const Link usbLink = { 1, "arm-io/apcie/pci-bridge1", 151, 153, NULL, SEEN_BEHIND(PCI_CHIPS_START), SEEN_BEHIND(PCI_CHIPS_START) };
 
 void tellUsbTranslation(void) { tellTranslation(&usbLink, "USB: the controller"); }
 
@@ -284,9 +289,30 @@ int reachUsbControllers(void) {
     return 1;
 }
 
-// MARK: - The network's chip
+// MARK: - The Wi-Fi's chip
 
-static const Link ethernetLink = { 2, "arm-io/apcie/pci-bridge2", 32, 33, SEEN_BEHIND(ETHERNET_ADDRESS), SEEN_BEHIND(ETHERNET_ADDRESS) };
+static const Link radioLink = { 0, "arm-io/apcie/pci-bridge0", 150, 152, giveRadioPower, SEEN_BEHIND(RADIO_MEMORY), SEEN_BEHIND(RADIO_REGISTERS) };
+
+uint32_t readRadioHead(uint32_t offset) { return readHead(LINK_BUS(&radioLink), 0, offset); }
+void writeRadioHead(uint32_t offset, uint32_t value) { writeHead(LINK_BUS(&radioLink), 0, offset, value); }
+void tellRadioTranslation(void) { tellTranslation(&radioLink, "Wi-Fi: the chip"); }
+
+int reachRadio(PhysicalAddress memory, uint32_t byteCount) {
+    changeRegister(LINK_START(&radioLink), 1, 0);       // it may have been in use
+    if (!startWires() || !startLink(&radioLink) || !openMemoryForChip(&radioLink, memory, byteCount, RADIO_SEES_MEMORY_AT)) return 0;
+    uint32_t identifier = openBehindLink(&radioLink);
+    kernelPrint("Wi-Fi: link %x, chip %x\n", readDevice(LINK_STATUS(&radioLink)), identifier);
+    if (identifier == ~0u) return 0;
+    writeRadioHead(HEAD_COMMAND, 0);
+    giveAddress(&radioLink, HEAD_ADDRESSES, SEEN_BEHIND(RADIO_REGISTERS));
+    giveAddress(&radioLink, HEAD_ADDRESSES + 8, SEEN_BEHIND(RADIO_MEMORY));
+    writeRadioHead(HEAD_COMMAND, MAY_ANSWER | MAY_ASK | NO_LINE_INTERRUPTS);
+    return 1;
+}
+
+// MARK: - Ethernet's chip
+
+static const Link ethernetLink = { 2, "arm-io/apcie/pci-bridge2", 32, 33, NULL, SEEN_BEHIND(ETHERNET_ADDRESS), SEEN_BEHIND(ETHERNET_ADDRESS) };
 
 uint32_t readEthernetHead(uint32_t offset) { return readHead(LINK_BUS(&ethernetLink), 0, offset); }
 void writeEthernetHead(uint32_t offset, uint32_t value) { writeHead(LINK_BUS(&ethernetLink), 0, offset, value); }
