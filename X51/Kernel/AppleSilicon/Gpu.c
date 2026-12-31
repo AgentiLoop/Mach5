@@ -4,6 +4,10 @@
 #include "Peripherals.h"
 #include "GpuStart.h"
 #include "GpuJob.h"
+#include "DriverKernel.h"
+
+int publishOwnDevice(const char *name, uint32_t permissions, const DeviceCalls *calls, void *context);      // Drivers.c
+int volumeIsMounted(void);                                                                                 // Files.c
 
 #define GPU_POWER               0x23B7003F8
 #define GPU_REGISTERS           0x204000000
@@ -492,7 +496,7 @@ static void testDrawing(void) {
         const GpuPicture *picture = &tests[number].picture;
         GpuContext *context = &contexts[number];
         uint8_t *color = NULL;
-        if (!openContext(context, number)) { kernelPrint("GPU test %u: no memory\n", (unsigned)number); return; }
+        if (!openContext(context, AGX_CONTEXTS + number)) { kernelPrint("GPU test %u: no memory\n", (unsigned)number); return; }
         for (uint32_t index = 0; index < tests[number].bindCount; index++) {
             uint64_t seen = tests[number].binds[index].seen;
             uint32_t byteCount = tests[number].binds[index].byteCount;
@@ -523,14 +527,118 @@ static void testDrawing(void) {
     }
 }
 #else
-static void testDrawing(void) { (void)openContext; (void)drawPicture; }     // until programs can ask for it
+static void testDrawing(void) {}
 #endif
+
+// MARK: - What programs see: /dev/agx0 and so on (Shared/AgxGpu.h)
+
+#define SHOWN_LIMIT 128u
+typedef struct { uint8_t *memory; uint64_t address; uint32_t byteCount; } Shown;        // byteCount 0: free
+typedef struct { GpuContext context; int isMade, isOpen; Shown shown[SHOWN_LIMIT]; } Client;
+static Client clients[AGX_CONTEXTS];    // a context stays when its program goes: the firmware knows it, and the next gets it
+static int isDrawing;                   // for one of them; others wait
+
+static int beginTurn(void) {
+    while (isDrawing) { int status = sleepOn(&isDrawing, 1, 0); if (status < 0) return status; }
+    isDrawing = 1;
+    return 0;
+}
+static void endTurnOfClient(void) { isDrawing = 0; wakeSleepers(&isDrawing); }
+
+static int showShare(Client *client, const AgxOrder *order) {
+    if (!order->byteCount || order->byteCount % DEVICE_PAGE || order->address % DEVICE_PAGE || order->address < AGX_START || order->address >= AGX_END || order->byteCount > AGX_END - order->address) return -X51ErrorInvalid;
+    Shown *free = NULL;
+    for (Shown *shown = client->shown; shown < client->shown + SHOWN_LIMIT; shown++) {
+        if (!shown->byteCount) { if (!free) free = shown; continue; }
+        if (order->address < shown->address + shown->byteCount && shown->address < order->address + order->byteCount) return -X51ErrorExists;
+    }
+    if (!free) return -X51ErrorOutOfMemory;
+    uint8_t *memory = holdShareAt((const void *)(uintptr_t)order->memory, order->byteCount);
+    if (!memory) return -X51ErrorBadAddress;
+    if (physicalAddress(memory) % DEVICE_PAGE) { releaseShareAt(memory); return -X51ErrorInvalid; }
+    int isPrograms = order->address >> 32 == AGX_PROGRAMS >> 32;
+    if (!showBlock(&client->context, order->address, memory, order->byteCount, isPrograms ? OWN_PROGRAMS : OWN_WRITABLE)) {
+        for (uint32_t offset = 0; offset < order->byteCount; offset += DEVICE_PAGE) { uint64_t *entry = entryOf(client->context.low, order->address + offset); if (entry) *entry = 0; }
+        forgetTables();
+        releaseShareAt(memory);
+        return -X51ErrorOutOfMemory;
+    }
+    forgetTables();
+    *free = (Shown){ memory, order->address, order->byteCount };
+    return 0;
+}
+
+static void hideShare(Client *client, Shown *shown) {
+    for (uint32_t offset = 0; offset < shown->byteCount; offset += DEVICE_PAGE) *entryOf(client->context.low, shown->address + offset) = 0;
+    forgetTables();
+    if (!hasFailed) releaseShareAt(shown->memory);      // else the chip may still be at it: nobody else gets that memory
+    shown->byteCount = 0;
+}
+
+static int obey(Client *client, const AgxOrder *order) {
+    if (hasFailed) return -X51ErrorDevice;
+    if (order->kind == AgxShow) return showShare(client, order);
+    if (order->kind == AgxHide) {
+        for (Shown *shown = client->shown; shown < client->shown + SHOWN_LIMIT; shown++) if (shown->byteCount && shown->address == order->address) { hideShare(client, shown); return 0; }
+        return -X51ErrorNotFound;
+    }
+    const GpuPicture *picture = &order->picture;
+    if (order->kind != AgxDraw || !picture->width || !picture->height || picture->width > AGX_LARGEST || picture->height > AGX_LARGEST) return -X51ErrorInvalid;
+    return drawPicture(&client->context, picture);
+}
+
+static int writeClient(void *place, DeviceRequest *request) {
+    AgxOrder order;
+    if (request->byteCount != sizeof order) return -X51ErrorInvalid;
+    memcpy(&order, request->bytes, sizeof order);
+    int status = beginTurn();
+    if (status < 0) return status;
+    status = obey(place, &order);
+    endTurnOfClient();
+    return status < 0 ? status : (int)sizeof order;
+}
+
+static int openClient(void *place) {
+    Client *client = place;
+    if (client->isOpen) return -X51ErrorBusy;
+    if (hasFailed) return -X51ErrorDevice;
+    client->isOpen = 1;
+    int status = beginTurn();
+    if (status == 0) {
+        if (!client->isMade) client->isMade = openContext(&client->context, (uint32_t)(client - clients));
+        if (!client->isMade) status = -X51ErrorOutOfMemory;
+        endTurnOfClient();
+    }
+    if (status < 0) client->isOpen = 0;
+    return status;
+}
+
+static void closeClient(void *place) {
+    Client *client = place;
+    while (isDrawing) sleepOn(&isDrawing, 0, 0);
+    isDrawing = 1;
+    for (Shown *shown = client->shown; shown < client->shown + SHOWN_LIMIT; shown++) if (shown->byteCount) hideShare(client, shown);
+    endTurnOfClient();
+    client->isOpen = 0;
+}
+
+static void publishClients(void) {
+    static const DeviceCalls calls = { .write = writeClient, .open = openClient, .close = closeClient };
+    while (!volumeIsMounted()) sleepMilliseconds(10);
+    for (uint32_t index = 0; index < AGX_CONTEXTS; index++) {
+        char name[] = "agx0";
+        name[3] = (char)('0' + index);
+        int status = publishOwnDevice(name, 0666, &calls, &clients[index]);
+        if (status < 0) kernelPrint("GPU: no /dev/%s: error %d\n", name, -status);
+    }
+}
 
 static void runGpu(void) {
     uint32_t started = uptimeMilliseconds();
     isRunning = startFirmware();
     if (isRunning) kernelPrint("GPU: its firmware runs, started in %u ms\n", (unsigned)(uptimeMilliseconds() - started));
     if (isRunning) testDrawing();
+    if (isRunning && !hasFailed) publishClients();
     while (isRunning && !hasFailed) { takeLetters(); takeEvents(); sleepMilliseconds(10); }
     endKernelProcess();
 }

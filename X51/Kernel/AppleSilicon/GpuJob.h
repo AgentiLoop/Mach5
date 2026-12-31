@@ -4,19 +4,8 @@
 #define X51_GPU_JOB_H
 
 #include <stddef.h>
+#include "AgxGpu.h"
 #include "GpuLayout.h"
-
-// What is drawn: commands and programs that somebody else has made, and pictures.
-typedef struct {
-    uint32_t width, height;
-    uint64_t commands, scissors, depthBiases, counts;       // `counts`: of pixels that were seen; 0: nobody counts
-    uint64_t depth, stencil, depthSettings;                 // 0: there is none
-    uint64_t color, colorBytes;
-    uint32_t begin, beginNeeds, end, endNeeds;              // the programs of each tile, and what they use
-    uint32_t resume, resumeNeeds, pause, pauseNeeds;        // the same if there was no room for all shapes at once
-    uint32_t mergeX, mergeY, depthClear;                    // the bits of floats; the first two are the tangent of 60 degrees / the size
-    uint32_t stencilClear, shapeSettings, sampleSettings;
-} GpuPicture;
 
 // Where the firmware sees what stays from job to job,
 typedef struct {
