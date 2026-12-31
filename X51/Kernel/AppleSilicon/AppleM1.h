@@ -23,6 +23,7 @@
 #define FIRST_FAST          4                   // what the board calls that one; X51 counts from there
 #define PROCESSORS_ADDRESS  0x23B754000         // +4: a bit for each processor that interrupts may reach; +12: which fast ones start
 #define FAST_CLOCK_ADDRESS  0x211E20020         // of the fast processors together: which of the steps their clock is at
+#define WIRES_START         0x380000000         // a gigabyte with what is behind the back left USB-C socket
 #define PCI_DEVICES_START   0x680000000         // a gigabyte with PCI Express's own registers, and one with those of chips behind it
 #define PCI_CHIPS_START     0x6C0000000
 #define USB_ADDRESSES       { PCI_CHIPS_START }
@@ -75,6 +76,25 @@ void tellUsbTranslation(void);
 
 // Monitor.c
 int startMonitor(uint32_t leastWidth, uint32_t leastHeight);     // 0: there is none. Else the boot arguments say what it shows
+
+// Sockets.c: the USB-C sockets
+void startSockets(void);
+
+// Wires.c: those of the back left one, and Thunderbolt. Both sleep
+const char *giveWiresToThunderbolt(int isTurned);       // NULL, or what went wrong
+void takeWiresBack(void);
+
+// Thunderbolt.c: its controller, which needs those wires from its start to its end. All sleep
+#define CABLE_IS_THERE      (1u << 0)
+#define CABLE_IS_TURNED     (1u << 1)
+#define CABLE_IS_ACTIVE     (1u << 2)
+#define CABLE_LISTENS_BOTH_WAYS (1u << 3)
+#define CABLE_IS_FAST       (1u << 4)           // 20 Gbit/s on each lane
+#define CABLE_IS_THUNDERBOLT (1u << 10)         // 2 or 3; else USB4
+const char *startThunderbolt(uint32_t cable);   // NULL, or what went wrong
+const char *tendThunderbolt(void);              // the same, now and then
+void stopThunderbolt(void);
+const char *thunderboltName(void);              // of what is plugged in; NULL: nothing answers
 
 // Gpu.c
 void startGpu(void);

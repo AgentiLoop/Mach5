@@ -93,6 +93,15 @@ static inline void writeDevice(PhysicalAddress address, uint32_t value) {
     __asm__ volatile("dsb sy" ::: "memory");
     *(volatile uint32_t *)kernelAddress(address) = value;
 }
+static inline uint64_t readDeviceWide(PhysicalAddress address) {
+    uint64_t value = *(volatile uint64_t *)kernelAddress(address);
+    __asm__ volatile("dsb sy" ::: "memory");
+    return value;
+}
+static inline void writeDeviceWide(PhysicalAddress address, uint64_t value) {
+    __asm__ volatile("dsb sy" ::: "memory");
+    *(volatile uint64_t *)kernelAddress(address) = value;
+}
 
 // For a device that may not be there: 0 if nothing answers.
 static inline int readDeviceSafely(PhysicalAddress address, uint32_t *value) { return readSafely(kernelAddress(address), value); }

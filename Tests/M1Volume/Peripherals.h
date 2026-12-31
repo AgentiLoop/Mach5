@@ -22,6 +22,7 @@ static inline int openDeviceTree(void) { return 1; }
 static inline void startDrive(void) {}
 static inline void startUsb(void) {}
 static inline void startGpu(void) {}
+static inline void startSockets(void) {}
 int driveIsReady(void);
 uint32_t driveBlockCount(void);
 int readDrive(uint32_t firstBlock, uint32_t blockCount, void *memory);
