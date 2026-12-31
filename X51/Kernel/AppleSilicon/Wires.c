@@ -31,8 +31,8 @@
 #define CROSSING_BITS           0x3FFFFu            // the protocol, and what belongs to a monitor
 #define CROSSING_THUNDERBOLT    0u
 #define CROSSING_TURNED         1u
+#define CROSSING_ONE_LANE       (1u << 5)       // of a monitor's: Apple's driver sets it for Thunderbolt too
 #define SEND_SUPPLIES           0x01B0u
-#define CLOCK_STATES            0x1014u
 #define CLOCK_COMMANDS          0x2000u
 #define FAST_CLOCK              0x2A00u
 #define FIRST_RECEIVER          0x9010u
@@ -142,7 +142,6 @@ const char *giveWiresToThunderbolt(int isTurned) {
     for (uint32_t index = 0; index < GROUP_COUNT; index++) for (const Setting *setting = settings[index]; setting < settings[index] + counts[index]; setting++)
         change(groups[index].place + (setting->place & PLACE_BITS), setting->mask, setting->value);
 
-    turnOn(CLOCK_STATES, 0x1FE000);
     turnOn(CLOCK_COMMANDS, 1u << 28);
     static const struct { uint16_t place; uint16_t bits; } supplies[] = {      // each needs a moment before the next
         { SUPPLIES, 1u << 3 }, { SUPPLIES, 1u << 1 }, { SUPPLIES, 1u << 5 },
@@ -156,7 +155,7 @@ const char *giveWiresToThunderbolt(int isTurned) {
     turnOn(FAST_CLOCK, 1u << 1);
     turnOn(FAST_CLOCK, 1u << 5);
     change(WIRES + LANE_USE, 0xFFF, 0);
-    change(WIRES + CROSSING, CROSSING_BITS, isTurned ? CROSSING_TURNED : CROSSING_THUNDERBOLT);
+    change(WIRES + CROSSING, CROSSING_BITS, CROSSING_ONE_LANE | (isTurned ? CROSSING_TURNED : CROSSING_THUNDERBOLT));
     turnOff(SWITCHES, SWITCHES_TURNED);
     turnOff(FIRST_RECEIVER, RECEIVER_IS_MONITORS);
     turnOff(SECOND_RECEIVER, RECEIVER_IS_MONITORS);
@@ -169,14 +168,14 @@ void takeWiresBack(void) {
     isAwake = 0;
 }
 
-// A picture that goes through Thunderbolt still has a clock of its own, as fast as the screen's link: 5.4 Gbit/s on each lane.
-// It comes from the clock that the wires themselves only need without Thunderbolt.
-#define CLOCK_IS_READY          0x0a74u           // bit 0
+// What a picture needs of the wires' part before it can go through Thunderbolt: the clock that they themselves only need without
+// Thunderbolt runs for the crossbar. This is what Apple's own driver does, as was seen by running it on
+// a real mini with m1n1 below it: which registers it wrote, and in which order.
+#define CLOCK_IS_READY          0x0A74u         // bit 0
 #define PICTURE_CLOCKS          0x7000u         // which of the clocks go to the crossbar
-#define PICTURE_CLOCK_BITS      0xFFF0u
-#define PICTURE_CLOCK_CHOICE    (1u << 4 | 1u << 7 | 1u << 10 | 7u << 13)
 #define PICTURE_CLOCK_STATE     0x7044u
 #define PICTURE_CLOCK_IS_LOCKED (1u << 3)
+#define CLOCK_OUTPUTS           0x2200u
 #define COMMAND_REQUEST         (1u << 0)
 #define COMMAND_TAKEN           (1u << 1)
 #define COMMAND_KEEPS           (1u << 28)
@@ -187,20 +186,20 @@ static int commandClock(uint32_t command) {
     turnOff(CLOCK_COMMANDS, COMMAND_REQUEST);
     return isRight;
 }
-int startPictureClock(void) {
+int preparePictureClock(void) {
     if (!isAwake || !becomes(WIRES + CLOCK_IS_READY, 1, 1)) return 0;
-    change(WIRES + PICTURE_CLOCKS, PICTURE_CLOCK_BITS, PICTURE_CLOCK_CHOICE);
+    turnOn(PICTURE_CLOCKS, 1u << 2);
+    turnOn(PICTURE_CLOCKS, 1u << 3);
+    change(WIRES + PICTURE_CLOCKS, 0x1FF0, 1u << 4);
+    turnOn(PICTURE_CLOCKS, 7u << 13);
     turnOff(0x2224, 3);
-    writeDevice(WIRES + 0x2080, 0x1C2 | 8u << 14 | 3u << 18 | 8u << 22 | 7u << 26);
-    change(WIRES + 0x2084, 0x0FFFFFFF, 0x3FFE | 0x1FFFu << 14);
-    change(WIRES + 0x2088, 0x3FFFFF, 4u << 9 | 1u << 14 | 5u << 16);
-    turnOn(0x2088, 1u << 22);
-    change(WIRES + 0x2208, 0x1Fu << 16, 7u << 16);
+    writeDevice(WIRES + 0x2080, 0x21C | 8u << 14 | 3u << 18 | 8u << 22 | 7u << 26);
+    change(WIRES + 0x2084, 0x0FFFFFFF, 0);
+    change(WIRES + 0x2088, 0x7FFFFF, 5u << 9 | 1u << 14 | 5u << 16 | 2u << 20 | 1u << 22);
+    change(WIRES + 0x2208, 0x1Fu << 16, 1u << 16);
     turnOn(0x2220, 1u << 7);
     turnOn(0x2214, 1);
-    turnOn(0x2200, 1u << 2 | 1u << 4 | 1u << 6);
-    if (!commandClock(0) || !becomes(WIRES + PICTURE_CLOCK_STATE, PICTURE_CLOCK_IS_LOCKED, PICTURE_CLOCK_IS_LOCKED) || !commandClock(0x2800)) return 0;
-    turnOff(PICTURE_CLOCKS, 3);
-    turnOn(PICTURE_CLOCKS, 3u << 2);        // out of its reset
+    turnOn(CLOCK_OUTPUTS, 1u << 2 | 1u << 4 | 1u << 6);
+    if (!commandClock(0) || !becomes(WIRES + PICTURE_CLOCK_STATE, PICTURE_CLOCK_IS_LOCKED, PICTURE_CLOCK_IS_LOCKED) || !commandClock(0x2000)) return 0;
     return 1;
 }

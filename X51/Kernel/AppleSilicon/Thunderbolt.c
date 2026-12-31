@@ -573,19 +573,46 @@ static int shareClock(void) {
     return isRight;
 }
 
+// MARK: - Both lanes of the link as one: twice as fast, and what Apple's driver does before it lets a picture through
+
+#define LANE_WIDTH_WANTED       (3u << 4)       // in the lane's second word: two of them
+#define LANE_JOINS              (1u << 15)
+#define LANE_WIDTH(value)       ((value) >> 20 & 0x3F)
+#define LANES_JOINED            2u
+#define OTHER_LANE(port)        ((port) & 1 ? (port) + 1 : (port) - 1)
+static int joinLanes(void) {
+    uint32_t farPort = far.words[1] >> 8 & 0x3F, value;
+    const struct { uint32_t route, port; } lanes[] = { { lanePort, farPort }, { lanePort, OTHER_LANE(farPort) }, { 0, lanePort }, { 0, OTHER_LANE(lanePort) } };
+    uint32_t parts[4];
+    for (uint32_t index = 0; index < 4; index++) if (!(parts[index] = findPortPart(lanes[index].route, lanes[index].port, LANE_PART))) return 0;
+    for (uint32_t waited = 0;; waited++) {      // the second one may come later
+        if (!readPort(0, lanes[3].port, parts[3] + 1, &value) || waited == PATIENCE_MILLISECONDS) return 0;
+        if (LANE_STATE(value) == LANE_IS_UP) break;
+        sleepMilliseconds(1);
+    }
+    for (uint32_t index = 0; index < 4; index++) if (!changePort(lanes[index].route, lanes[index].port, parts[index] + 1, LANE_WIDTH_WANTED, LANE_WIDTH_WANTED)) return 0;
+    if (!changePort(0, lanePort, parts[2] + 1, 0, LANE_JOINS)) return 0;
+    for (uint32_t waited = 0; waited < PATIENCE_MILLISECONDS; waited++) {
+        if (readPort(0, lanePort, parts[2] + 1, &value) && LANE_WIDTH(value) == LANES_JOINED) return 1;
+        sleepMilliseconds(1);
+    }
+    return 0;
+}
+
 // MARK: - The way for a picture: from the M1's router, which takes it from a display processor (DisplayPort in), over the link
 // to the port of the device that has the screen behind it (DisplayPort out). It is three ways: the picture's, and what is said
 // beside it in each direction. On each, a port that something comes in by knows under a number where it goes on, and under which number.
 
 #define PORT_KIND_PICTURE_IN    0x0E0101u
 #define PORT_KIND_PICTURE_OUT   0x0E0102u
-#define INPUT_IS_HELD           0x381E5000C     // the first picture port's: 1 at first, and then nothing is said through it
 #define PICTURE_PART            4u
 #define PICTURE_RUNS            (3u << 30)
 #define PICTURE_NUMBER          9u              // at both ends, as the USB4 specification has them
 #define SAID_NUMBER             8u
-#define LINK_PICTURE_NUMBER     8u              // on the link, to the device
-#define LINK_SAID_NUMBER        9u
+#define LINK_PICTURE_NUMBER(way) (8 + 2 * (way)) // on the link, to the device
+#define LINK_SAID_NUMBER(way)   (9 + 2 * (way))
+#define LINK_ANSWER_NUMBER(way) (8 + (way))     // and from it
+#define WAYS                    2u              // a 5K screen is two halves, each with a way of its own
 #define PICTURE_IS_THERE        (1u << 6)       // in the second word: there is a screen
 #define PICTURE_CAN             4u              // the words with what this end can, what the other can, and what both can
 #define PICTURE_OTHER_CAN       5u
@@ -603,9 +630,9 @@ static int shareClock(void) {
 #define OPERATION_TELLS_ROOM    0x33u
 #define ROOM_FOR_SAID           2u
 
-static uint32_t pictureIn, pictureInPart, pictureOut, pictureOutPart;   // ports, and where their part for it is. 0: no way
-static uint32_t pictureState;
-static int hasTriedWay, hasMonitor;
+typedef struct { uint32_t in, inPart, out, outPart, state; int isTried; } Way;       // ports, and where their part for a picture is. in is 0: no way
+static Way ways[WAYS];
+static int hasMonitor;
 
 static uint32_t findPort(uint32_t route, const uint32_t *router, uint32_t wanted, uint32_t after) {     // the next of a kind. 0: none
     uint32_t kind;
@@ -639,79 +666,82 @@ static int setHop(const Hop *hop) {
 }
 
 // Before its screen is awake a device does not say what that can.
-static uint32_t findScreen(uint32_t *part) {
+static uint32_t findScreen(uint32_t after, uint32_t *part) {
     uint32_t can;
-    for (uint32_t port = 0; (port = findPort(lanePort, far.words, PORT_KIND_PICTURE_OUT, port));) if ((*part = findPortPart(lanePort, port, PICTURE_PART)) && readPort(lanePort, port, *part + PICTURE_CAN, &can) && can) return port;
+    for (uint32_t port = after; (port = findPort(lanePort, far.words, PORT_KIND_PICTURE_OUT, port));) if ((*part = findPortPart(lanePort, port, PICTURE_PART)) && readPort(lanePort, port, *part + PICTURE_CAN, &can) && can) return port;
     return 0;
 }
-static const char *openPictureWay(uint32_t out, uint32_t outPart) {
+static const char *openPictureWay(uint32_t which) {
+    Way *way = &ways[which];
+    const uint32_t out = way->out;
     uint32_t near[ROUTER_WORDS], farPort = far.words[1] >> 8 & 0x3F, value, state, nearCan, farCan, words[2];
     int isFarUsb4 = ROUTER_IS_USB4(far.words);
     if (!readRouter(0, 0, near, ROUTER_WORDS)) return "the M1's router does not answer";
-    uint32_t in = findPort(0, near, PORT_KIND_PICTURE_IN, 0);
+    uint32_t in = findPort(0, near, PORT_KIND_PICTURE_IN, which ? ways[0].in : 0);
     if (!in) return "the M1's router takes no picture";
-    pictureInPart = findPortPart(0, in, PICTURE_PART);
-    pictureOutPart = outPart;
-    if (!pictureInPart) return "a port for a picture is not as it should be";
+    way->inPart = findPortPart(0, in, PICTURE_PART);
+    if (!way->inPart) return "a port for a picture is not as it should be";
     if (!operate(0, OPERATION_TAKES_PICTURE, in, &state)) return "the M1's router does not answer";
     if (state & OPERATION_FAILED && !(state & OPERATION_IS_UNKNOWN)) return "the M1's router has no picture to take";
 
-    if (!readPort(0, in, pictureInPart + PICTURE_CAN, &nearCan) || !readPort(lanePort, out, pictureOutPart + PICTURE_CAN, &farCan)) return "what the ends can is not known";
+    if (!readPort(0, in, way->inPart + PICTURE_CAN, &nearCan) || !readPort(lanePort, out, way->outPart + PICTURE_CAN, &farCan)) return "what the ends can is not known";
     kernelPrint("Thunderbolt: a picture can go from port %u (%08x) to port %u (%08x: speed %u, %u lanes)\n", (unsigned)in, (unsigned)nearCan, (unsigned)out, (unsigned)farCan, (unsigned)CAN_SPEED(farCan), (unsigned)CAN_LANES(farCan));
     if (CAN_SPEED(farCan) > SPEED_HBR2) farCan = (farCan & ~CAN_SPEED_BITS) | SPEED_HBR2 << 8;
-    if (!ask(PacketWrite, lanePort, SpacePort, out, pictureOutPart + PICTURE_OTHER_CAN, &nearCan, 1) || !ask(PacketWrite, 0, SpacePort, in, pictureInPart + PICTURE_OTHER_CAN, &farCan, 1)) return "the ends do not take what the other can";
+    if (!ask(PacketWrite, lanePort, SpacePort, out, way->outPart + PICTURE_OTHER_CAN, &nearCan, 1) || !ask(PacketWrite, 0, SpacePort, in, way->inPart + PICTURE_OTHER_CAN, &farCan, 1)) return "the ends do not take what the other can";
 
     if (!readPort(lanePort, farPort, 4, &value)) return "the device's socket does not answer";
-    uint32_t all = value >> 20 & 0x3FF, room = all > 14 ? 12 : all > 2 ? all - 2 : 0;       // only for the picture
+    uint32_t all = value >> 20 & 0x3FF, room = 12 * (which + 1);         // only for the pictures
+    if (room + 2 > all) room = all > 2 ? all - 2 : 0;
     value = (value & ~0x3FFu) | room;
     if (!ask(PacketWrite, lanePort, SpacePort, farPort, 4, &value, 1)) return "the device has no room";
 
     uint32_t said = roomForSaid();
     const Hop hops[] = {
-        { 0, in, PICTURE_NUMBER, lanePort, LINK_PICTURE_NUMBER, HOP_RANK(1u), 0, 1 },
-        { lanePort, farPort, LINK_PICTURE_NUMBER, out, PICTURE_NUMBER, HOP_RANK(1u), 0, 0 },
-        { 0, in, SAID_NUMBER, lanePort, LINK_SAID_NUMBER, HOP_RANK(2u) | HOP_WAITS_IN | HOP_WAITS_OUT, said, 1 },
-        { lanePort, farPort, LINK_SAID_NUMBER, out, SAID_NUMBER, HOP_RANK(2u) | HOP_WAITS_IN, 1, 0 },
-        { lanePort, out, SAID_NUMBER, farPort, SAID_NUMBER, HOP_RANK(2u) | HOP_WAITS_IN | HOP_WAITS_OUT, 1, isFarUsb4 },
-        { 0, lanePort, SAID_NUMBER, in, SAID_NUMBER, HOP_RANK(2u) | HOP_WAITS_IN, said, 0 },
+        { 0, in, PICTURE_NUMBER, lanePort, LINK_PICTURE_NUMBER(which), HOP_RANK(1u), 0, 1 },
+        { lanePort, farPort, LINK_PICTURE_NUMBER(which), out, PICTURE_NUMBER, HOP_RANK(1u), 0, 0 },
+        { 0, in, SAID_NUMBER, lanePort, LINK_SAID_NUMBER(which), HOP_RANK(2u) | HOP_WAITS_IN | HOP_WAITS_OUT, said, 1 },
+        { lanePort, farPort, LINK_SAID_NUMBER(which), out, SAID_NUMBER, HOP_RANK(2u) | HOP_WAITS_IN, 1, 0 },
+        { lanePort, out, SAID_NUMBER, farPort, LINK_ANSWER_NUMBER(which), HOP_RANK(2u) | HOP_WAITS_IN | HOP_WAITS_OUT, 1, isFarUsb4 },
+        { 0, lanePort, LINK_ANSWER_NUMBER(which), in, SAID_NUMBER, HOP_RANK(2u) | HOP_WAITS_IN, said, 0 },
     };
     for (uint32_t index = 0; index < sizeof hops / sizeof *hops; index++) if (!setHop(&hops[index])) return "a hop is refused";
 
     if (!isFarUsb4) {                           // an older one must be told its own numbers
-        if (!ask(PacketRead, lanePort, SpacePort, out, pictureOutPart, words, 2)) return "the device's screen does not answer";
+        if (!ask(PacketRead, lanePort, SpacePort, out, way->outPart, words, 2)) return "the device's screen does not answer";
         words[0] = (words[0] & ~(0x7FFu << 16)) | PICTURE_NUMBER << 16;
         words[1] = (words[1] & ~0x3FFFFFu) | SAID_NUMBER << 11 | SAID_NUMBER;
-        if (!ask(PacketWrite, lanePort, SpacePort, out, pictureOutPart, words, 2)) return "the device's screen does not take its numbers";
+        if (!ask(PacketWrite, lanePort, SpacePort, out, way->outPart, words, 2)) return "the device's screen does not take its numbers";
     }
-    writeDevice(INPUT_IS_HELD, 0);
     for (int isOut = 0; isOut < 2; isOut++) {
-        uint32_t route = isOut ? lanePort : 0, port = isOut ? out : in, part = isOut ? pictureOutPart : pictureInPart;
+        uint32_t route = isOut ? lanePort : 0, port = isOut ? out : in, part = isOut ? way->outPart : way->inPart;
         if (!readPort(route, port, part, &value)) return "an end of the way does not answer";
         value |= PICTURE_RUNS;
         if (!ask(PacketWrite, route, SpacePort, port, part, &value, 1)) return "an end of the way does not start";
     }
-    pictureIn = in;
-    pictureOut = out;
-    pictureState = ~0u;
+    way->in = in;
+    way->state = ~0u;
     return NULL;
 }
 static void watchPicture(void) {
-    uint32_t state, both;
-    if (!pictureIn && isLinked && !hasTriedWay) {
-        uint32_t part, out = findScreen(&part);
-        if (!out) return;
-        if (!hasMonitor) { hasMonitor = 1; startSecondMonitor(); }
-        if (!secondMonitorListens()) return;    // it must hear that something is plugged in, or the screen stays silent
-        hasTriedWay = 1;
-        const char *why = openPictureWay(out, part);
-        if (why) kernelPrint("Thunderbolt: no way for a picture: %s\n", why);
+    for (uint32_t which = 0; which < WAYS && isLinked; which++) {
+        Way *way = &ways[which];
+        uint32_t state, both;
+        if (!way->in && !way->isTried) {
+            if (which && !ways[0].in) return;
+            if (!(way->out = findScreen(which ? ways[0].out : 0, &way->outPart))) return;
+            if (!hasMonitor) { hasMonitor = 1; startSecondMonitor(); }
+            if (!secondMonitorListens(which, way->out)) return;     // it must hear that something is plugged in, or the screen stays silent
+            way->isTried = 1;
+            const char *why = openPictureWay(which);
+            if (why) kernelPrint("Thunderbolt: no way for a picture: %s\n", why);
+        }
+        if (!way->in || !readPort(0, way->in, way->inPart + 2, &state) || !readPort(0, way->in, way->inPart + PICTURE_BOTH_CAN, &both)) return;
+        state = (state & PICTURE_IS_THERE) | both >> 31;
+        if (state == way->state) continue;
+        way->state = state;
+        if (state & PICTURE_IS_THERE) tellSecondMonitor(which);
+        kernelPrint("Thunderbolt: way %u for a picture is open; %s, %s (%08x)\n", (unsigned)which + 1, state & PICTURE_IS_THERE ? "a screen is at its end" : "no screen is heard yet", state & 1 ? "read" : "not yet read", (unsigned)both);
     }
-    if (!pictureIn || !readPort(0, pictureIn, pictureInPart + 2, &state) || !readPort(0, pictureIn, pictureInPart + PICTURE_BOTH_CAN, &both)) return;
-    state = (state & PICTURE_IS_THERE) | both >> 31;
-    if (state == pictureState) return;
-    pictureState = state;
-    if (state & PICTURE_IS_THERE) tellSecondMonitor();
-    kernelPrint("Thunderbolt: the way for a picture is open; %s, %s (%08x)\n", state & PICTURE_IS_THERE ? "a screen is at its end" : "no screen is heard yet", state & 1 ? "read" : "not yet read", (unsigned)both);
 }
 
 static void meetDevice(void) {
@@ -725,8 +755,9 @@ static void meetDevice(void) {
     if (!ROUTER_IS_USB4(far.words)) { letItTell(); tellLinkIsUsed(); }
     kernelPrint("Thunderbolt: %s%s%s, router %04x:%04x, %u ports, Thunderbolt %s\n", hasNames ? far.maker : "a device that does not say its name", hasNames ? " " : "", far.name,
                 (unsigned)(far.words[0] & 0xFFFF), (unsigned)(far.words[0] >> 16), (unsigned)ROUTER_PORTS(far.words), ROUTER_IS_USB4(far.words) ? "4 or USB4" : "3 or older");
+    if (!joinLanes()) kernelPrint("Thunderbolt: the link has only one lane\n");
     if (!shareClock()) kernelPrint("Thunderbolt: the routers have no common clock\n");
-    if (!findPort(lanePort, far.words, PORT_KIND_PICTURE_OUT, 0)) { hasTriedWay = 1; kernelPrint("Thunderbolt: the device has no screen\n"); }
+    if (!findPort(lanePort, far.words, PORT_KIND_PICTURE_OUT, 0)) { ways[0].isTried = 1; kernelPrint("Thunderbolt: the device has no screen\n"); }
     watchPicture();
 }
 
@@ -741,8 +772,8 @@ const char *startThunderbolt(uint32_t cable) {
     firmwarePower = ownPower = POWER_UNKNOWN;
     posts = 0;
     areAllPostsSaid = hasCrashMemory = isLinked = 0;
-    crashPlace = logPlace = logLineBytes = pictureIn = pictureOut = 0;
-    hasTriedWay = 0;
+    crashPlace = logPlace = logLineBytes = 0;
+    memset(ways, 0, sizeof ways);
     for (uint32_t index = 0; index < GROUP_COUNT; index++) if (!(settings[index] = settingsOf(index, &counts[index]))) return groups[index].name;
     change(SLOW_WIRE_PIN, PIN_USE_BITS, PIN_IS_SLOW_WIRE);
     hasPower = 1;

@@ -145,16 +145,55 @@ static int say(Talk *talk, uint32_t channel, uint32_t kind, const Envelope *enve
     return sendLetter(talk->post, RING_LETTER(RingWritten) | place);
 }
 
+// MARK: - The way into Thunderbolt. How it is opened, and when, is what Apple's driver does: it was watched on a real mini
+
+// Between the display processor and the socket's three ways: what each bit does is not known, only the order.
+#define CROSSING                0x38304C000
+enum { CrossingChoice = 0x60 };
+static void setCrossing(uint32_t way) {
+    enum { WriteClock = 0x00, WriteRest = 0x04, WriteOn = 0x08, ReadClock = 0x20, ReadRest = 0x28, ReadOn = 0x2C, OutClock = 0x40, OutRest = 0x48, OutOn = 0x4C, DisplayOn = 0x50, SocketOn = 0x70, Setting = 0xC00 };
+    const uint32_t bit = 1u << way, readBit = 1u << 2 * way, outBit = 1u << 4 * way;       // of the display processor's port, and of the input
+#define ON(place, bit)  change(CROSSING + (place), 0, bit)
+#define OFF(place, bit) change(CROSSING + (place), bit, 0)
+    writeDevice(CROSSING + Setting, 0);
+    OFF(WriteRest, bit); OFF(ReadRest, bit); OFF(OutRest, outBit);
+    ON(WriteOn, bit); ON(ReadOn, readBit); ON(OutOn, outBit);
+    ON(WriteClock, bit); ON(ReadClock, bit); ON(OutClock, outBit);
+    ON(SocketOn, outBit); ON(DisplayOn, bit);
+    OFF(ReadClock, bit); sleepMilliseconds(1); ON(ReadClock, bit);     // else nothing comes through
+#undef ON
+#undef OFF
+}
+
+// Where Thunderbolt takes the picture. Its events are taken as heard, before anything can come.
+#define INPUT(way)              (0x381E50000 + 0x8000 * (uint64_t)(way))
+#define INPUT_EVENTS(way)       (INPUT(way) + 0x00)
+#define INPUT_PLUG_EVENTS(way)  (INPUT(way) + 0x04)
+#define INPUT_TELLS(way)        (INPUT(way) + 0x08)
+#define INPUT_IS_HELD(way)      (INPUT(way) + 0x0C)  // 1 at first, and then nothing is said through it
+#define INPUTS_TELL             0x381E45008     // of both, the same
+static void clearInput(uint32_t way) {
+    writeDevice(INPUTS_TELL, 6);
+    writeDevice(INPUT_TELLS(way), 3);
+    writeDevice(INPUT_PLUG_EVENTS(way), readDevice(INPUT_PLUG_EVENTS(way)));
+    writeDevice(INPUT_EVENTS(way), readDevice(INPUT_EVENTS(way)));
+}
+static void openInput(uint32_t way) {   // it has the display processor's port with the same number
+    if (way) change(CROSSING + CrossingChoice, 0xF00F0, 0x10010); else change(CROSSING + CrossingChoice, 0xF00F, 0);
+    writeDevice(INPUT_IS_HELD(way), 0);
+}
+
 // MARK: - What the firmware asks of the port: what the wires can, and to set them. Behind Thunderbolt there is nothing to set
 
-enum { PortMostSettings = 2, PortSettings = 4, PortMostSpeed = 7, PortSpeed = 8, PortSetSpeed = 9, PortMostLanes = 10, PortLanes = 11, PortSetLanes = 12, PortCanSpread = 13, PortCanTellPlug = 18, PortTiles = 21 };
+enum { PortActivates = 0, PortMostSettings = 2, PortSettings = 4, PortHasChanged = 6, PortMostSpeed = 7, PortSpeed = 8, PortSetSpeed = 9, PortMostLanes = 10, PortLanes = 11, PortSetLanes = 12, PortCanSpread = 13, PortCanTellPlug = 18, PortTiles = 21 };
 #define CALL_HEAD               68u
 #define CALL_KIND               8u
 #define CALL_BYTES              12u
 #define CALL_VALUE              16u             // where the first number is, behind the status
-#define SPEED_HBR2              0x14u
+#define SPEED_HBR3              0x1Eu
 #define LANES                   4u
-static uint32_t speed, lanes;
+static uint32_t speeds[2], laneCounts[2], portChannels[2];      // of both ports
+static int isClockReady;
 
 static void answerCall(Talk *talk, uint32_t channel, const Envelope *asked, const uint8_t *bytes, uint32_t byteCount) {
     uint8_t reply[512];
@@ -163,22 +202,29 @@ static void answerCall(Talk *talk, uint32_t channel, const Envelope *asked, cons
     memcpy(&kind, bytes + CALL_KIND, 4);
     memcpy(&count, bytes + CALL_BYTES, 4);
     if (count > byteCount - CALL_HEAD) return;
+    const uint32_t way = channel == portChannels[1];
+    uint32_t *speed = &speeds[way], *lanes = &laneCounts[way];
     memcpy(reply, bytes, byteCount);
     uint32_t known = count < sizeof values ? count : (uint32_t)sizeof values;
     memcpy(values, bytes + CALL_HEAD, known);
-    uint32_t *value = values + CALL_VALUE / 4, wanted = *value;
+    uint32_t *value = values + CALL_VALUE / 4, wanted = *value, first = values[0];
     if (kind == PortMostSettings || kind == PortMostSpeed || kind == PortSpeed || kind == PortMostLanes || kind == PortLanes || kind == PortCanSpread || kind == PortCanTellPlug) memset(values, 0, sizeof values);
     values[0] = 0;
     switch (kind) {
-    case PortMostSettings: value[0] = value[1] = 3; break;
+    case PortActivates: openInput(way); break;
     case PortSettings: values[0] = LANES; break;
-    case PortMostSpeed: *value = SPEED_HBR2; break;
-    case PortSpeed: *value = speed; break;
-    case PortSetSpeed: speed = wanted; if (speed && !startPictureClock()) kernelPrint("Second monitor: its clock does not run\n"); break;
+    case PortMostSpeed: *value = SPEED_HBR3; break;         // the screen takes less
+    case PortSpeed: *value = *speed; break;
+    case PortSetSpeed:
+        *speed = wanted;
+        if (wanted && !isClockReady && !(isClockReady = preparePictureClock())) fail("its clock does not run");
+        break;
+    case PortHasChanged: if (*speed) setCrossing(way); break;
     case PortMostLanes: *value = LANES; break;
-    case PortLanes: *value = lanes; break;
-    case PortSetLanes: lanes = wanted; break;
-    case PortTiles: values[0] = 1; break;
+    case PortLanes: *value = *lanes; break;
+    case PortSetLanes: *lanes = wanted; break;
+    case PortTiles: values[0] = first; break;       // yes: it waits for the other half of a screen in two
+    case PortCanTellPlug: *value = 1; break;
     default: break;
     }
     memcpy(reply + CALL_HEAD, values, known);
@@ -205,7 +251,10 @@ static void takeItems(Talk *talk) {
         const uint8_t *bytes = item->bytes + sizeof *envelope;
         uint32_t count = item->byteCount - (uint32_t)sizeof *envelope;
         if (envelope->category == CategoryReport && envelope->type == TypeAnnounce) {
-            if (!talk->isFound && talk->service && isIn(talk->service, bytes, count)) { talk->isFound = 1; talk->channel = item->channel; }     // the first port, if there are two
+            if (talk->service && isIn(talk->service, bytes, count)) {
+                if (talk == &port && talk->isFound) portChannels[1] = item->channel;       // there are two
+                else { talk->isFound = 1; talk->channel = item->channel; if (talk == &port) portChannels[0] = item->channel; }
+            }
         }
         else if (envelope->category == CategoryNotice && envelope->type == TypeService) answerCall(talk, item->channel, envelope, bytes, count);
         else if (envelope->category == CategoryReply && count >= sizeof talk->status) { memcpy(&talk->status, bytes, sizeof talk->status); talk->hasAnswer = 1; }
@@ -335,36 +384,20 @@ typedef struct __attribute__((packed)) { uint16_t unused, group; uint32_t what, 
 _Static_assert(sizeof(PortQuestion) == 64, "as the firmware has it");
 #define PORT_MILLISECONDS       20000u          // it answers a plug only when it has read the screen
 #define PORT_MARK               0x69706378u
+#define PORT_CAN_CONNECT        0, 12
 #define PORT_CONNECTS           0, 11
 #define PORT_TAKES_SCREEN       0, 6
 #define PORT_IS_PLUGGED         8, 8
 #define TARGET_IS_THERE         (1u << 15)
+#define CONNECTS_THROUGH        0x101u          // Thunderbolt; above it is the port of the device. Without it the screen is read, and gets no picture
 #define TARGET_FIRST_WAY        1u              // of a socket: 0 its own wires, 1 and 2 through Thunderbolt
-static int askPort(uint32_t group, uint32_t what, const uint32_t *values, uint32_t byteCount) {
+static int askPort(uint32_t way, uint32_t group, uint32_t what, const uint32_t *values, uint32_t byteCount) {
     PortQuestion *question = (PortQuestion *)(void *)port.question;
     *question = (PortQuestion){ .group = (uint16_t)group, .what = what, .byteCount = byteCount, .mark = PORT_MARK };
     memset(port.question + sizeof *question, 0, byteCount);
     if (values) memcpy(port.question + sizeof *question, values, byteCount);
-    int isRight = ask(&port, (uint32_t)sizeof *question + byteCount, PORT_MILLISECONDS);
-    return isRight;
-}
-
-// Between the display processor and the socket's three ways: what each bit does is not known, only the order.
-#define CROSSING                0x38304C000
-static void setCrossing(void) {
-    enum { WriteClock = 0x00, WriteRest = 0x04, WriteOn = 0x08, ReadClock = 0x20, ReadRest = 0x28, ReadOn = 0x2C, OutClock = 0x40, OutRest = 0x48, OutOn = 0x4C, DisplayOn = 0x50, Choice = 0x60, SocketOn = 0x70, Setting = 0xC00 };
-#define ON(place)  change(CROSSING + (place), 0, 1)
-#define OFF(place) change(CROSSING + (place), 1, 0)
-    writeDevice(CROSSING + Setting, 0);
-    ON(OutRest); OFF(OutOn); OFF(OutClock); OFF(SocketOn);
-    change(CROSSING + Choice, 0xF00F, 0);       // the first way through Thunderbolt has the display processor's first port
-    OFF(WriteRest); OFF(ReadRest); OFF(OutRest);
-    ON(WriteOn); ON(ReadOn); ON(OutOn);
-    ON(WriteClock); ON(ReadClock); ON(OutClock);
-    ON(SocketOn); ON(DisplayOn);
-    OFF(ReadClock); sleepMilliseconds(1); ON(ReadClock);        // else nothing comes through
-#undef ON
-#undef OFF
+    port.channel = portChannels[way];
+    return ask(&port, (uint32_t)sizeof *question + byteCount, PORT_MILLISECONDS);
 }
 
 // MARK: - All of it
@@ -418,11 +451,13 @@ static int isNearer(const Size *one, const Size *other) {       // to 60 picture
     return far < otherFar;
 }
 
+static int connectHalf(uint32_t way);
 static int showOnSecond(void) {
     uint32_t width = (uint32_t)bootArguments.glassWidth, height = (uint32_t)bootArguments.glassHeight, bytesPerRow = (uint32_t)bootArguments.glassBytesPerRow, told[3] = { 0 }, count;
     struct { Size size; Color color; } mode = { .size = { .isUsable = 0 } };
-    for (uint32_t turn = 0; turn < 50 && !((told[0] & 0xFF) && told[1] && told[2]); turn++) {      // it does not know at once
+    for (uint32_t turn = 0; turn < 150 && !((told[0] & 0xFF) && told[1] && told[2]); turn++) {     // it does not know at once, and only when both halves are there
         if (turn) listenFor(100);
+        if (!connectHalf(1)) return 0;
         if (!askDisplay(AskMonitor, NULL, 0, PATIENCE_MILLISECONDS)) return 0;
         memcpy(told, displaySaid(), sizeof told);
     }
@@ -450,24 +485,34 @@ static int showOnSecond(void) {
     if (!askDisplay(AskMode, &mode, sizeof mode, 5000)) { listenFor(500); if (!askDisplay(AskMode, &mode, sizeof mode, 5000)) return fail("the screen does not take the size"); }
     const Surface surface = { .planes = { { .address = seen, .bytesPerRow = bytesPerRow, .format = FORMAT_ROWS } }, .planeCount = 1, .width = width, .height = height, .format = FORMAT_TEN_BITS, .colors = COLORS_USUAL, .curve = CURVE_USUAL };
     if (!askDisplay(AskSurface, &surface, sizeof surface, PATIENCE_MILLISECONDS)) return fail("the screen does not take the picture");
-    kernelPrint("Second monitor: its screen has %u x %u, %u pictures a second, but gets no picture yet\n", (unsigned)width, (unsigned)height, (unsigned)((mode.size.rate + 0x8000) >> 16));
+    kernelPrint("Second monitor: its screen has %u x %u, %u pictures a second\n", (unsigned)width, (unsigned)height, (unsigned)((mode.size.rate + 0x8000) >> 16));
     return 1;
 }
 
-static int listens, isTold;
-int secondMonitorListens(void) { return listens; }
-void tellSecondMonitor(void) { isTold = 1; }
+static volatile int farPorts[2], listens[2], isTold[2];
+static int hasPlugged[2];
+int secondMonitorListens(uint32_t way, uint32_t farPort) { farPorts[way] = (int)farPort; return listens[way]; }
+void tellSecondMonitor(uint32_t way) { isTold[way] = 1; }
+
+// As far as it can be now: a screen may have another half, which says so only when the first is in use. 0: something went wrong
+static int connectHalf(uint32_t way) {
+    const uint32_t target = (TARGET_FIRST_WAY + way) | TARGET_IS_THERE, asked[12] = { CONNECTS_THROUGH, target }, wanted[8] = { CONNECTS_THROUGH | (uint32_t)farPorts[way] << 16, target }, plugged[8] = { 0, 0, 0, 0, 1 };
+    if (farPorts[way] && !listens[way]) {
+        clearInput(way);
+        if (!askPort(way, PORT_CAN_CONNECT, asked, 48) || !askPort(way, PORT_CONNECTS, wanted, 32) || !askPort(way, PORT_TAKES_SCREEN, NULL, 16)) return fail("its port does not connect");
+        listens[way] = 1;
+    }
+    if (!isTold[way] || hasPlugged[way]) return 1;
+    hasPlugged[way] = 1;
+    return askPort(way, PORT_IS_PLUGGED, plugged, 32) || fail("it does not take the screen");
+}
 
 static void runSecondMonitor(void) {
-    const uint32_t target[8] = { 0, TARGET_FIRST_WAY | TARGET_IS_THERE }, plugged[8] = { 0, 0, 0, 0, 1 };
     if (wakeFirmware()) {
-        setCrossing();
-        if (!askPort(PORT_CONNECTS, target, 32) || !askPort(PORT_TAKES_SCREEN, NULL, 16)) fail("its port does not connect");
-        listens = !trouble;
-        for (uint32_t waited = 0; !trouble && !isTold; waited++) { listenFor(10); if (waited == 1000) fail("the screen is not heard"); }
-        if (!trouble && askPort(PORT_IS_PLUGGED, plugged, 32)) showOnSecond();
+        for (uint32_t waited = 0; connectHalf(0) && !hasPlugged[0]; waited++) { listenFor(10); if (waited == 1000) fail("the screen is not heard"); }
+        if (!trouble) showOnSecond();
     }
-    listens = 1;                        // the way may be opened without it too
+    listens[0] = listens[1] = 1;        // the ways may be opened without it too
     if (trouble) kernelPrint("Second monitor: %s\n", trouble);
     while (!trouble) listenFor(1000);   // else its firmware waits for its letters to be read
     endKernelProcess();
