@@ -63,7 +63,8 @@ static void hearLetter(uint64_t post, uint64_t letter) {
 }
 
 // MARK: - The routers. The first: ports 1 and 2 are the socket's, 3 the rings', and Apple's part is at 0x40. The other is an older one
-static uint32_t own[256], ownPorts[4][64], other[256];
+static uint32_t own[256], ownPorts[5][64], other[256], otherPorts[6][64], ownHops[5][32], otherHops[6][32];
+static int hasNoScreen, isPictureTaken;
 static uint8_t names[128];
 static uint32_t nameBytes, bitsIn, bitsHeard, bitsOut;
 static uint32_t cableHeard, inPlace, thanksHeard;
@@ -122,8 +123,9 @@ static void hearPacket(uint32_t kind, const uint32_t *words, uint32_t count) {
     uint32_t answer[20] = { 1u << 31, route, words[2] };
     if (isMute) return;
     if (route == 1 && (isComputer || !cableHeard || !(own[3] >> 31))) { answer[2] = 1; sendBack(3, answer, 3); return; }
-    uint32_t *from = space == 1 ? ownPorts[port] : route ? other : own;
-    assert(space == 1 ? !route && port >= 1 && port <= 3 && place + length <= 64 : space == 2 && !port && place + length <= 256);
+    uint32_t *from = space == 2 ? route ? other : own : space == 1 ? route ? otherPorts[port] : ownPorts[port] : route ? otherHops[port] : ownHops[port];
+    assert(space == 2 ? !port && place + length <= 256 : port >= 1 && port <= (route ? 5 : 4) && place + length <= (space ? 64 : 32));
+    if (route && port == 2) { answer[2] = 4; sendBack(3, answer, 3); return; }         // there is no such port
     if (space == 2) answer[2] |= (route ? 3u : 3u) << 19;
     if (wantsToSay) { wantsToSay = 0; sendBack(5, (uint32_t[]){ 1u << 31, 0, 1 }, 3); }
     if (kind == 1) { memcpy(answer + 3, from + place, length * 4); sendBack(1, answer, 3 + length); return; }
@@ -135,6 +137,15 @@ static void hearPacket(uint32_t kind, const uint32_t *words, uint32_t count) {
         assert(!(ownPorts[1][4] >> 31) && !(ownPorts[2][4] >> 31) && own[3] >> 31);
         ownPorts[1][0x11] = (hasNoLink ? 7u : 2u) << 26;
         wantsToSay = 1;
+    }
+    if (from == own && place == 26) {
+        assert(words[3] >> 31);
+        if (words[3] == (1u << 31 | 0x11)) { assert(own[25] == 4); own[26] = 0x11 | (isPictureTaken ? 1u << 24 : 0); }
+        else { assert(words[3] == (1u << 31 | 0x33)); own[26] = 0x33; own[25] = 2; own[9] = 1u | 9u << 16; own[10] = 2u | 6u << 16; }
+    }
+    if (route && space == 1 && port == 5 && place == 0x30 && words[3] >> 30 == 3) {     // the far end runs last: now all must be right
+        assert(ownPorts[4][0x30] >> 30 == 3);
+        ownPorts[4][0x32] |= 1u << 6; ownPorts[4][0x37] = 1u << 31;
     }
     if (from == other && place == 0x24) turnWires(before, words[3]);
     if (from == other && isUsb4 && place == 26) {
@@ -219,7 +230,7 @@ static const void *readDeviceTree(const char *path, const char *name, uint32_t *
 
 static void begin(void) {
     memset(registers, 0, sizeof registers); registerCount = 0;
-    isDead = isMute = hasNoLink = isComputer = isUsb4 = isDamaged = wantsMemory = 0; missing = NULL;
+    isDead = isMute = hasNoLink = isComputer = isUsb4 = isDamaged = wantsMemory = hasNoScreen = isPictureTaken = 0; missing = NULL;
     said[0] = 0;
     treeSettings[0] = (Setting){ 0x20, 4, 0xFF00, 0x1200 }; treeSettings[1] = (Setting){ 0x20, 4, 0xF0, 0x30 }; treeLength = sizeof treeSettings;
     *at(POWER_ROUTER) = *at(POWER_ROUTER_PCI) = *at(POWER_ROUTER_USB) = 0x300;
@@ -227,10 +238,15 @@ static void begin(void) {
 static const char *plugIn(uint32_t cable) {
     letterCount = lettersRead = linesRead = bitsHeard = cableHeard = inPlace = outPlace = thanksHeard = 0; runs = hasPosts = wantsToSay = 0;
     memset(own, 0, sizeof own); memset(ownPorts, 0, sizeof ownPorts); memset(other, 0, sizeof other);
-    own[0] = 0x1234106B; own[1] = 0x20 | 3u << 14; own[4] = 0x20000000;
+    own[0] = 0x1234106B; own[1] = 0x20 | 4u << 14; own[4] = 0x20000000;
     own[0x20] = 0x40u | 3u << 8;                                        // something else first
     own[0x40] = 0x00u | 5u << 8 | 0u << 16 | 8u << 24;
     for (int port = 1; port <= 3; port++) { ownPorts[port][1] = 0x08; ownPorts[port][2] = port < 3 ? 1 : 2; ownPorts[port][4] = 1u << 31; ownPorts[port][8] = 0x10u | 4u << 8; ownPorts[port][0x10] = 1u << 8; }
+    memset(ownHops, 0, sizeof ownHops); memset(otherHops, 0, sizeof otherHops); memset(otherPorts, 0, sizeof otherPorts);
+    ownPorts[4][1] = 0x30; ownPorts[4][2] = 0x0E0101; ownPorts[4][0x30] = 4u << 8; ownPorts[4][0x34] = 3u << 8 | 2u << 12;
+    otherPorts[3][2] = 1; otherPorts[3][4] = 60u << 20 | 5; otherPorts[5][2] = hasNoScreen ? 0 : 0x0E0102; otherPorts[5][1] = 0x30; otherPorts[5][0x30] = 4u << 8; otherPorts[5][0x34] = 3u << 8 | 2u << 12;
+    ownHops[4][16] = 3u << 17; ownHops[4][17] = 1u << 24;               // the maker's own
+    otherHops[3][16] = 1u << 31 | 77;                                   // from before
     other[0] = 0x15408086; other[1] = 0x10 | 5u << 14; other[4] = isUsb4 ? 0x20000000 : 0x03000000;
     other[0x10] = 5u << 8 | 6u << 16; other[0x11] = 0x20 | 0x10u << 16; // a long part first
     other[0x20] = 5u << 8 | 1u << 16 | 13u << 24; other[0x24] = 0x82; other[0x2C] = 0x200;
@@ -247,7 +263,17 @@ int main(void) {
     begin();
     is(plugIn(0x413), NULL);
     is(thunderboltName(), "UltraFine 5K");
-    is(strstr(said, "Thunderbolt: LG"), "Thunderbolt: LG Electronics UltraFine 5K, router 8086:1540, 5 ports, Thunderbolt 3 or older\n");
+    is(strstr(said, "Thunderbolt: LG"), "Thunderbolt: LG Electronics UltraFine 5K, router 8086:1540, 5 ports, Thunderbolt 3 or older\n"
+       "Thunderbolt: a picture can go from port 4 (00002300) to port 5 (00002300: speed 3, 4 lanes)\nThunderbolt: the way for a picture is open; a screen is at its end, read (80000000)\n");
+    // the three ways, hop by hop
+    assert(ownHops[4][18] == (1u << 31 | 1u << 11 | 8) && ownHops[4][19] == 0x101);
+    assert(otherHops[3][16] == (1u << 31 | 5u << 11 | 9) && otherHops[3][17] == 0x101);
+    assert(ownHops[4][16] == (1u << 31 | 3u << 17 | 1u << 11 | 9) && ownHops[4][17] == (3u << 24 | 0x201));
+    assert(otherHops[3][18] == (1u << 31 | 1u << 17 | 5u << 11 | 8) && otherHops[3][19] == (1u << 24 | 0x201));
+    assert(otherHops[5][16] == (1u << 31 | 1u << 17 | 3u << 11 | 8) && otherHops[5][17] == (3u << 24 | 0x201));
+    assert(ownHops[1][16] == (1u << 31 | 6u << 17 | 4u << 11 | 8) && ownHops[1][17] == (1u << 24 | 0x201));
+    assert(otherPorts[3][4] == (60u << 20 | 12) && otherPorts[5][0x30] == (3u << 30 | 9u << 16 | 4u << 8) && otherPorts[5][0x31] == (8u << 11 | 8));
+    assert(otherPorts[5][0x35] == (3u << 8 | 2u << 12) && ownPorts[4][0x35] == (2u << 8 | 2u << 12));
     assert(strstr(said, "Thunderbolt's firmware: up and well\n"));
     assert(cableHeard == 0x413 && linesRead == 1 && thanksHeard == 1 && !(other[0x24] & 16) && other[0x24] & 2);
     assert(other[3] == 1u << 31 && other[2] == 1 && (other[1] >> 20 & 7) == 1 && (other[1] >> 8 & 0x3F) == 3 && (other[4] & 0xFF) == 0xFF);
@@ -261,6 +287,8 @@ int main(void) {
     stopThunderbolt();
 
     begin(); isUsb4 = 1; is(plugIn(0x13), NULL); is(thunderboltName(), "UltraFine 5K"); assert(strstr(said, "4 or USB4")); ends();
+    begin(); hasNoScreen = 1; is(plugIn(1), NULL); is(thunderboltName(), "UltraFine 5K"); assert(strstr(said, "the device has no screen")); ends();
+    begin(); isPictureTaken = 1; is(plugIn(1), NULL); assert(strstr(said, "has no picture to take")); ends();
     begin(); isDamaged = 1; is(plugIn(1), NULL); is(thunderboltName(), "a device without a name"); ends();
     begin(); isComputer = 1; is(plugIn(1), NULL); is(thunderboltName(), NULL); assert(strstr(said, "no router answers there (1)")); ends();
     begin(); hasNoLink = 1; is(plugIn(1), "no link"); assert(strstr(said, "state is 7, the slow wire's pin 220")); ends();
