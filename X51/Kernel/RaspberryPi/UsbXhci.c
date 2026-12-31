@@ -1,4 +1,5 @@
-// The USB controllers of the xHCI standard: on the Pi 5 the two in RP1, the chip with the sockets.
+// The USB controllers of the xHCI standard: on the Pi 5 the two in RP1, the chip with the sockets,
+// on an M1 the chip of a Mac mini's USB-A sockets.
 #include "UsbController.h"
 
 #ifdef USB_ADDRESSES
@@ -58,7 +59,11 @@ enum {
 };
 enum { ResultSuccess = 1, ResultShort = 13 };
 
+#ifdef USB_IS_PLAIN
+#define CONTROLLER_LIMIT 1u
+#else
 #define CONTROLLER_LIMIT 2u
+#endif
 #define PORT_LIMIT 16u
 #define RING_LENGTH 64u
 #define EVENT_COUNT 256u
@@ -386,11 +391,13 @@ static int waitForBits(PhysicalAddress address, uint32_t bits, uint32_t wanted) 
 }
 
 static int startController(Controller *controller, PhysicalAddress base) {
+#ifndef USB_IS_PLAIN
     uint32_t identifier;
     if (!readDeviceSafely(base + DWC3_IDENTIFIER, &identifier) || (identifier >> 16 != DWC3_IDENTIFIER_OLD && identifier >> 16 != DWC3_IDENTIFIER_31)) return -X51ErrorNotFound;
     uint32_t role = readDevice(base + DWC3_CONTROL);
     if ((role & DWC3_ROLE_MASK) != DWC3_ROLE_HOST) writeDevice(base + DWC3_CONTROL, (role & ~DWC3_ROLE_MASK) | DWC3_ROLE_HOST);
     writeDevice(base + DWC3_USER_CONTROL_1, readDevice(base + DWC3_USER_CONTROL_1) | DWC3_NO_PARKING);
+#endif
 
     uint32_t parameters1 = readDevice(base + CAPABILITY_PARAMETERS_1), parameters2 = readDevice(base + CAPABILITY_PARAMETERS_2);
     controller->base = base;
@@ -583,6 +590,8 @@ static int reachRP1(void) {
     }
     return 1;
 }
+#elif defined APPLE_SILICON
+static int reachRP1(void) { return reachUsbControllers(); }
 #else
 static int reachRP1(void) { return 1; }
 #endif

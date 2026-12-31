@@ -198,7 +198,10 @@ volumeAddress:
 kernelLevel1:                   // a gigabyte each, from KERNEL_BASE, which is physical 0; MemorySize.c adds the rest of memory
     .fill   DEVICES_START >> 30, 8, 0
     .quad   DEVICES_START + BLOCK_BOARD
-    .fill   (MEMORY_BEGIN >> 30) - (DEVICES_START >> 30) - 1, 8, 0
+    .fill   (PCI_DEVICES_START >> 30) - (DEVICES_START >> 30) - 1, 8, 0
+    .quad   PCI_DEVICES_START + BLOCK_BOARD
+    .quad   PCI_CHIPS_START + BLOCK_PCI
+    .fill   (MEMORY_BEGIN >> 30) - (PCI_CHIPS_START >> 30) - 1, 8, 0
     .quad   PHYSICAL(kernelLevel2First) + DESCRIPTOR_TABLE
     .fill   512 - (MEMORY_BEGIN >> 30) - 1, 8, 0
     .globl  kernelLevel2First

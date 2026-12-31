@@ -1,5 +1,6 @@
 // An M1 Mac as the kernel's board: the serial console, the volume that came with the kernel, time, and a restart.
-// There are no drivers yet for USB, the Mac's own keyboard, its drive, network or sound, and one processor of eight works.
+// There are no drivers yet for the Mac's own keyboard, its drive, network or sound, and one processor of eight works. Of USB
+// there are a Mac mini's USB-A sockets (PciExpress.c).
 #include "Peripherals.h"
 
 const char boardName[] = BOARD_NAME, boardHostName[] = "mac";
@@ -58,6 +59,7 @@ int prepareStorage(void) {
     volumeBytes = (uint8_t *)head + VOLUME_ALIGNMENT;
     storageDevice.blockCount = (uint32_t)(head[1] / STRATA_BLOCK_SIZE);
     kernelPrint("The volume is in memory, %u MB: nothing written to it stays.\n", (unsigned)(head[1] >> 20));
+    startUsb();
     return 0;
 }
 
@@ -134,9 +136,6 @@ uint32_t receiveFrame(uint8_t *frame) { (void)frame; return 0; }
 void listenForFrames(void) {}
 int controlRadio(uint32_t operation, uintptr_t address) { (void)operation; (void)address; return -X51ErrorNotSupported; }
 
-void readBoardControllers(struct X51Controller *controllers) { (void)controllers; }
-void rumbleBoardController(const struct X51Rumble *rumble) { (void)rumble; }
-
 int openFacet(void) { return -X51ErrorDevice; }
 void closeFacet(uint32_t number) { (void)number; }
 int writeFacet(uint32_t number, UserAddress address, uint32_t byteCount) { (void)number; (void)address; (void)byteCount; return -X51ErrorDevice; }
@@ -158,4 +157,9 @@ void initializeBoard(void) {
     initializeInterrupts();
     handleInterrupt(CONSOLE_INTERRUPT, handleConsoleInterrupt);
     writeDevice(UART_CONTROL, CONTROL_LISTEN);
+}
+
+void sleepMilliseconds(uint32_t milliseconds) {
+    static const char sleepers;
+    sleepOn(&sleepers, 0, readTimeBase() + ticksFromMilliseconds(milliseconds));
 }

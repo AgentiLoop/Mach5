@@ -25,14 +25,14 @@ KERNEL_LINK := --defsym=IMAGE_START=0
 BOARD_FLAGS := -DMESSAGE_FONT='"$(BUILD)/Fonts/Meridian"'
 BOARD_FOLDER := Mach5
 else ifeq ($(BOARD),AppleM1)
-# Its drawing and its messages on the display are the Raspberry Pi's.
+# Its drawing, its messages on the display and what it does with USB devices are the Raspberry Pi's.
 KERNEL_BUILD := $(BUILD)/$(BOARD)/Kernel
 KERNEL_LINK := --defsym=IMAGE_START=0x820000000
-BOARD_FLAGS := -DAPPLE_SILICON -IKernel/RaspberryPi -I$(RASTER)/include -DMESSAGE_FONT='"$(BUILD)/Fonts/Meridian"'
-BOARD_OBJECTS := $(KERNEL_BUILD)/Mach5Raster.o $(addprefix $(KERNEL_BUILD)/RaspberryPi/,Display.o Helpers.o Messages.o Font.o)
+BOARD_FLAGS := -DAPPLE_SILICON -IKernel/RaspberryPi -I$(RASTER)/include -IControllers/include -DMESSAGE_FONT='"$(BUILD)/Fonts/Meridian"'
+BOARD_OBJECTS := $(KERNEL_BUILD)/Mach5Raster.o $(KERNEL_BUILD)/Pads.o $(addprefix $(KERNEL_BUILD)/RaspberryPi/,Display.o Helpers.o Messages.o Font.o Usb.o UsbXhci.o Keyboard.o Mouse.o Controllers.o)
 BOARD_FOLDER := AppleSilicon
 $(KERNEL_BUILD)/RaspberryPi/Font.o: $(BUILD)/Fonts/Meridian
-$(BOARD_OBJECTS): Kernel/RaspberryPi/Peripherals.h
+$(BOARD_OBJECTS): $(wildcard Kernel/RaspberryPi/*.h)
 else
 KERNEL_BUILD := $(BUILD)/$(BOARD)/Kernel
 KERNEL_LINK := --defsym=IMAGE_START=0x200000

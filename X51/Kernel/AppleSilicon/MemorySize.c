@@ -13,6 +13,7 @@
 #define PICTURE_ALIGNMENT   (16ull << 20)       // Memory.c's largest run
 #define ENTRIES             512u
 #define PAGE_OF_GLASS       (BLOCK_GLASS | 2)   // the same in the lowest level
+#define PAGE_OF_MEMORY      (BLOCK_MEMORY | 2)
 
 extern uint64_t kernelLevel1[ENTRIES], kernelLevel2First[ENTRIES];     // Start.S
 static uint64_t level2[GIGABYTE_LIMIT - 1][ENTRIES] __attribute__((aligned(4096)));
@@ -35,7 +36,7 @@ static void mapMemoryOfMac(PhysicalAddress start, PhysicalAddress end) {
     __asm__ volatile("dsb ishst; isb" ::: "memory");
 }
 
-uint32_t mainMemorySize(void) { return KERNEL_REACHES; }
+uint32_t mainMemorySize(void) { return KERNEL_REACHES - SHARED_MEMORY_SIZE; }      // what is behind is the USB controller's too
 
 static PhysicalAddress startOfPictures(void) { return MEMORY_START + KERNEL_REACHES; }
 PhysicalAddress endOfMoreVideo(void) {
@@ -58,20 +59,22 @@ uint64_t moreMemorySize(PhysicalAddress *start) {
 uint32_t addressForBoard(PhysicalAddress address) { return (uint32_t)(address - MEMORY_START); }
 
 // In small pages, since what is beside it is not for this processor.
-void mapGlass(PhysicalAddress start, PhysicalAddress end) {
+static void mapSmallPages(PhysicalAddress start, PhysicalAddress end, uint64_t kind) {
     for (PhysicalAddress address = start & ~PAGE_MASK; address < end; address += PAGE_SIZE) {
         uint64_t *entry = entryFor(address);
-        if (!entry) panic("the display is at %p, which X51 does not reach", (void *)start);
+        if (!entry) panic("%p is where X51 does not reach", (void *)address);
         if (!*entry) {
             void *table = allocatePage();
-            if (!table) panic("no memory for the display");
+            if (!table) panic("no memory for tables");
             *entry = physicalAddress(table) | DESCRIPTOR_TABLE;
         }
-        if ((*entry & 3) != DESCRIPTOR_TABLE) panic("the display is in the memory of programs, at %p", (void *)start);
-        ((uint64_t *)kernelAddress(entryPage(*entry)))[address / PAGE_SIZE % ENTRIES] = address | PAGE_OF_GLASS;
+        if ((*entry & 3) == DESCRIPTOR_TABLE) ((uint64_t *)kernelAddress(entryPage(*entry)))[address / PAGE_SIZE % ENTRIES] = address | kind;
+        else if (kind == PAGE_OF_GLASS) panic("the display is in the memory of programs, at %p", (void *)start);
     }
     __asm__ volatile("dsb ishst; isb" ::: "memory");
 }
+void mapGlass(PhysicalAddress start, PhysicalAddress end) { mapSmallPages(start, end, PAGE_OF_GLASS); }
+void mapBesideMemory(PhysicalAddress start, PhysicalAddress end) { mapSmallPages(start, end, PAGE_OF_MEMORY); }
 
 void tellMemorySize(void) {
     kernelPrint("Memory: %u MB for X51, from %p to %p\n", (unsigned)((endOfMemory() - MEMORY_START) >> 20), (void *)MEMORY_START, (void *)endOfMemory());

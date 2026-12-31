@@ -16,6 +16,12 @@
 #define CONSOLE_INTERRUPT   605
 #define INTERRUPTS_ADDRESS  0x23B100000         // Apple's own controller, the first kind
 #define WATCHDOG_ADDRESS    0x23D2B0000
+#define PCI_DEVICES_START   0x680000000         // a gigabyte with PCI Express's own registers, and one with those of chips behind it
+#define PCI_CHIPS_START     0x6C0000000
+#define USB_ADDRESSES       { PCI_CHIPS_START }
+#define USB_IS_PLAIN                            // nothing of the maker's around the controller
+#define USB_SEES_MEMORY_AT  0x10000000          // where the controller finds SHARED_MEMORY_ADDRESS
+#define USB_MEMORY_OFFSET   (USB_SEES_MEMORY_AT - SHARED_MEMORY_ADDRESS)
 
 // What iBoot's boot arguments have at which byte. x0 has their address.
 #define BOOT_VIRTUAL_BASE   8
@@ -49,5 +55,14 @@ extern uint64_t volumeAddress;          // where one would be behind the image
 
 // MemorySize.c
 void mapGlass(uint64_t start, uint64_t end);
+void mapBesideMemory(uint64_t start, uint64_t end);     // what iBoot left where X51 has no memory of its own
+
+// DeviceTree.c
+int openDeviceTree(void);               // 0: there is none
+const void *readDeviceTree(const char *path, const char *name, uint32_t *length);      // a node's property; NULL: it has none
+
+// PciExpress.c
+int reachUsbControllers(void);          // 0: they cannot be reached. May sleep
+void tellUsbTranslation(void);
 #endif
 #endif
