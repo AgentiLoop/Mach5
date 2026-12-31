@@ -7,6 +7,9 @@
 #define EVENT                   (INTERRUPTS_ADDRESS + 0x2004)
 #define CALL_TAKEN              (INTERRUPTS_ADDRESS + 0x200C)
 #define CALL_HOLD               (INTERRUPTS_ADDRESS + 0x2024)
+#define CALL_LET_THROUGH        (INTERRUPTS_ADDRESS + 0x2028)
+#define CALL_SEND               (INTERRUPTS_ADDRESS + 0x2008)   // a bit for every processor
+#define CALL_OF_OTHERS          1u
 #define TARGET                  (INTERRUPTS_ADDRESS + 0x3000)   // a word each: a bit for every processor
 #define SOFTWARE_CLEAR          (INTERRUPTS_ADDRESS + 0x4080)   // a bit each, and in the next two
 #define HOLD                    (INTERRUPTS_ADDRESS + 0x4100)
@@ -38,8 +41,12 @@ int handleBoardInterrupt(uint32_t number, void (*handler)(void *context), void *
     return 0;
 }
 
-void prepareProcessorInterrupts(void) {}
-void interruptProcessor(uint32_t number) { (void)number; }     // there is one so far
+void prepareProcessorInterrupts(void) { // each has these registers for itself
+    writeDevice(CALL_HOLD, ALL_CALLS);
+    writeDevice(CALL_TAKEN, ALL_CALLS);
+    writeDevice(CALL_LET_THROUGH, CALL_OF_OTHERS);
+}
+void interruptProcessor(uint32_t number) { writeDevice(CALL_SEND, 1u << (FIRST_FAST + number)); }
 
 void initializeInterrupts(void) {
     uint32_t count = readDevice(INFORMATION) & 0xFFFF;
@@ -47,8 +54,7 @@ void initializeInterrupts(void) {
         writeDevice(HOLD + number / 8, 0xFFFFFFFF);
         writeDevice(SOFTWARE_CLEAR + number / 8, 0xFFFFFFFF);
     }
-    writeDevice(CALL_HOLD, ALL_CALLS);
-    writeDevice(CALL_TAKEN, ALL_CALLS);
+    prepareProcessorInterrupts();
 }
 
 void handleDeviceInterrupt(void) {
@@ -57,7 +63,7 @@ void handleDeviceInterrupt(void) {
     if ((timer & 7) == TIMER_IS_DUE) handleTimerInterrupt();
     for (uint32_t event; (event = readDevice(EVENT)) != 0;) {
         uint32_t kind = event >> 16 & 0xFF, number = event & 0xFFFF;
-        if (kind == EVENT_CALL) { writeDevice(CALL_TAKEN, ALL_CALLS); continue; }
+        if (kind == EVENT_CALL) { writeDevice(CALL_TAKEN, CALL_OF_OTHERS); writeDevice(CALL_LET_THROUGH, CALL_OF_OTHERS); continue; }     // what it is about whoever goes on sees
         if (kind != EVENT_FROM_DEVICE || number >= HANDLER_LIMIT) continue;
         if (handlers[number]) handlers[number]();
         else if (driverHandlers[number].handler) driverHandlers[number].handler(driverHandlers[number].context);

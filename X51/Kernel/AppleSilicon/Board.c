@@ -1,5 +1,5 @@
 // An M1 Mac as the kernel's board: the serial console, the volume that came with the kernel, time, and a restart.
-// There are no drivers yet for the Mac's own keyboard, its drive, network or sound, and one processor of eight works, a fast one. Of USB
+// There are no drivers yet for the Mac's own keyboard, its drive, network or sound, and the four slow processors rest. Of USB
 // there are a Mac mini's USB-A sockets (PciExpress.c).
 #include "Peripherals.h"
 
@@ -23,6 +23,22 @@ static int isFastProcessor(void) {
 uint32_t processorMegahertz(void) {
     return isFastProcessor() ? fastSteps[*(volatile uint64_t *)kernelAddress(FAST_CLOCK_ADDRESS) & 15] : 0;
 }
+void startOtherProcessors(int isAsked) {
+    extern uint8_t otherFastStart[];            // Start.S
+    static int areStarted;
+    (void)isAsked;
+    if (areStarted || !isFastProcessor()) return;
+    areStarted = 1;
+    PhysicalAddress start = physicalAddress(otherFastStart);
+    for (uint32_t number = 1; number < PROCESSOR_LIMIT; number++) {
+        volatile uint64_t *place = kernelAddress(FAST_START_ADDRESS + number * FAST_START_STEP);
+        *place = start;
+        __asm__ volatile("dsb sy" ::: "memory");
+        if ((*place & START_BITS) != start) { kernelPrint("Processor %u is kept by somebody else\n", (unsigned)number); continue; }
+        writeDevice(PROCESSORS_ADDRESS + 4, 1u << (FIRST_FAST + number));
+        writeDevice(PROCESSORS_ADDRESS + 12, 1u << number);
+    }
+}
 static void raiseClock(void) {
     volatile uint64_t *clock = kernelAddress(FAST_CLOCK_ADDRESS);
     if (!isFastProcessor()) return;
@@ -33,7 +49,6 @@ static void raiseClock(void) {
 
 uint32_t startHoldMilliseconds(void) { return 3000; }
 void timerWasSet(void) {}           // its line falls by itself
-void startOtherProcessors(int isAsked) { (void)isAsked; }
 void readSerialNumber(uint32_t serial[2]) { serial[0] = serial[1] = 0; }
 int readRandomWord(uint32_t *word) { (void)word; return 0; }
 

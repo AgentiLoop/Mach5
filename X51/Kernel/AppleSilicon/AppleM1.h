@@ -16,7 +16,10 @@
 #define CONSOLE_INTERRUPT   605
 #define INTERRUPTS_ADDRESS  0x23B100000         // Apple's own controller, the first kind
 #define WATCHDOG_ADDRESS    0x23D2B0000
-#define FAST_START_ADDRESS  0x211050000         // where the first of the fast processors, number 4, begins
+#define FAST_START_ADDRESS  0x211050000         // where the first of the fast processors, number 4, begins; the others' follow
+#define FAST_START_STEP     0x100000
+#define START_BITS          0xFFFFFFFF000       // of what is there; above them is which processor it is
+#define FIRST_FAST          4                   // what the board calls that one; X51 counts from there
 #define PROCESSORS_ADDRESS  0x23B754000         // +4: a bit for each processor that interrupts may reach; +12: which fast ones start
 #define FAST_CLOCK_ADDRESS  0x211E20020         // of the fast processors together: which of the steps their clock is at
 #define PCI_DEVICES_START   0x680000000         // a gigabyte with PCI Express's own registers, and one with those of chips behind it

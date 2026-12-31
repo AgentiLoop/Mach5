@@ -153,7 +153,7 @@ moved:
     str     x2, [x1]
     dsb     sy
     ldr     x3, [x1]
-    and     x3, x3, #0xFFFFFFFFF000
+    and     x3, x3, #START_BITS
     cmp     x3, x2
     b.ne    chosen
     ldr     x1, =PROCESSORS_ADDRESS
@@ -177,6 +177,8 @@ moved:
     dsb     sy
 
 chosen:
+    mov     x19, #0             // X51's own number for it
+prepared:
     mrs     x0, CurrentEL
     cmp     x0, #(2 << 2)
     b.ne    level1
@@ -224,7 +226,9 @@ chosen:
     eret
 
 level1:
+    cbnz    x19, 6f
     showSquare 3
+6:
 
     // Every address leads to itself, for as long as the kernel is not at its own.
     ldr     x0, =MEMORY_ATTRIBUTES
@@ -242,6 +246,9 @@ level1:
     msr     sctlr_el1, x0
     isb
     ldr     x0, =PHYSICAL(kernelStart)
+    ldr     x1, =PHYSICAL(kernelOtherStart)
+    cmp     x19, #0
+    csel    x0, x0, x1, eq
     br      x0
 
 sleep:
@@ -275,6 +282,22 @@ fastStart:
     dsb     sy
     isb
     b       chosen
+    .ltorg
+
+    .balign 4096
+    .globl  otherFastStart
+otherFastStart:                 // the fast ones after it, when the kernel runs
+    msr     daifset, #15
+    mrs     x0, CurrentEL
+    cmp     x0, #(2 << 2)
+    b.ne    8f
+    prepareFast
+8:  mrs     x19, mpidr_el1
+    and     x19, x19, #0xFF
+    ic      iallu
+    dsb     sy
+    isb
+    b       prepared
     .ltorg
 
     .bss
