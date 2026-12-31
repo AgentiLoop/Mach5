@@ -1,7 +1,7 @@
 // An M1 Mac as the kernel's board: the serial console, time, and a restart. The volume is in Volume.c.
-// There are no drivers yet for the Mac's own keyboard, its network or sound, and the four slow processors rest. Of USB
+// There are no drivers yet for the Mac's own keyboard, and the four slow processors rest. Of USB
 // there are a Mac mini's USB-A sockets (PciExpress.c).
-#include "Peripherals.h"
+#include "Radio.h"
 
 const char boardName[] = BOARD_NAME, boardHostName[] = "mac";
 
@@ -49,8 +49,61 @@ static void raiseClock(void) {
 
 uint32_t startHoldMilliseconds(void) { return 3000; }
 void timerWasSet(void) {}           // its line falls by itself
-void readSerialNumber(uint32_t serial[2]) { serial[0] = serial[1] = 0; }
-int readRandomWord(uint32_t *word) { (void)word; return 0; }
+void readSerialNumber(uint32_t serial[2]) {     // the chip's
+    uint32_t length = 0;
+    const void *own = readDeviceTree("chosen", "unique-chip-id", &length);
+    serial[0] = serial[1] = 0;
+    if (own && length == 8) memcpy(serial, own, 8);
+}
+
+// MARK: - Numbers nobody can guess. iBoot gives 64 bytes of them with each start; ChaCha20 (RFC 8439) makes more. The first half
+// of each block is the key of the next, so that what was given out cannot be found again from what is here
+
+static uint32_t turnLeft(uint32_t value, uint32_t bits) { return value << bits | value >> (32 - bits); }
+static void mixQuarter(uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) {
+    *a += *b; *d = turnLeft(*d ^ *a, 16); *c += *d; *b = turnLeft(*b ^ *c, 12);
+    *a += *b; *d = turnLeft(*d ^ *a, 8); *c += *d; *b = turnLeft(*b ^ *c, 7);
+}
+static void makeRandomBlock(uint32_t key[8], const uint32_t extra[4], uint32_t block[16]) {
+    static const uint32_t words[4] = { 0x61707865, 0x3320646E, 0x79622D32, 0x6B206574 };
+    uint32_t start[16];
+    memcpy(start, words, 16);
+    memcpy(start + 4, key, 32);
+    memcpy(start + 12, extra, 16);
+    memcpy(block, start, 64);
+    for (int round = 0; round < 10; round++) {
+        for (int column = 0; column < 4; column++) mixQuarter(&block[column], &block[4 + column], &block[8 + column], &block[12 + column]);
+        for (int column = 0; column < 4; column++) mixQuarter(&block[column], &block[4 + (column + 1) % 4], &block[8 + (column + 2) % 4], &block[12 + (column + 3) % 4]);
+    }
+    for (int index = 0; index < 16; index++) block[index] += start[index];
+    memcpy(key, block, 32);
+    memset(block, 0, 32);
+    memset(start, 0, sizeof start);
+}
+int readRandomWord(uint32_t *word) {
+    static uint32_t key[8], block[16], left;
+    static int isReady;
+    if (!isReady) {
+        uint32_t length = 0, seed[16];
+        const void *given = readDeviceTree("chosen", "random-seed", &length);
+        if (!given || length < sizeof seed) return 0;
+        memcpy(seed, given, sizeof seed);
+        memcpy(key, seed, 32);
+        makeRandomBlock(key, seed + 8, block);
+        makeRandomBlock(key, seed + 12, block);
+        memset(seed, 0, sizeof seed);
+        isReady = 1;
+    }
+    if (!left) {
+        uint64_t now = readTimeBase();
+        const uint32_t extra[4] = { 0, 0, (uint32_t)now, (uint32_t)(now >> 32) };
+        makeRandomBlock(key, extra, block);
+        left = 8;
+    }
+    *word = block[16 - left];
+    block[16 - left--] = 0;
+    return 1;
+}
 
 // MARK: - The serial console: a UART as in Samsung's chips. iBoot has set its speed
 
@@ -126,6 +179,35 @@ void endPanic(void) { stayStopped(); }      // the display is all there is to re
 void *memoryOverRestart(uint32_t byteCount) { (void)byteCount; return NULL; }
 void settleMemoryOverRestart(uint32_t byteCount) { (void)byteCount; }
 
+// MARK: - The network: over the cable, or over the Wi-Fi if there is no cable
+
+static int cableIsUp, radioIsUp;
+static uint32_t link;               // the one in use
+
+int readRadioOwnAddress(uint8_t address[6]) {
+    uint32_t length = 0;
+    const void *own = readDeviceTree("arm-io/wlan", "local-mac-address", &length);
+    if (!own || length != 6) return 0;
+    memcpy(address, own, 6);
+    return 1;
+}
+int readEthernetAddress(uint8_t address[6]) {
+    if (link == LinkRadio || !hasEthernet()) return readRadioOwnAddress(address);
+    readCableAddress(address);
+    return 1;
+}
+void sendFrame(const uint8_t *frame, uint32_t length) { if (link == LinkRadio) sendRadioFrame(frame, length); else sendEthernetFrame(frame, length); }
+uint32_t receiveFrame(uint8_t *frame) { return link == LinkRadio ? receiveRadioFrame(frame) : receiveEthernetFrame(frame); }
+void listenForFrames(void) { if (link == LinkRadio) listenForRadioFrames(); else listenForEthernetFrames(); }
+void linkHasChanged(uint32_t changed, int isUp) {
+    if (changed == LinkCable) cableIsUp = isUp; else radioIsUp = isUp;
+    uint32_t best = cableIsUp ? LinkCable : radioIsUp ? LinkRadio : LinkNone;
+    if (best == link) return;
+    link = best;
+    cableHasChanged(link != LinkNone, link == LinkRadio);
+}
+void prepareNetwork(void) { cableHasChanged(0, 0); }    // until a network is joined
+
 // MARK: - What is not there yet
 
 uint32_t startSectorCount(void) { return 0; }
@@ -135,12 +217,6 @@ int isTrialStart(uint32_t *secondsLeft) { *secondsLeft = 0; return 0; }
 void keepTrial(void) {}
 int askBoardFirmware(uint32_t tag, uint32_t *values, uint32_t valueCount) { (void)tag; (void)values; (void)valueCount; return -X51ErrorNotSupported; }
 
-int readEthernetAddress(uint8_t address[6]) { (void)address; return 0; }
-void sendFrame(const uint8_t *frame, uint32_t length) { (void)frame; (void)length; }
-uint32_t receiveFrame(uint8_t *frame) { (void)frame; return 0; }
-void listenForFrames(void) {}
-int controlRadio(uint32_t operation, uintptr_t address) { (void)operation; (void)address; return -X51ErrorNotSupported; }
-
 int openFacet(void) { return -X51ErrorDevice; }
 void closeFacet(uint32_t number) { (void)number; }
 int writeFacet(uint32_t number, UserAddress address, uint32_t byteCount) { (void)number; (void)address; (void)byteCount; return -X51ErrorDevice; }
@@ -149,7 +225,6 @@ void closeWebView(uint32_t number) { (void)number; }
 int webViewIsWaiting(uint32_t number) { (void)number; return 0; }
 int readWebView(uint32_t number, UserAddress address, uint32_t byteCount, int isNonblocking) { (void)number; (void)address; (void)byteCount; (void)isNonblocking; return -X51ErrorDevice; }
 int writeWebView(uint32_t number, UserAddress address, uint32_t byteCount) { (void)number; (void)address; (void)byteCount; return -X51ErrorDevice; }
-int playSound(UserAddress address, uint32_t byteCount, int goesOn) { (void)address; (void)byteCount; (void)goesOn; return -X51ErrorDevice; }
 int readClipboard(UserAddress address, uint32_t byteCount, uint32_t offset) { (void)address; (void)byteCount; (void)offset; return -X51ErrorDevice; }
 int writeClipboard(UserAddress address, uint32_t byteCount, uint32_t offset) { (void)address; (void)byteCount; (void)offset; return -X51ErrorDevice; }
 void finishClipboard(void) {}

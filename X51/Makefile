@@ -29,7 +29,7 @@ else ifeq ($(BOARD),AppleM1)
 KERNEL_BUILD := $(BUILD)/$(BOARD)/Kernel
 KERNEL_LINK := --defsym=IMAGE_START=0x820000000
 BOARD_FLAGS := -DAPPLE_SILICON -IKernel/RaspberryPi -I$(RASTER)/include -IControllers/include -DMESSAGE_FONT='"$(BUILD)/Fonts/Meridian"'
-BOARD_OBJECTS := $(KERNEL_BUILD)/Mach5Raster.o $(KERNEL_BUILD)/Pads.o $(addprefix $(KERNEL_BUILD)/RaspberryPi/,Display.o Helpers.o Messages.o Font.o Usb.o UsbXhci.o Keyboard.o Mouse.o Controllers.o)
+BOARD_OBJECTS := $(KERNEL_BUILD)/Mach5Raster.o $(KERNEL_BUILD)/Pads.o $(addprefix $(KERNEL_BUILD)/RaspberryPi/,Display.o Helpers.o Messages.o Font.o Usb.o UsbXhci.o Keyboard.o Mouse.o Controllers.o Radio.o)
 BOARD_FOLDER := AppleSilicon
 $(KERNEL_BUILD)/RaspberryPi/Font.o: $(BUILD)/Fonts/Meridian
 $(BOARD_OBJECTS): $(wildcard Kernel/RaspberryPi/*.h)

@@ -8,7 +8,13 @@ build=X51/Build/Arm64/AppleM1 image=X51/Build/Arm64/AppleM1/X51.bin
 make -C X51 -j8 PROCESSOR=Arm64 BOARD=AppleM1 kernel > /dev/null
 cp $build/Kernel.img $image.new
 if [[ ${1:-} != kernel ]]; then
-    .build/release/Mach5 create-volume --from ${X51_ROOT:-X51/Build/Arm64/Root} --image $build/Volume.img ${=X51_VOLUME_SIZE:---fit} > /dev/null
+    # With the program of the Wi-Fi's chip, which every macOS has for the M1 Macs. It is Apple's and Broadcom's, so not in this repository.
+    from=/usr/share/firmware/wifi/C-4378__s-B1 root=$build/Root
+    rm -rf $root
+    cp -cR ${X51_ROOT:-X51/Build/Arm64/Root} $root
+    mkdir -p $root/System/Firmware
+    cp -L $from/atlantisb.{trx,clmb,txcb} $from/P-atlantisb_M-*.txt $root/System/Firmware/ || echo "without Wi-Fi: this macOS has no program for its chip" >&2
+    .build/release/Mach5 create-volume --from $root --image $build/Volume.img ${=X51_VOLUME_SIZE:---fit} > /dev/null
     python3 - $image.new $build/Volume.img <<'END'
 import os, shutil, struct, sys
 alignment = 0x4000      # AppleM1.h: a page with the mark and the volume's length, and then the volume

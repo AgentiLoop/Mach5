@@ -1210,6 +1210,6 @@ int openAgx(CardHost *host) {
     }
     if (!isRight) { close(file); file = -1; free(work); return 0; }
     ownHost = host;
-    *host = (CardHost){ .aim = host->aim, .aimBytes = host->aimBytes, .memory = work, .size = WORK_BYTES, .open = host->open, .run = runCommands, .forget = host->forget, .isDirect = 1, .canCopy = 1, .awaitCanvas = awaitCanvas, .beginCanvas = beginCanvas, .makeOver = makeOver, .putOver = putOver, .canDraw = canDraw, .name = "X51, Apple M1" };
+    *host = (CardHost){ .aim = host->aim, .aimBytes = host->aimBytes, .memory = work, .size = WORK_BYTES, .open = host->open, .run = runCommands, .forget = host->forget, .isDirect = 1, .canCopy = 1, .awaitCanvas = awaitCanvas, .beginCanvas = beginCanvas, .makeOver = makeOver, .putOver = putOver, .canDraw = canDraw, .moveRows = host->moveRows, .name = "X51, Apple M1" };
     return 1;
 }

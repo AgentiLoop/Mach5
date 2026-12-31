@@ -30,6 +30,12 @@
 #define USB_IS_PLAIN                            // nothing of the maker's around the controller
 #define USB_SEES_MEMORY_AT  0x10000000          // where the controller finds SHARED_MEMORY_ADDRESS
 #define USB_MEMORY_OFFSET   (USB_SEES_MEMORY_AT - SHARED_MEMORY_ADDRESS)
+#define ETHERNET_ADDRESS    (PCI_CHIPS_START + 0x100000)
+#define ETHERNET_SEES_MEMORY_AT 0x10000000      // where that chip finds what its driver shares with it
+#define HAS_RADIO                               // Wi-Fi: a chip on PCI Express
+#define RADIO_MEMORY        (PCI_CHIPS_START + 0x4000000)       // its own; up to 64 MB of it
+#define RADIO_REGISTERS     (PCI_CHIPS_START + 0x8000000)
+#define RADIO_SEES_MEMORY_AT 0x10000000         // where it finds what the driver shares with it
 
 // What iBoot's boot arguments have at which byte. x0 has their address.
 #define BOOT_VIRTUAL_BASE   8
@@ -73,6 +79,25 @@ const void *readDeviceTree(const char *path, const char *name, uint32_t *length)
 // PciExpress.c
 int reachUsbControllers(void);          // 0: they cannot be reached. May sleep
 void tellUsbTranslation(void);
+int reachEthernet(uint64_t memory, uint32_t byteCount);    // the same for the network's chip, which may use that memory and no other
+uint32_t readEthernetHead(uint32_t offset);     // of what every PCI device has
+void writeEthernetHead(uint32_t offset, uint32_t value);
+void tellEthernetTranslation(void);
+
+// Ethernet.c, which has what Peripherals.h says of it too
+int hasEthernet(void);                  // 0: this Mac has no socket for a cable, or no driver for its chip
+
+int reachRadio(uint64_t memory, uint32_t byteCount);     // the same for the Wi-Fi's chip, which may use that memory and no other
+uint32_t readRadioHead(uint32_t offset);
+void writeRadioHead(uint32_t offset, uint32_t value);
+void tellRadioTranslation(void);
+
+// Power.c: what the chip for the Mac's power switches
+int giveRadioPower(void);               // 0: it does not. Sleeps
+
+// Board.c
+int readRadioOwnAddress(uint8_t address[6]);    // 0: this Mac has no Wi-Fi
+void prepareNetwork(void);
 
 // Monitor.c
 int startMonitor(uint32_t leastWidth, uint32_t leastHeight);     // 0: there is none. Else the boot arguments say what it shows
@@ -107,6 +132,9 @@ void loseSecondMonitor(void);           // it is gone. Afterwards Thunderbolt an
 
 // Gpu.c
 void startGpu(void);
+
+// Sound.c: a Mac mini's loudspeaker
+void startSound(void);
 
 // Nvme.c: the Mac's own drive. Blocks are of 4096 bytes; the results 0 or an error. All sleep.
 void startDrive(void);

@@ -30,6 +30,9 @@ typedef struct {
     void (*beginCanvas)(uint32_t name);
     int (*canDraw)(const void *command);        // whether it can do this FacetDrawCommand, after all that was run before; or NULL: it can
     const char *name;               // as OpenGL says it; or NULL
+    // Moves what is in a picture in the aim up by so many rows, or down if that is negative. The rows that come free stay as they were. 0: it
+    // has to be done here. NULL: the GPU does not do that.
+    int (*moveRows)(void *pixels, uint32_t bytesPerRow, int width, int height, int rows);
 } CardHost;
 extern const CardHost *cardHost;
 int openGpu(CardHost *host);        // GpuCard.c: the Raspberry Pi 5's GPU instead of Facet. 0: it is not there

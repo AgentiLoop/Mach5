@@ -1662,7 +1662,8 @@ void paintScrolled(const Page *page, double before, double scroll, const Picture
     for (int index = 0; index < regions.count; index++) { Area more = largerBy(regions.list[index], reach, picture); work += (double)(more.right - more.left) * (more.bottom - more.top); }
     if (work > 0.8 * width * height) { paintPage(page, scroll, picture); return; }
     size_t rowSize = (size_t)width * 4;
-    if (distance >= 0) for (int row = 0; distance && row < height - away; row++) memcpy(rowAt(picture, row), rowAt(picture, row + away), rowSize);
+    if (distance && cardHost && cardHost->moveRows && cardHost->moveRows(picture->pixels, picture->bytesPerRow, width, height, distance)) {}
+    else if (distance >= 0) for (int row = 0; distance && row < height - away; row++) memcpy(rowAt(picture, row), rowAt(picture, row + away), rowSize);
     else for (int row = height - 1; row >= away; row--) memcpy(rowAt(picture, row), rowAt(picture, row - away), rowSize);
     if (hasStrips && !takeAhead(page, scroll, picture, fresh, picture, &regions)) addRegion(&regions, fresh, picture);
     for (int index = 0; index < regions.count; index++) {
