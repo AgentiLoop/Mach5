@@ -168,7 +168,7 @@ static void *runVideoWorker(void *argument) {
             }
             continue;
         }
-        if (!opened || worker->state.error || worker->wantsPause || player.ended ||
+        if (!opened || worker->state.error || (worker->wantsPause && player.started) || player.ended ||
             (worker->leased && !audio.movie) ||
             (worker->streaming && !player.movie && !player.inputEnded)) {
             pthread_cond_wait(&worker->changed, &worker->mutex);
@@ -186,14 +186,15 @@ static void *runVideoWorker(void *argument) {
         }
         clockVideoWorker(worker);
         double now = worker->clock, gain = worker->gain;
-        int leased = worker->leased;
+        int leased = worker->leased, paused = worker->wantsPause;
         uint32_t destination = worker->destination, adopted = 0;
         pthread_mutex_unlock(&worker->mutex);
         if (player.paused) pauseVideoPlayer(&player, 0, now);
+        // Prime the first picture while paused, without starting the sound or media clock.
         // A slow browser may retain a frame while scrolling. Keep audio moving without
         // replacing that leased texture or blocking on the browser's rendering work.
         int changed = leased ? (clockVideoPlayer(&player, now) ? 0 : -1) : stepVideoPlayer(&player, now);
-        if (changed >= 0 && player.started && !stepAudioPlayer(&audio, player.position, gain)) changed = -1;
+        if (changed >= 0 && player.started && !paused && !stepAudioPlayer(&audio, player.position, gain)) changed = -1;
         if (changed > 0) {
             FacetWork wait = { worker->share, 1, 0, 0, 0, 0, 0 };
             if (write(worker->descriptor, &wait, sizeof wait) != sizeof wait || wait.failed) changed = -1;

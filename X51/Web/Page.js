@@ -572,7 +572,7 @@ const filmTimeUpdate = (node, film, force = false) => {
 };
 const rejectFilm = (film, name) => { for (const one of film.pending.splice(0)) one.no(new DOMException("Playback could not continue", name)); };
 const stopFilm = (node, film) => {
-    film.generation++; clearTimeout(film.timer); film.timer = 0;
+    film.generation++; film.seeking = false; clearTimeout(film.timer); film.timer = 0;
     clearTimeout(film.timeEvent); film.timeEvent = 0; film.lastTimeEvent = -Infinity;
     film.resumeInput?.(); film.resumeInput = null;
     const reader = film.reader; film.reader = null; film.reading = false;
@@ -592,7 +592,7 @@ const failFilm = (node, film, code) => {
     detachFilmSource(film);
     if (film.opened) native.video(node, 5);
     film.opened = film.loading = film.playing = false; film.paused = true; film.input = null; film.inputOffset = 0;
-    film.error = { code, message: "The video could not be played" }; film.network = 3;
+    film.error = { code, message: "The video could not be played" }; film.network = 3; film.seeking = false;
     rejectFilm(film, "NotSupportedError"); filmEvent(node, film, "error");
 };
 const updateFilm = (node, film, state) => {
@@ -605,6 +605,7 @@ const updateFilm = (node, film, state) => {
     if (film.ready < 3 && ready >= 3) filmEvent(node, film, "canplay");
     film.ready = ready;
     if (position !== film.position) { film.position = position; filmTimeUpdate(node, film); }
+    if (film.seeking && ready >= 2) { film.seeking = false; filmTimeUpdate(node, film, true); filmEvent(node, film, "seeked"); }
     if (!film.paused && !paused && ready >= 2 && !ended) {
         if (!film.playing) { film.playing = true; filmEvent(node, film, "playing"); }
         for (const one of film.pending.splice(0)) one.yes();
@@ -789,8 +790,10 @@ copy(videoMedia, {
         const paused = film.paused;
         loadFilm(this, film);
         film.paused = paused;
-        filmTimeUpdate(this, film, true);
+        film.seeking = true;
+        filmEvent(this, film, "seeking");
     },
+    get seeking() { return !!filmOf(this).seeking; },
     get currentSrc() { return filmOf(this).source; }, get videoWidth() { return filmOf(this).width; }, get videoHeight() { return filmOf(this).height; },
     get readyState() { return filmOf(this).ready; }, get networkState() { return filmOf(this).network; }, get ended() { return filmOf(this).ended; }, get error() { return filmOf(this).error; },
     setAttribute(name, value) { superSetAttribute.call(this, name, value); if (small(name) === "src") this.load(); },
