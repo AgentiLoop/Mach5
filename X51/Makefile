@@ -53,10 +53,10 @@ LIBRARY_OBJECTS := $(BUILD)/Library/$(PROCESSOR)/Start.o $(patsubst Library/%.c,
 TOOLKIT_OBJECTS := $(patsubst Toolkit/%.c,$(BUILD)/Toolkit/%.o,$(wildcard Toolkit/*.c))
 # Drawing in space for programs (Space/include): the parts of the web pages' WebGL in one object, of which only the functions
 # in those headers can be seen, so that no program's own names are in the way.
-SPACE_OBJECTS := $(addprefix $(BUILD)/Web/,CardHost.o FacetShader.o Gl.o GlCard.o GlCompute.o GlDraw.o GlPacked.o GpuCard.o GpuCode.o GpuTexture.o Shader.o ShaderRun.o Text.o Together.o) $(patsubst Space/%.c,$(BUILD)/Space/%.o,$(wildcard Space/*.c))
+SPACE_OBJECTS := $(addprefix $(BUILD)/Web/,AgxCard.o AgxCode.o AgxList.o AgxTexture.o CardHost.o FacetShader.o Gl.o GlCard.o GlCompute.o GlDraw.o GlPacked.o GpuCard.o GpuCode.o GpuTexture.o Shader.o ShaderRun.o Text.o Together.o) $(patsubst Space/%.c,$(BUILD)/Space/%.o,$(wildcard Space/*.c))
 TOOLKIT_OBJECTS += $(BUILD)/Toolkit/Space.o
 # The same for Facet3D, which has nothing of OpenGL.
-FACET3D_OBJECTS := $(BUILD)/Facet3D/Facet3D.o $(addprefix $(BUILD)/Web/,CardHost.o FacetShader.o GpuCard.o GpuCode.o GpuTexture.o Shader.o ShaderRun.o Text.o)
+FACET3D_OBJECTS := $(BUILD)/Facet3D/Facet3D.o $(addprefix $(BUILD)/Web/,AgxCard.o AgxCode.o AgxList.o AgxTexture.o CardHost.o FacetShader.o GpuCard.o GpuCode.o GpuTexture.o Shader.o ShaderRun.o Text.o)
 TOOLKIT_OBJECTS += $(BUILD)/Toolkit/Facet3D.o
 FONTS := $(addprefix $(BUILD)/Fonts/,Meridian MeridianSmall MeridianBold Meridian2x MeridianSmall2x MeridianBold2x MeridianTiny MeridianTiny2x MeridianFine MeridianFine2x MeridianMiddle MeridianMiddle2x)
 APPS := $(patsubst Apps/%.c,$(BUILD)/Apps/%,$(wildcard Apps/*.c))

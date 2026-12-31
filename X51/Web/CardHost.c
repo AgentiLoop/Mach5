@@ -1,4 +1,4 @@
-// The computer's part that draws in space, for a program of X51: Facet, or the Raspberry Pi 5's GPU.
+// The computer's part that draws in space, for a program of X51: Facet, or the GPU of the Raspberry Pi 5 or of Apple's M1.
 #include <fcntl.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -17,7 +17,7 @@ int presentationFacet(void) {
 
 static int openFacet(void) {
     facetFile = open("/dev/facet", O_RDWR | O_CLOEXEC);
-    if (facetFile < 0) return openGpu(&facet);
+    if (facetFile < 0) return openGpu(&facet) || openAgx(&facet);
     facet.memory = x51CreateShare(FACET_LONGEST_WORK, X51ShareMain, &facetShare);
     if (facet.memory) return 1;
     close(facetFile);

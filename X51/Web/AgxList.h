@@ -26,13 +26,14 @@ typedef struct {
     uint32_t mode, count, first, copies, elementBytes;     // mode: OpenGL's. elementBytes 0: the corners in their order
     uint64_t elements;
     uint32_t elementsBytes, breakIndex;
-    int breaks, hasPointSize, culls, isFrontRight, writesDepth, depthFunction, hasStencil, seesColor;   // culls: 1 the front, 2 the back; isFrontRight: it goes round clockwise; depthFunction: OpenGL's
+    int pixelBytes, isPartly, breaks, hasPointSize, culls, isFrontRight, writesDepth, depthFunction, hasStencil, seesColor;   // pixelBytes: of a tile, 8 or 16; isPartly: some colors stay what they were; culls: 1 the front, 2 the back; isFrontRight: it goes round clockwise; depthFunction: OpenGL's
     AgxStencil stencils[2];
 } AgxDrawing;
 
 uint32_t *beginAgxList(uint32_t *to, AgxPiece *data);                                      // each returns where it goes on, or NULL
 uint32_t *addAgxDrawing(uint32_t *to, const AgxDrawing *drawing, AgxPiece *programs, AgxPiece *data);      // `programs`: memory where programs have to be
 uint32_t *endAgxList(uint32_t *to);
+uint64_t putAgxTileProgram(const AgxProgram *program, int pixelBytes, int isEnd, AgxPiece *programs, uint32_t *needs);     // for GpuPicture in Shared/AgxGpu.h; 0: there is no room
 #define AGX_DRAWING_WORDS 24            // of `to`, at most
 
 #endif

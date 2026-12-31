@@ -226,7 +226,7 @@ const GLubyte *glGetString(GLenum name) {
     SELF(NULL);
     switch (name) {
     case GL_VENDOR: return (const GLubyte *)"X51";
-    case GL_RENDERER: return (const GLubyte *)(!hasCard() ? "X51, on the processor" : cardHost->isDirect ? "X51, VideoCore VII" : "X51, Facet");
+    case GL_RENDERER: return (const GLubyte *)(!hasCard() ? "X51, on the processor" : cardHost->name ? cardHost->name : cardHost->isDirect ? "X51, VideoCore VII" : "X51, Facet");
     case GL_VERSION: return (const GLubyte *)(gl->isDesktop ? "2.1 (X51)" : "OpenGL ES 3.0 (X51)");
     case GL_SHADING_LANGUAGE_VERSION: return (const GLubyte *)(gl->isDesktop ? "3.30 (X51)" : "OpenGL ES GLSL ES 3.00 (X51)");
     case GL_EXTENSIONS: if (!all[0]) for (size_t index = 0; index < EXTENSIONS; index++) { if (index) strcat(all, " "); strcat(all, extensions[index]); } return (const GLubyte *)all;

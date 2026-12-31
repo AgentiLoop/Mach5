@@ -746,8 +746,9 @@ AgxCode agxPixels(const Shader *shader, const int *links, const uint8_t *isFlat,
             hasWaited = 1;
             if (target->blends) {
                 int mixed[4];
-                add(OpTileLoad, NONE, NONE, NONE, NONE, NONE)->extra = how | 15 << 24;
-                for (int channel = 0; channel < 4; channel++) there[channel] = move(fresh(), FIXED(LEVEL + channel));
+                int isHalf = target->format == AgxHalves;       // those come as bits
+                add(OpTileLoad, NONE, NONE, NONE, NONE, NONE)->extra = (isHalf ? target->offset | 1 << 16 : how) | 15 << 24;
+                for (int channel = 0; channel < 4; channel++) { there[channel] = move(fresh(), FIXED(LEVEL + channel)); if (isHalf) { int bits = there[channel]; half(there[channel] = fresh(), bits, Low); } }
                 for (int channel = 0; channel < 4; channel++) mixed[channel] = blend(target, channel, color, there);
                 memcpy(color, mixed, sizeof color);
                 code.readsTile = 1;
@@ -761,6 +762,45 @@ AgxCode agxPixels(const Shader *shader, const int *links, const uint8_t *isFlat,
     return code;
 }
 
+static const Shader nothing = { .isFragment = 1 };
+AgxCode agxTileBegin(const AgxTarget *targets, int targetCount, uint32_t loads) {
+    AgxCode code = { .pointLink = -1, .depthLink = -1 };
+    if (!begin(&nothing, 1)) { code.problem = noMemory; return code; }
+    int places[2], unit = 0;
+    for (int axis = 0; axis < 2; axis++) places[axis] = newBits(BitsAnd, read16(80 + axis), constant(0xFFFF));
+    for (int which = 0; which < targetCount; which++) if (targets[which].isThere) {
+        if (loads >> which & 1) {
+            for (int axis = 0; axis < 2; axis++) move(FIXED(AT + axis), places[axis]);
+            move(FIXED(LEVEL), constant(0));
+            add(OpTexture, NONE, NONE, NONE, NONE, NONE)->words = 0x31 | 1u << 6 | 1u << 8 | AT * 2u << 9 | AT * 2u << 16 | LEVEL * 2u << 24 | (uint64_t)unit++ << 32 | 2ull << 40 | 12ull << 43 | 15ull << 48 | 6ull << 52;
+            add(OpWait, NONE, NONE, NONE, NONE, NONE);
+        } else for (int channel = 0; channel < 4; channel++) move(FIXED(AT + channel), outside(AgxClearColor, (uint32_t)(which * 4 + channel)));
+        add(OpTileStore, NONE, NONE, NONE, NONE, NONE)->extra = targets[which].offset | targets[which].format << 16 | 15 << 24;
+    }
+    finish(&code, AgxAttributePlaces);
+    return code;
+}
+
+AgxCode agxTileEnd(const AgxTarget *targets, int targetCount) {
+    AgxCode code = { .registerCount = 4, .pointLink = -1, .depthLink = -1 };
+    uint32_t unit = 0;
+    bytes = NULL; byteCount = byteRoom = 0;
+    memset(&g, 0, sizeof g);
+    for (int which = 0; which < targetCount; which++) if (targets[which].isThere) {
+        uint32_t format = (uint32_t)targets[which].format;
+        putWord(0x62 | (uint32_t)targets[which].offset << 16, 4);
+        putWord(0x800080B1u | (format & 1) << 8, 4);
+        putWord(unit++ | 2 << 8 | 9 << 11, 4);
+        putWord(format >> 1 | 1 << 3, 2);
+    }
+    putWord(0x88, 2);
+    for (int index = 0; index < 8; index++) putWord(0x08, 2);
+    if (g.problem) free(bytes); else { code.bytes = bytes; code.byteCount = byteCount; }
+    code.problem = g.problem;
+    bytes = NULL;
+    return code;
+}
+
 // What a corner has of its own, out of memory.
 static void fetchAttribute(const AgxAttribute *attribute, int which, int number_, int instance) {
     int type = attribute->type, isPacked = type == 0x8D9F || type == 0x8368;
@@ -768,7 +808,8 @@ static void fetchAttribute(const AgxAttribute *attribute, int which, int number_
     int index = attribute->divisor ? instance : number_, quotient, rest;
     if (attribute->stride % bytes_) { g.problem = "an attribute that lies askew"; return; }
     if (attribute->divisor > 1) { divide(index, constant((uint32_t)attribute->divisor), &quotient, &rest); index = quotient; }
-    int at = fresh();
+    int last = outside(AgxLastCorner, (uint32_t)which), at = fresh();     // behind the buffer there may be nothing, which would stop the chip
+    index = choose(OpCompare, fresh(), WhenLess, index, last, index, last);
     add(OpMultiplyWhole, at, index, constant((uint32_t)(attribute->stride / bytes_)), constant(0), NONE);
     int count = isPacked ? 1 : attribute->size;
     add(OpLoad, FIXED(AT), at, NONE, NONE, NONE)->extra = (AgxAttributePlaces + which) | (bytes_ == 1 ? 0 : bytes_ == 2 ? 1 : 2) << 8 | ((1 << count) - 1) << 16;

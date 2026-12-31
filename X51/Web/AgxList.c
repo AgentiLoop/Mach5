@@ -22,20 +22,25 @@ static uint32_t needs(const AgxProgram *program) { // how many registers of each
 }
 
 // What has to be in the registers before a program begins, and where it is. How it is given is known by where that lies, in 64ths.
-static uint64_t putProgram(const AgxProgram *program, int isPixels, AgxPiece *programs) {
-    uint64_t seen;
-    const AgxCode *code = program->code;
-    uint32_t words = (uint32_t)(code->firstNumber + code->boundCount), *to = takeAgx(programs, 128, 64, &seen), *start = to;
-    if (!to) return 0;
-    if (program->textureCount) {
-        to = putLong(to, 0xDD | (uint64_t)program->textureCount << 20 | program->textures >> 3 << 27);
-        to = putLong(to, 0x9D | (uint64_t)(program->textureCount + 1) << 20 | program->samplers >> 3 << 27);
-    }
+static uint32_t tileMemory(int pixelBytes) { return 0x0000BD4D | (uint32_t)pixelBytes / 8 << 20 | (uint32_t)pixelBytes * 4 << 24; }      // of 32 x 32 pixels
+static uint32_t *putInputs(uint32_t *to, const AgxProgram *program) {
+    uint32_t words = (uint32_t)(program->code->firstNumber + program->code->boundCount);
+    if (program->textureCount) to = putLong(to, 0xDD | (uint64_t)program->textureCount << 20 | program->textures >> 3 << 27);
+    if (program->textureCount && program->samplers) to = putLong(to, 0x9D | (uint64_t)(program->textureCount + 1) << 20 | program->samplers >> 3 << 27);
     for (uint32_t word = 0; word < words; word += 32) {
         uint32_t count = words - word < 32 ? words - word : 32, half = word * 2;
         to = putLong(to, (half < 256 ? 0x1D : 0x3D) | (uint64_t)(half & 255) << 8 | (uint64_t)(count * 2 & 63) << 20 | (program->numbers + word * 4) >> 2 << 26);
     }
-    *to++ = isPixels ? 0x2010BD4D : 0x0000904D;         // memory for the pixels of a tile, of 32 x 32, 8 bytes each
+    return to;
+}
+
+static uint64_t putProgram(const AgxProgram *program, int isPixels, int pixelBytes, AgxPiece *programs) {
+    uint64_t seen;
+    const AgxCode *code = program->code;
+    uint32_t *to = takeAgx(programs, 128, 64, &seen), *start = to;
+    if (!to) return 0;
+    to = putInputs(to, program);
+    *to++ = isPixels ? tileMemory(pixelBytes) : 0x0000904D;
     uint32_t place = (uint32_t)program->place, registers = (uint32_t)(code->registerCount * 2 + 7) / 8 + 1;
     uint16_t halves[8];
     int count = 0;
@@ -91,19 +96,18 @@ uint32_t *beginAgxList(uint32_t *to, AgxPiece *data) {
 uint32_t *addAgxDrawing(uint32_t *to, const AgxDrawing *drawing, AgxPiece *programs, AgxPiece *data) {
     uint32_t bindings = 0, words[48], *next = words, flat = 0, links = (uint32_t)drawing->corners.code->linkCount;
     const AgxCode *pixels = drawing->pixels.code;
-    uint64_t corners = putProgram(&drawing->corners, 0, programs), pixelsPlace = putProgram(&drawing->pixels, 1, programs), linksPlace = putLinks(drawing, programs, &bindings);
+    uint64_t corners = putProgram(&drawing->corners, 0, 0, programs), pixelsPlace = putProgram(&drawing->pixels, 1, drawing->pixelBytes ? drawing->pixelBytes : 8, programs), linksPlace = putLinks(drawing, programs, &bindings);
     if (!corners || !pixelsPlace || !linksPlace) return NULL;
     for (uint32_t link = 0; link < links; link++) flat += drawing->isFlat[link] != 0;
-    int isTriangles = drawing->mode >= 4, passes = (pixels->discards || pixels->writesDepth ? 2 : 0) | pixels->readsTile;
+    int isTriangles = drawing->mode >= 4, passes = (pixels->discards || pixels->writesDepth ? 2 : 0) | (pixels->readsTile || drawing->isPartly);
     uint32_t outputs = (uint32_t)drawing->corners.code->outputCount;
 
-    *to++ = 2u << 29 | 0x2E | (uint32_t)(drawing->breaks != 0);
-    if (drawing->breaks) *to++ = drawing->breakIndex;
+    *to++ = 2u << 29 | 0x2E;
     *to++ = needs(&drawing->corners);
     *to++ = (uint32_t)corners;
     *to++ = outputs | outputs << 8;
     *to++ = 2;                          // what is the same everywhere is that of the last corner
-    if (!drawing->breaks) *to++ = 0;    // two words at a time
+    *to++ = 0;                          // two words at a time
 
     *next++ = 0x09EE00FF | 0xD00;
     uint32_t control = 1 << 9 | (uint32_t)(drawing->cutsArea != 0) << 16 | (uint32_t)(drawing->isBiased != 0) << 17 | (drawing->hasStencil ? 3u << 18 : 0);
@@ -136,6 +140,7 @@ uint32_t *addAgxDrawing(uint32_t *to, const AgxDrawing *drawing, AgxPiece *progr
     *next++ = outputs;
     if (!(to = addState(to, words, (uint32_t)(next - words), data))) return NULL;
 
+    if (drawing->breaks) { *to++ = 2u << 29 | 1; *to++ = drawing->breakIndex; }
     static const uint8_t shapes[] = { 0, 1, 5, 3, 6, 9, 11 };
     *to++ = 3u << 29 | (uint32_t)shapes[drawing->mode > 6 ? 4 : drawing->mode] << 8 | 7u << 22 | (drawing->elementBytes ? 3u << 20 | (uint32_t)(drawing->elementBytes / 2) << 17 | (uint32_t)(drawing->elements >> 32) | (uint32_t)(drawing->breaks != 0) << 16 : 0);
     if (drawing->elementBytes) *to++ = (uint32_t)drawing->elements;
@@ -144,6 +149,19 @@ uint32_t *addAgxDrawing(uint32_t *to, const AgxDrawing *drawing, AgxPiece *progr
     *to++ = drawing->first;
     if (drawing->elementBytes) *to++ = (drawing->elementsBytes + 3) / 4;       // four words, or six: they come two at a time
     return to;
+}
+
+uint64_t putAgxTileProgram(const AgxProgram *program, int pixelBytes, int isEnd, AgxPiece *programs, uint32_t *need) {
+    uint64_t seen;
+    uint32_t place = (uint32_t)program->place, registers = (uint32_t)(program->code->registerCount * 2 + 7) / 8, *to = takeAgx(programs, 128, 64, &seen), words = (uint32_t)(program->code->firstNumber + program->code->boundCount);
+    if (!to) return 0;
+    memset(to, 0, 128);
+    to = putInputs(to, program);
+    *to++ = tileMemory(pixelBytes);
+    const uint16_t halves[] = { 0x000D, (uint16_t)place, (uint16_t)(place >> 16), (uint16_t)(0x8D | registers << 8), 0, 0x0088 };
+    memcpy(to, halves, sizeof halves);
+    *need = (isEnd ? 0 : 0xFFFF0000u) | 1u << 12 | (program->textureCount && !isEnd ? (uint32_t)program->textureCount / 4 + 1 : 0) << 9 | textureGroups(program) << 4 | (words ? (words * 2 + 63) / 64 : 1) << 1;
+    return seen;
 }
 
 uint32_t *endAgxList(uint32_t *to) { to[0] = 6u << 29; to[1] = 0; return to + 2; }

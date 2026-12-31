@@ -75,6 +75,7 @@ static void prepare(AgxProgram *program, const AgxCode *code, const Shader *shad
         case GpuSame: *to = same[number->value].u; break;
         case GpuScaleZ: case GpuOffsetZ: *to = bitsOf(0.5f); break;
         case AgxMemoryRow: *to = WIDTH; break;
+        case AgxLastCorner: *to = LANES * 3 - 1; break;
         case GpuTextureSize: { const Sample *one = sampleOf(shader, number->value >> 4); *to = (uint32_t)((number->value & 7) == 0 ? one->width : (number->value & 7) == 1 ? one->height : one->depth); break; }
         default: *to = 0; break;
         }

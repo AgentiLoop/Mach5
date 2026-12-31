@@ -9,7 +9,7 @@
 // The numbers that come from outside are kept in one piece of memory; the first AGX_BOUND of them, and before them some
 // addresses of 8 bytes, are to be in the chip's uniform registers, of 32 bits here.
 enum { AgxNumbersPlace, AgxUniformsPlace, AgxMemoryPlace, AgxAttributePlaces };     // addresses: of those numbers, of all the program's uniforms, of what AgxMemoryTarget writes, and for corners then one for each attribute
-enum { AgxBlendColor = 100, AgxMemoryRow };         // more kinds of GpuNumber: one channel of the color for blending; pixels in a row for AgxMemoryTarget
+enum { AgxBlendColor = 100, AgxMemoryRow, AgxLastCorner, AgxClearColor };     // more kinds of GpuNumber: one channel of the color for blending; pixels in a row for AgxMemoryTarget; of an attribute the last corner it has; of agxTileBegin, 4 for each color
 
 #define AGX_TEXTURES 15                 // the first of the chip's 16 samplers is for single texels: AGX_TEXEL_SAMPLER, which has 0 for what is outside
 #define AGX_TEXEL_SAMPLER 0x1B680E0000ull
@@ -35,6 +35,10 @@ typedef struct {
 
 AgxCode agxPixels(const Shader *shader, const int *links, const uint8_t *isFlat, int linkCount, const AgxTarget *targets, int targetCount);
 AgxCode agxCorners(const Shader *shader, const AgxAttribute *attributes, int attributeCount, const int *links, int linkCount, int hasPointSize);
+// What is done for each tile before anything is drawn, and after all is. loads: a bit for each color that comes out of a texture, one
+// after the other; the others are cleared. Behind it each color goes into a texture, one after the other.
+AgxCode agxTileBegin(const AgxTarget *targets, int targetCount, uint32_t loads);
+AgxCode agxTileEnd(const AgxTarget *targets, int targetCount);
 void freeAgxCode(AgxCode *code);
 
 #endif

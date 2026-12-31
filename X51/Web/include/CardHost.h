@@ -29,9 +29,11 @@ typedef struct {
     // A canvas on the GPU is as it will be shown: its pass can begin while the page still paints what is above it. NULL: that is not done.
     void (*beginCanvas)(uint32_t name);
     int (*canDraw)(const void *command);        // whether it can do this FacetDrawCommand, after all that was run before; or NULL: it can
+    const char *name;               // as OpenGL says it; or NULL
 } CardHost;
 extern const CardHost *cardHost;
 int openGpu(CardHost *host);        // GpuCard.c: the Raspberry Pi 5's GPU instead of Facet. 0: it is not there
+int openAgx(CardHost *host);        // AgxCard.c: the same of Apple's M1
 
 // CardHost.c, in X51: whatever the computer has, from the first drawing on. X51_NO_FACET in the environment: nothing.
 void useFacet(void);
