@@ -628,6 +628,7 @@ static void listSizes(uint32_t width, uint32_t height) {
 #ifdef APPLE_SILICON
 // iBoot has set up the monitor and says where the picture is.
 static int findGlass(void) {
+    if (bootArguments.glassAddress && !isUsable((uint32_t)bootArguments.glassWidth, (uint32_t)bootArguments.glassHeight)) startMonitor(SMALLEST_WIDTH, SMALLEST_HEIGHT);
     uint32_t width = (uint32_t)bootArguments.glassWidth, height = (uint32_t)bootArguments.glassHeight, depth = bootArguments.glassDepth & 0xFF;
     uint32_t bytesPerRow = (uint32_t)bootArguments.glassBytesPerRow;
     if (!bootArguments.glassAddress || !isUsable(width, height) || bytesPerRow < width * 4 || (depth != 30 && depth != 32)) {

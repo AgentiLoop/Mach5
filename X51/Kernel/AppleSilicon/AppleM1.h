@@ -73,6 +73,9 @@ const void *readDeviceTree(const char *path, const char *name, uint32_t *length)
 int reachUsbControllers(void);          // 0: they cannot be reached. May sleep
 void tellUsbTranslation(void);
 
+// Monitor.c
+int startMonitor(uint32_t leastWidth, uint32_t leastHeight);     // 0: there is none. Else the boot arguments say what it shows
+
 // Gpu.c
 void startGpu(void);
 #endif
