@@ -88,6 +88,7 @@ static void handleConsoleInterrupt(void) {
 // MARK: - The volume: in memory, behind the kernel's image. What is written there is gone at the next start
 
 static uint8_t *volumeBytes;
+#define VOLUME_BYTES            (1u << 30)      // it grows to that: an image is only as large as what is in it
 
 int prepareStorage(void) {
     const uint64_t *head = kernelAddress(volumeAddress);
@@ -97,8 +98,15 @@ int prepareStorage(void) {
         return -X51ErrorNotFound;
     }
     volumeBytes = (uint8_t *)head + VOLUME_ALIGNMENT;
-    storageDevice.blockCount = (uint32_t)(head[1] / STRATA_BLOCK_SIZE);
-    kernelPrint("The volume is in memory, %u MB: nothing written to it stays.\n", (unsigned)(head[1] >> 20));
+    uint64_t byteCount = head[1];
+    uint8_t *larger = byteCount < VOLUME_BYTES ? allocateProgramPageRow(VOLUME_BYTES / PAGE_SIZE) : NULL;
+    if (larger) {
+        memcpy(larger, volumeBytes, byteCount);
+        volumeBytes = larger;
+        byteCount = VOLUME_BYTES;       // strataMount takes the rest
+    }
+    storageDevice.blockCount = (uint32_t)(byteCount / STRATA_BLOCK_SIZE);
+    kernelPrint("The volume is in memory, %u MB: nothing written to it stays.\n", (unsigned)(byteCount >> 20));
     startUsb();
     if (openDeviceTree()) { startGpu(); startDrive(); }
     return 0;
