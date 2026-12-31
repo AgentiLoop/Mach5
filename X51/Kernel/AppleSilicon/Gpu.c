@@ -769,10 +769,12 @@ static int obey(Client *client, const AgxOrder *order) {
 }
 
 static int readTimes(void *place, DeviceRequest *request) {
-    char text[180];
+    char text[240];
+    uint32_t glassCopies, glassMet;
+    readGlassCounts(&glassCopies, &glassMet);
     (void)place;
     uint32_t each = timeBaseHertz / 1000000;
-    formatText(text, sizeof text, "busy %u of %u us, %u drawings, heard %u, timed %u; draw lists: %u by the chip, %u by processors\n", (unsigned)(ticksAtWork / each), (unsigned)(readTimeBase() / each), (unsigned)drawingCount, (unsigned)timesHeard, (unsigned)timesTimed, (unsigned)listsByChip, (unsigned)listsHere);
+    formatText(text, sizeof text, "busy %u of %u us, %u drawings, heard %u, timed %u; draw lists: %u by the chip, %u by processors; glass: %u copies, %u met the line\n", (unsigned)(ticksAtWork / each), (unsigned)(readTimeBase() / each), (unsigned)drawingCount, (unsigned)timesHeard, (unsigned)timesTimed, (unsigned)listsByChip, (unsigned)listsHere, (unsigned)glassCopies, (unsigned)glassMet);
     uint32_t length = (uint32_t)strlen(text), start = *request->position < length ? *request->position : length, count = length - start < request->byteCount ? length - start : request->byteCount;
     memcpy(request->bytes, text + start, count);
     *request->position += count;

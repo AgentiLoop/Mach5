@@ -229,6 +229,21 @@ static void leaveShares(const UsedShares *shares, uint32_t commandCount) {
 static UsedShares *sleepersShares;      // of the thread that sleeps until its list is drawn; there is one at a time
 static int isAsleep;
 
+#ifdef APPLE_SILICON
+static Share *takenShare;
+void takeDisplay(void) {
+    while (isAsleep || (shownShare && shownShare->isDrawnIn)) sleepOn(&drawing, 0, 0);
+    isAsleep = 1;
+    takenShare = shownShare;
+    if (takenShare) { holdShare(takenShare); takenShare->isDrawnIn = 1; }
+}
+void leaveDisplay(void) {
+    isAsleep = 0;
+    if (takenShare) { takenShare->isDrawnIn = 0; releaseShare(takenShare); }
+    wakeSleepers(&drawing);
+}
+#endif
+
 int drawCommands(UserAddress address, uint32_t commandCount) {
     if (commandCount == 0) return 0;
     if (commandCount > X51_LONGEST_DRAW_LIST) return -X51ErrorInvalid;

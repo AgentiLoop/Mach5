@@ -101,6 +101,10 @@ int chipDraws(void);                    // 0: it does not, or not yet
 uint32_t *chipCommands(void);           // room for them; NULL: it failed
 int chipDraw(uint64_t place, uint32_t bytesPerRow, uint32_t width, uint32_t height, uint32_t commandCount, int isAllNew);      // place: a multiple of 128. 0: it failed
 int chipAwait(void);                    // until all of it is done. 0: it failed
+// Kernel/Display.c: meanwhile no list is drawn, and what is shown stays
+void takeDisplay(void);
+void leaveDisplay(void);
+void readGlassCounts(uint32_t *copies, uint32_t *met);      // Display.c: how often the glass was written, and how often where the monitor was reading
 void countDrawing(int isByChip);        // for /dev/agxtimes
 #endif
 #endif
