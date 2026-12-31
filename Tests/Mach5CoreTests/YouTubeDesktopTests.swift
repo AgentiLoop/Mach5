@@ -87,44 +87,50 @@ final class YouTubeDesktopTests: DesktopTestCase {
                 computer.input.scroll(lines: 5)
             }
         }
-        let target = try XCTUnwrap(button, "Play button not visible; inspect diagnostic screenshots")
-        let bounds = target.boundingBox
-        let x = Int(bounds.midX * Double(computer.display.width))
-        let y = Int((1 - bounds.midY) * Double(computer.display.height))
-        lock.withLock { samples = 0; peak = 0 }
-        computer.input.movePointer(x: x, y: y)
-        computer.input.button(0, down: true)
-        try run(0.02)
-        computer.input.button(0, down: false)
-        var playing = false, failed = false
-        var sums = Set<UInt64>()
-        var previousSamples = 0, audioIntervals = 0
-        for step in 0..<20 {
-            try run(2)
-            let (pixels, text) = try snapshot("play-\(step)")
-            let lines = text.compactMap { $0.topCandidates(1).first?.string }
-            playing = playing || lines.contains { $0.contains("Playing:") }
-            failed = failed || lines.contains { $0.contains("YouTube error:") }
-            // Sample only the picture above the button, not the changing diagnostics below it.
-            let width = computer.display.width
-            var sum: UInt64 = 0
-            for row in max(0, y - 240)..<max(0, y - 100) {
-                for col in max(0, x)..<min(width, x + 160) {
-                    let at = (row * width + col) * 4
-                    for channel in 1...3 { sum &+= UInt64(pixels[at + channel]) * UInt64((row + col) % 251 + 1) }
-                }
+        for playback in 0..<2 {
+            if playback > 0 {
+                let (_, text) = try snapshot("replay-ready")
+                button = text.first { $0.topCandidates(1).first?.string.localizedCaseInsensitiveContains("Play YouTube test") == true }
             }
-            sums.insert(sum)
-            let audio = lock.withLock { (samples, peak) }
-            if audio.0 - previousSamples > 22050 { audioIntervals += 1 }
-            previousSamples = audio.0
-            print("YOUTUBE_PLAY step=\(step) picture=\(sum) samples=\(audio.0) peak=\(audio.1)")
+            let target = try XCTUnwrap(button, "Play button not visible; inspect diagnostic screenshots")
+            let bounds = target.boundingBox
+            let x = Int(bounds.midX * Double(computer.display.width))
+            let y = Int((1 - bounds.midY) * Double(computer.display.height))
+            lock.withLock { samples = 0; peak = 0 }
+            computer.input.movePointer(x: x, y: y)
+            computer.input.button(0, down: true)
+            try run(0.02)
+            computer.input.button(0, down: false)
+            var playing = false, failed = false
+            var sums = Set<UInt64>()
+            var previousSamples = 0, audioIntervals = 0
+            for step in 0..<20 {
+                try run(2)
+                let (pixels, text) = try snapshot("play-\(playback)-\(step)")
+                let lines = text.compactMap { $0.topCandidates(1).first?.string }
+                playing = playing || lines.contains { $0.contains("Playing:") }
+                failed = failed || lines.contains { $0.contains("YouTube error:") }
+                // Sample only the picture above the button, not the changing diagnostics below it.
+                let width = computer.display.width
+                var sum: UInt64 = 0
+                for row in max(0, y - 240)..<max(0, y - 100) {
+                    for col in max(0, x)..<min(width, x + 160) {
+                        let at = (row * width + col) * 4
+                        for channel in 1...3 { sum &+= UInt64(pixels[at + channel]) * UInt64((row + col) % 251 + 1) }
+                    }
+                }
+                sums.insert(sum)
+                let audio = lock.withLock { (samples, peak) }
+                if audio.0 - previousSamples > 22050 { audioIntervals += 1 }
+                previousSamples = audio.0
+                print("YOUTUBE_PLAY playback=\(playback) step=\(step) picture=\(sum) samples=\(audio.0) peak=\(audio.1)")
+            }
+            XCTAssertTrue(playing, "No advancing playback reported on the actual desktop, playback \(playback)")
+            XCTAssertFalse(failed, "YouTube reported an error on the actual desktop, playback \(playback)")
+            XCTAssertGreaterThan(sums.count, 3, "Embedded picture did not change, playback \(playback)")
+            XCTAssertGreaterThan(lock.withLock { peak }, 100, "No nonzero decoded sound reached Chime, playback \(playback)")
+            XCTAssertGreaterThan(lock.withLock { samples }, 350000, "Audio stopped before most of the 19-second clip played, playback \(playback)")
+            XCTAssertGreaterThanOrEqual(audioIntervals, 8, "Audio did not advance across enough playback intervals, playback \(playback)")
         }
-        XCTAssertTrue(playing, "No advancing playback reported on the actual desktop")
-        XCTAssertFalse(failed, "YouTube reported an error on the actual desktop")
-        XCTAssertGreaterThan(sums.count, 3, "Embedded picture did not change")
-        XCTAssertGreaterThan(lock.withLock { peak }, 100, "No nonzero decoded sound reached Chime")
-        XCTAssertGreaterThan(lock.withLock { samples }, 350000, "Audio stopped before most of the 19-second clip played")
-        XCTAssertGreaterThanOrEqual(audioIntervals, 8, "Audio did not advance across enough playback intervals")
     }
 }
