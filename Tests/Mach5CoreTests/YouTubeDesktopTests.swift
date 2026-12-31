@@ -98,6 +98,7 @@ final class YouTubeDesktopTests: DesktopTestCase {
         computer.input.button(0, down: false)
         var playing = false, failed = false
         var sums = Set<UInt64>()
+        var previousSamples = 0, audioIntervals = 0
         for step in 0..<20 {
             try run(2)
             let (pixels, text) = try snapshot("play-\(step)")
@@ -115,11 +116,15 @@ final class YouTubeDesktopTests: DesktopTestCase {
             }
             sums.insert(sum)
             let audio = lock.withLock { (samples, peak) }
+            if audio.0 - previousSamples > 22050 { audioIntervals += 1 }
+            previousSamples = audio.0
             print("YOUTUBE_PLAY step=\(step) picture=\(sum) samples=\(audio.0) peak=\(audio.1)")
         }
         XCTAssertTrue(playing, "No advancing playback reported on the actual desktop")
         XCTAssertFalse(failed, "YouTube reported an error on the actual desktop")
         XCTAssertGreaterThan(sums.count, 3, "Embedded picture did not change")
         XCTAssertGreaterThan(lock.withLock { peak }, 100, "No nonzero decoded sound reached Chime")
+        XCTAssertGreaterThan(lock.withLock { samples }, 350000, "Audio stopped before most of the 19-second clip played")
+        XCTAssertGreaterThanOrEqual(audioIntervals, 8, "Audio did not advance across enough playback intervals")
     }
 }
