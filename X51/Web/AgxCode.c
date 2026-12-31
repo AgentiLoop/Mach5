@@ -175,6 +175,7 @@ static void lookUp(const TextureUse *use) {
     int axes = use->shape == SamplerFlat ? 2 : 3, isTexel = use->kind == LookTexel, how = 0, beside = 0;
     uint32_t wanted = 0, unit = (uint32_t)use->number;
     if (isImageLook(use->kind)) { g.problem = "images are not known yet"; return; }
+    if (use->number >= AGX_TEXTURES) { g.problem = "too many textures"; return; }
     if (use->kind == LookSize) {
         for (int axis = 0; axis < (use->shape == SamplerCube ? 2 : axes); axis++) if (use->to[axis] >= 0) {
             int size = outside(GpuTextureSize, unit << 4 | (uint32_t)axis);
@@ -199,6 +200,15 @@ static void lookUp(const TextureUse *use) {
         how = 6;
         if (isTexel) move(FIXED(LEVEL), from(use->level));
         else add(OpAddFloat, FIXED(LEVEL), use->kind == LookAt ? from(use->level) : number(0), number(-0.0f), NONE, NONE)->half[0] = Low;
+    } else if (use->kind == LookSlopes && use->shape == SamplerCube) { // of a cube the chip wants the level itself
+        how = 6;
+        int size = number(0), sums[2], widest = most(fresh(), most(fresh(), sizeOf(from(use->place[0])), sizeOf(from(use->place[1]))), sizeOf(from(use->place[2])));
+        size = multiply(convert(fresh(), FromUnsigned, outside(GpuTextureSize, unit << 4)), multiply(new1(OpInverse, widest), number(0.5f)));
+        for (int side = 0; side < 2; side++) {
+            sums[side] = number(0);
+            for (int axis = 0; axis < 3; axis++) { int by = multiply(from(use->slopes[side * 3 + axis]), size); sums[side] = multiplyAdd(fresh(), by, by, sums[side]); }
+        }
+        add(OpAddFloat, FIXED(LEVEL), times(logarithm2(most(fresh(), sums[0], sums[1])), 0.5f), number(-0.0f), NONE, NONE)->half[0] = Low;
     } else if (use->kind == LookSlopes) {
         how = 4;
         for (int axis = 0; axis < slopes; axis++) for (int side = 0; side < 2; side++) move(FIXED(LEVEL + axis * 2 + side), from(use->slopes[side * 3 + axis]));
@@ -216,7 +226,7 @@ static void lookUp(const TextureUse *use) {
     uint32_t at = AT * 2, level = how ? LEVEL * 2 : 0, extra = (beside ? BESIDE * 2u : 0) << 16 | (uint32_t)isMoved << 27;
     Op *look = add(OpTexture, NONE, NONE, NONE, NONE, NONE);
     look->words = 0x31 | (isTexel ? 1u << 6 : 0) | 1u << 8 | at << 9 | (extra ? 1u << 15 : 0) | at << 16 | (uint32_t)use->isShadow << 23 | level << 24
-        | (uint64_t)unit << 32 | (uint64_t)shapes[use->shape] << 40 | 12ull << 43 | (uint64_t)wanted << 48 | (uint64_t)how << 52 | (uint64_t)(isTexel ? 0 : unit) << 56;
+        | (uint64_t)unit << 32 | (uint64_t)shapes[use->shape] << 40 | 12ull << 43 | (uint64_t)wanted << 48 | (uint64_t)how << 52 | (uint64_t)(isTexel ? 0 : unit + 1) << 56;
     look->more = extra;
     add(OpWait, NONE, NONE, NONE, NONE, NONE);
     for (int channel = 0, next = 0; channel < 4; channel++) if (wanted >> channel & 1) move(use->to[channel], FIXED(AT + next++));

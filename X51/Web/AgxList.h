@@ -12,7 +12,7 @@ typedef struct {
     const AgxCode *code;
     uint64_t place;                     // of its instructions, where programs have to be
     uint64_t numbers;                   // of its addresses, and behind them its numbers
-    uint64_t textures, samplers;        // what is said about them, 24 and 8 bytes each
+    uint64_t textures, samplers;        // what is said about them, 24 and 8 bytes each; AGX_TEXEL_SAMPLER comes before the others
     int textureCount;
 } AgxProgram;
 typedef struct { uint32_t reference, reads, writes, function, fails, depthFails, passes; } AgxStencil;    // OpenGL's numbers

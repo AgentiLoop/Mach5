@@ -18,7 +18,7 @@ static uint32_t stencilChange(uint32_t which) {
 static uint32_t textureGroups(const AgxProgram *program) { return program->textureCount > 8 ? 2 : 1; }
 static uint32_t needs(const AgxProgram *program) { // how many registers of each kind there have to be
     uint32_t halves = (uint32_t)(program->code->firstNumber + program->code->boundCount) * 2, groups = (halves + 63) / 64;
-    return (groups & 7) << 1 | textureGroups(program) << 4 | (program->textureCount > 12 ? 4u : program->textureCount > 8 ? 3 : program->textureCount > 4 ? 2 : 1) << 9 | 1u << 12;
+    return (groups & 7) << 1 | textureGroups(program) << 4 | ((uint32_t)program->textureCount / 4 + 1) << 9 | 1u << 12;
 }
 
 // What has to be in the registers before a program begins, and where it is. How it is given is known by where that lies, in 64ths.
@@ -29,7 +29,7 @@ static uint64_t putProgram(const AgxProgram *program, int isPixels, AgxPiece *pr
     if (!to) return 0;
     if (program->textureCount) {
         to = putLong(to, 0xDD | (uint64_t)program->textureCount << 20 | program->textures >> 3 << 27);
-        to = putLong(to, 0x9D | (uint64_t)program->textureCount << 20 | program->samplers >> 3 << 27);
+        to = putLong(to, 0x9D | (uint64_t)(program->textureCount + 1) << 20 | program->samplers >> 3 << 27);
     }
     for (uint32_t word = 0; word < words; word += 32) {
         uint32_t count = words - word < 32 ? words - word : 32, half = word * 2;
@@ -62,12 +62,12 @@ static uint64_t putLinks(const AgxDrawing *drawing, AgxPiece *programs, uint32_t
     uint64_t seen;
     uint32_t count = 0, links = (uint32_t)code->linkCount, *to = takeAgx(programs, (links + 4) * 4 + 4, 64, &seen);
     if (!to) return 0;
-    uint32_t registers = 1 + links + (code->pointLink >= 0 ? 2 : 0) + (code->depthLink >= 0);
-    to[0] = (1 + links) | registers << 8;
+    uint32_t registers = 1 + links + (code->pointLink >= 0 ? 2 : 0) + (code->depthLink >= 0), first = 1 + (code->depthLink >= 0);      // the depth comes before the links
+    to[0] = (first + links) | registers << 8;
     to[++count] = 3 << 2;               // 1 / w
-    for (uint32_t link = 0; link < links; link++) to[++count] = (drawing->isFlat[link] ? 2u : 7) << 2 | (1 + link) << 8 | (1 + link) << 16;
+    for (uint32_t link = 0; link < links; link++) to[++count] = (drawing->isFlat[link] ? 2u : 7) << 2 | (first + link) << 8 | (1 + link) << 16;
     if (code->pointLink >= 0) to[++count] = 1 | 3 << 2 | 2 << 5 | (uint32_t)code->pointLink << 16;
-    if (code->depthLink >= 0) to[++count] = 3 << 2 | 1 << 5 | (uint32_t)code->depthLink << 16;
+    if (code->depthLink >= 0) to[++count] = 3 << 2 | 1 << 5 | 1 << 8 | (uint32_t)code->depthLink << 16;
     *bindingCount = count;
     return seen;
 }

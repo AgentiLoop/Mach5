@@ -11,6 +11,9 @@
 enum { AgxNumbersPlace, AgxUniformsPlace, AgxMemoryPlace, AgxAttributePlaces };     // addresses: of those numbers, of all the program's uniforms, of what AgxMemoryTarget writes, and for corners then one for each attribute
 enum { AgxBlendColor = 100, AgxMemoryRow };         // more kinds of GpuNumber: one channel of the color for blending; pixels in a row for AgxMemoryTarget
 
+#define AGX_TEXTURES 15                 // the first of the chip's 16 samplers is for single texels: AGX_TEXEL_SAMPLER, which has 0 for what is outside
+#define AGX_TEXEL_SAMPLER 0x1B680E0000ull
+
 enum AgxFormat { AgxWords = 2, AgxHalves = 3, AgxBytes = 4, AgxCurvedBytes = 10 };     // how a color is kept in a tile
 typedef struct {
     int isThere, format, offset, mask, isMemory;        // offset: in bytes, of the pixel's part of the tile; isMemory: four words go to AgxMemoryPlace instead (for tests)

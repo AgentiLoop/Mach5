@@ -2,23 +2,23 @@
 // trials are those of Tools/gpushaders.c, which also compares. Runs on the Mac.
 //   agxshaders words          the instructions, one program to a line, for Mesa's disassembler
 //   agxshaders make FILE      two pieces of memory for the chip, and where the commands of each drawing are
-//   agxshaders check FILE     compares what the chip put into the third
+//   agxshaders check FILE     compares what the chip put into the second
+// With a file of shaders after that, one to a line, those are tried instead.
 #define main gpushadersMain
 #include "gpushaders.c"
 #undef main
 #include "AgxList.h"
+#include "AgxTexture.h"
 
 #define PROGRAMS 0x1120000000ull
 #define DATA 0x2000000000ull
-#define PIECE (4u << 20)
+#define PIECE (16u << 20)
 typedef struct { uint32_t mark, count, programBytes, dataBytes, resultBytes, resultPlace; uint64_t commands[LIMIT]; } AgxJob;     // commands 0: not drawn
 
 static AgxCode codeOf(const Drawn *one, int isPixels, AgxAttribute attributes[2]) {
     const Program *program = &one->program;
-    static const uint8_t flat[64] = { 0 };
     static uint8_t isFlat[64];
     memset(isFlat, one->isCorner, sizeof isFlat);
-    (void)flat;
     if (isPixels) return agxPixels(program->pixelShader, program->links, isFlat, program->linkCount, &(AgxTarget){ .isThere = 1, .isMemory = 1, .mask = 15, .format = AgxWords }, 1);
     for (int which = 0; which < 2; which++) {
         attributes[which] = (AgxAttribute){ { -1, -1, -1, -1 }, GL_FLOAT, 4, 0, 0, 32, 0 };
@@ -29,6 +29,33 @@ static AgxCode codeOf(const Drawn *one, int isPixels, AgxAttribute attributes[2]
 
 static AgxPiece programs = { NULL, PROGRAMS, 0, PIECE }, data = { NULL, DATA, 0, PIECE };
 static uint64_t putData(const void *from, uint32_t count) { uint64_t seen; void *to = takeAgx(&data, count, 64, &seen); if (!to) { fprintf(stderr, "too much\n"); exit(1); } memcpy(to, from, count); return seen; }
+
+// The textures of gpushaders.c, as this chip wants them.
+static struct { uint64_t state[3], sampler; } described[SAMPLES];
+static void placeSamples(void) {
+    for (int which = 0; which < SAMPLES; which++) {
+        const Sample *one = &samples[which];
+        int slices = one->shape == SamplerCube ? 6 : one->depth, texelBytes = one->format == GpuWords ? 16 : one->format == GpuHalves ? 8 : 4;
+        AgxLayout layout = layoutAgxTexture(one->width, one->height, slices, one->levels, texelBytes);
+        uint64_t seen;
+        uint8_t *to = takeAgx(&data, layout.bytes, 0x4000, &seen);
+        if (!to) { fprintf(stderr, "too much\n"); exit(1); }
+        for (int slice = 0; slice < slices; slice++) for (int level = 0; level < one->levels; level++) {
+            const Plane *plane = &one->texture.levels[one->shape == SamplerCube ? slice : 0][level];
+            size_t words = one->store == StoreFloats || one->store == StoreWholes ? 4 : 1;
+            for (int y = 0; y < plane->height; y++) for (int x = 0; x < plane->width; x++) {
+                const uint32_t *from = (const uint32_t *)plane->data + placeIn(plane, x, y, one->shape == SamplerCube ? 0 : slice) * words;
+                uint8_t *texel = to + placeOfAgxTexel(&layout, level, slice, x, y);
+                if (one->format == GpuHalves) for (int channel = 0; channel < 4; channel++) ((uint16_t *)texel)[channel] = (uint16_t)floatToHalf(((const Word *)from)[channel].f);
+                else memcpy(texel, from, words * 4);
+            }
+        }
+        describeAgxTexture(&layout, seen, one->format, one->shape, one->store == StoreWholes ? HolderWhole : HolderFloat, one->isCurved, 0, one->minimum >= GL_NEAREST_MIPMAP_NEAREST ? one->levels - 1 : 0, described[which].state);
+        Looking looking = one->texture.looking;
+        looking.compares = one->store == StoreDepth && strcmp(one->name, "d") != 0;
+        described[which].sampler = describeAgxSampler(&looking, one->shape);
+    }
+}
 
 static void prepare(AgxProgram *program, const AgxCode *code, const Shader *shader, const uint32_t *uniforms, uint64_t results, uint64_t corners) {
     uint64_t seen;
@@ -48,6 +75,7 @@ static void prepare(AgxProgram *program, const AgxCode *code, const Shader *shad
         case GpuSame: *to = same[number->value].u; break;
         case GpuScaleZ: case GpuOffsetZ: *to = bitsOf(0.5f); break;
         case AgxMemoryRow: *to = WIDTH; break;
+        case GpuTextureSize: { const Sample *one = sampleOf(shader, number->value >> 4); *to = (uint32_t)((number->value & 7) == 0 ? one->width : (number->value & 7) == 1 ? one->height : one->depth); break; }
         default: *to = 0; break;
         }
     }
@@ -56,6 +84,12 @@ static void prepare(AgxProgram *program, const AgxCode *code, const Shader *shad
     if (!to) { fprintf(stderr, "too much\n"); exit(1); }
     memcpy(to, code->bytes, (size_t)code->byteCount);
     program->code = code;
+    program->textureCount = shader->textureCount;
+    if (shader->textureCount) {
+        uint64_t *states = takeAgx(&data, (uint32_t)shader->textureCount * 24, 64, &program->textures), *looks = takeAgx(&data, (uint32_t)shader->textureCount * 8 + 8, 64, &program->samplers);
+        *looks++ = AGX_TEXEL_SAMPLER;
+        for (int index = 0; index < shader->textureCount; index++) { const Sample *one = sampleOf(shader, (uint32_t)index); memcpy(states + index * 3, described[one - samples].state, 24); looks[index] = described[one - samples].sampler; }
+    }
     program->numbers = seen;
 }
 
@@ -80,13 +114,13 @@ static int makeJob(const char *path) {
     ((uint32_t *)data.here)[0] = WIDTH; ((uint32_t *)data.here)[1] = HEIGHT; ((uint32_t *)data.here)[3] = bitsOf(1);
     uint64_t corners[2] = { putData(cornersOf(0), 3 * 32), putData(cornersOf(1), LANES * 3 * 32) };
     data.used = agx.resultPlace + agx.resultBytes;
+    placeSamples();
     int drawnCount = 0;
     for (uint32_t index = 0; index < job->count; index++) {
         const Drawn *one = &drawn[index];
         AgxAttribute attributes[2];
         static uint8_t isFlat[64];
         memset(isFlat, one->isCorner, sizeof isFlat);
-        if (one->program.pixelShader->textureCount || one->program.cornerShader->textureCount) continue;
         AgxCode pixels = codeOf(one, 1, attributes), cornerCode = codeOf(one, 0, attributes);
         if (pixels.problem || cornerCode.problem) { printf("%s\n", pixels.problem ? pixels.problem : cornerCode.problem); continue; }
         AgxDrawing drawing = { .isFlat = isFlat, .viewport = { WIDTH / 2, HEIGHT / 2, WIDTH / 2, HEIGHT / 2 }, .depthHalf = 1, .width = 256, .height = 256, .cutsArea = 1, .mode = GL_TRIANGLES, .count = one->isCorner ? LANES * 3 : 3, .copies = 1, .isFrontRight = 1, .seesColor = 1 };
@@ -98,7 +132,8 @@ static int makeJob(const char *path) {
         agx.commands[index] = seen;
         drawnCount++;
     }
-    agx.programBytes = (programs.used + 0x7FFF) & ~0x3FFFu; agx.dataBytes = (data.used + 0x3FFF) & ~0x3FFFu;
+    agx.programBytes = (programs.used + 0x7FFF) & ~0x3FFFu; agx.dataBytes = (data.used + 0x7FFF) & ~0x3FFFu;      // the chip reads ahead
+    printf("the last page of data ends %u bytes after what is used\n", agx.dataBytes - data.used);
     FILE *file = fopen(path, "wb");
     if (!file || fwrite(&agx, sizeof agx, 1, file) != 1 || fwrite(programs.here, agx.programBytes, 1, file) != 1 || fwrite(data.here, agx.dataBytes, 1, file) != 1 || fclose(file)) { perror(path); return 1; }
     printf("%d drawings, %u bytes of programs, %u of data\n", drawnCount, agx.programBytes, agx.dataBytes);
@@ -107,6 +142,8 @@ static int makeJob(const char *path) {
 
 int main(int count, char **arguments) {
     if (count < 2) { fprintf(stderr, "usage: agxshaders words | make FILE | check FILE\n"); return 2; }
+    int hasFile = strcmp(arguments[1], "words") != 0;
+    if (count == 3 + hasFile) readTrials(arguments[2 + hasFile]);      // other shaders, one to a line
     makeAll();
     if (strcmp(arguments[1], "make") == 0) return makeJob(arguments[2]);
     if (strcmp(arguments[1], "check") == 0) return checkResults(arguments[2]);
