@@ -168,3 +168,39 @@ void takeWiresBack(void) {
     if (isAwake) rest();
     isAwake = 0;
 }
+
+// A picture that goes through Thunderbolt still has a clock of its own, as fast as the screen's link: 5.4 Gbit/s on each lane.
+// It comes from the clock that the wires themselves only need without Thunderbolt.
+#define CLOCK_IS_READY          0x0a74u           // bit 0
+#define PICTURE_CLOCKS          0x7000u         // which of the clocks go to the crossbar
+#define PICTURE_CLOCK_BITS      0xFFF0u
+#define PICTURE_CLOCK_CHOICE    (1u << 4 | 1u << 7 | 1u << 10 | 7u << 13)
+#define PICTURE_CLOCK_STATE     0x7044u
+#define PICTURE_CLOCK_IS_LOCKED (1u << 3)
+#define COMMAND_REQUEST         (1u << 0)
+#define COMMAND_TAKEN           (1u << 1)
+#define COMMAND_KEEPS           (1u << 28)
+#define COMMAND_BITS            (0x1FFFFFFu << 3)
+static int commandClock(uint32_t command) {
+    change(WIRES + CLOCK_COMMANDS, COMMAND_BITS, command << 3 | COMMAND_REQUEST | COMMAND_KEEPS);
+    int isRight = becomes(WIRES + CLOCK_COMMANDS, COMMAND_TAKEN, COMMAND_TAKEN);
+    turnOff(CLOCK_COMMANDS, COMMAND_REQUEST);
+    return isRight;
+}
+int startPictureClock(void) {
+    if (!isAwake || !becomes(WIRES + CLOCK_IS_READY, 1, 1)) return 0;
+    change(WIRES + PICTURE_CLOCKS, PICTURE_CLOCK_BITS, PICTURE_CLOCK_CHOICE);
+    turnOff(0x2224, 3);
+    writeDevice(WIRES + 0x2080, 0x1C2 | 8u << 14 | 3u << 18 | 8u << 22 | 7u << 26);
+    change(WIRES + 0x2084, 0x0FFFFFFF, 0x3FFE | 0x1FFFu << 14);
+    change(WIRES + 0x2088, 0x3FFFFF, 4u << 9 | 1u << 14 | 5u << 16);
+    turnOn(0x2088, 1u << 22);
+    change(WIRES + 0x2208, 0x1Fu << 16, 7u << 16);
+    turnOn(0x2220, 1u << 7);
+    turnOn(0x2214, 1);
+    turnOn(0x2200, 1u << 2 | 1u << 4 | 1u << 6);
+    if (!commandClock(0) || !becomes(WIRES + PICTURE_CLOCK_STATE, PICTURE_CLOCK_IS_LOCKED, PICTURE_CLOCK_IS_LOCKED) || !commandClock(0x2800)) return 0;
+    turnOff(PICTURE_CLOCKS, 3);
+    turnOn(PICTURE_CLOCKS, 3u << 2);        // out of its reset
+    return 1;
+}

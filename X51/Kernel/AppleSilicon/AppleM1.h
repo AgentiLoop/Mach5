@@ -83,6 +83,7 @@ void startSockets(void);
 // Wires.c: those of the back left one, and Thunderbolt. Both sleep
 const char *giveWiresToThunderbolt(int isTurned);       // NULL, or what went wrong
 void takeWiresBack(void);
+int startPictureClock(void);            // for a picture through Thunderbolt. 0: it does not run
 
 // Thunderbolt.c: its controller, which needs those wires from its start to its end. All sleep
 #define CABLE_IS_THERE      (1u << 0)
@@ -95,6 +96,11 @@ const char *startThunderbolt(uint32_t cable);   // NULL, or what went wrong
 const char *tendThunderbolt(void);              // the same, now and then
 void stopThunderbolt(void);
 const char *thunderboltName(void);              // of what is plugged in; NULL: nothing answers
+
+// SecondMonitor.c: the one behind Thunderbolt, when its screen has been heard
+void startSecondMonitor(void);
+int secondMonitorListens(void);         // the way to it may be opened
+void tellSecondMonitor(void);           // that it is there
 
 // Gpu.c
 void startGpu(void);

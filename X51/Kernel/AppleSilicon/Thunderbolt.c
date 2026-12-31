@@ -367,17 +367,18 @@ static Router far;
 static uint32_t lanePort, laneState;
 static int isLinked;
 
-// Where a router keeps a part that its maker has added. 0: it has none
-static uint32_t findMakersPart(uint32_t route, const uint32_t *router, uint32_t wanted) {
+// Where a router keeps a part; of those its maker has added, a certain one. 0: it has none
+static uint32_t findRouterPart(uint32_t route, const uint32_t *router, uint32_t kind, uint32_t wanted) {
     uint32_t place = ROUTER_FIRST_PART(router), head[2];
     for (uint32_t count = 0; place && count < PARTS_MOST; count++) {
         if (!readRouter(route, place, head, 2)) return 0;
         int isMakers = (head[0] >> 8 & 0xFF) == PART_IS_MAKERS;
-        if (isMakers && (head[0] >> 16 & 0xFF) == wanted) return place;
+        if ((head[0] >> 8 & 0xFF) == kind && (!isMakers || (head[0] >> 16 & 0xFF) == wanted)) return place;
         place = isMakers && !(head[0] >> 24) ? head[1] & 0xFFFF : head[0] & 0xFF;
     }
     return 0;
 }
+static uint32_t findMakersPart(uint32_t route, const uint32_t *router, uint32_t wanted) { return findRouterPart(route, router, PART_IS_MAKERS, wanted); }
 static uint32_t findPortPart(uint32_t route, uint32_t port, uint32_t wanted) {
     uint32_t place, head;
     if (!readPort(route, port, 1, &place)) return 0;
@@ -534,12 +535,51 @@ static int readNames(void) {
     return 1;
 }
 
+// MARK: - One clock for both routers: a picture is taken apart into packets, and must be put together again in time. The M1's
+// tells the time every so many microseconds, and the other one asks back
+
+#define PART_IS_CLOCK           3u              // a router's, and a lane's
+#define MAKERS_CLOCK            3u
+#define CLOCK_INTERVAL          3u              // words in a router's
+#define INTERVAL_MICROSECONDS   16u
+#define CLOCK_ONE_WAY           3u              // in a lane's
+#define IS_ONE_WAY              (1u << 29)
+#define CLOCK_SWITCH            6u
+#define CLOCK_IS_OFF            (1u << 1)
+#define CLOCK_CHANGES           0x1Au           // in the maker's part of an older one
+#define IS_CHANGING             (1u << 22)
+static int changeRouter(uint32_t route, uint32_t place, uint32_t mask, uint32_t bits) {
+    uint32_t value;
+    return readRouter(route, place, &value, 1) && writeRouter(route, place, (value & ~mask) | bits);
+}
+static int changePort(uint32_t route, uint32_t port, uint32_t place, uint32_t mask, uint32_t bits) {
+    uint32_t value;
+    if (!readPort(route, port, place, &value)) return 0;
+    value = (value & ~mask) | bits;
+    return ask(PacketWrite, route, SpacePort, port, place, &value, 1);
+}
+static int shareClock(void) {
+    uint32_t near[ROUTER_WORDS], farPort = far.words[1] >> 8 & 0x3F;
+    if (!readRouter(0, 0, near, ROUTER_WORDS)) return 0;
+    uint32_t nearClock = findRouterPart(0, near, PART_IS_CLOCK, 0), farClock = findRouterPart(lanePort, far.words, PART_IS_CLOCK, 0), nearLane = findPortPart(0, lanePort, PART_IS_CLOCK), farLane = findPortPart(lanePort, farPort, PART_IS_CLOCK);
+    if (!nearClock || !farClock || !nearLane || !farLane) return 0;
+    uint32_t makers = ROUTER_IS_USB4(far.words) ? 0 : findMakersPart(lanePort, far.words, MAKERS_CLOCK);
+    if (makers) changeRouter(lanePort, makers + CLOCK_CHANGES, 0, IS_CHANGING);
+    int isRight = changeRouter(0, nearClock + CLOCK_INTERVAL, 0xFFFF0000, INTERVAL_MICROSECONDS << 16)
+        && changePort(lanePort, farPort, farLane + CLOCK_ONE_WAY, IS_ONE_WAY, 0) && changePort(0, lanePort, nearLane + CLOCK_ONE_WAY, IS_ONE_WAY, 0)
+        && changeRouter(lanePort, farClock + CLOCK_INTERVAL, 0xFFFF0000, INTERVAL_MICROSECONDS << 16)
+        && changePort(lanePort, farPort, farLane + CLOCK_SWITCH, CLOCK_IS_OFF, 0) && changePort(0, lanePort, nearLane + CLOCK_SWITCH, CLOCK_IS_OFF, 0);
+    if (makers) changeRouter(lanePort, makers + CLOCK_CHANGES, IS_CHANGING, 0);
+    return isRight;
+}
+
 // MARK: - The way for a picture: from the M1's router, which takes it from a display processor (DisplayPort in), over the link
 // to the port of the device that has the screen behind it (DisplayPort out). It is three ways: the picture's, and what is said
 // beside it in each direction. On each, a port that something comes in by knows under a number where it goes on, and under which number.
 
 #define PORT_KIND_PICTURE_IN    0x0E0101u
 #define PORT_KIND_PICTURE_OUT   0x0E0102u
+#define INPUT_IS_HELD           0x381E5000C     // the first picture port's: 1 at first, and then nothing is said through it
 #define PICTURE_PART            4u
 #define PICTURE_RUNS            (3u << 30)
 #define PICTURE_NUMBER          9u              // at both ends, as the USB4 specification has them
@@ -565,7 +605,7 @@ static int readNames(void) {
 
 static uint32_t pictureIn, pictureInPart, pictureOut, pictureOutPart;   // ports, and where their part for it is. 0: no way
 static uint32_t pictureState;
-static int hasTriedWay;
+static int hasTriedWay, hasMonitor;
 
 static uint32_t findPort(uint32_t route, const uint32_t *router, uint32_t wanted, uint32_t after) {     // the next of a kind. 0: none
     uint32_t kind;
@@ -643,6 +683,7 @@ static const char *openPictureWay(uint32_t out, uint32_t outPart) {
         words[1] = (words[1] & ~0x3FFFFFu) | SAID_NUMBER << 11 | SAID_NUMBER;
         if (!ask(PacketWrite, lanePort, SpacePort, out, pictureOutPart, words, 2)) return "the device's screen does not take its numbers";
     }
+    writeDevice(INPUT_IS_HELD, 0);
     for (int isOut = 0; isOut < 2; isOut++) {
         uint32_t route = isOut ? lanePort : 0, port = isOut ? out : in, part = isOut ? pictureOutPart : pictureInPart;
         if (!readPort(route, port, part, &value)) return "an end of the way does not answer";
@@ -659,6 +700,8 @@ static void watchPicture(void) {
     if (!pictureIn && isLinked && !hasTriedWay) {
         uint32_t part, out = findScreen(&part);
         if (!out) return;
+        if (!hasMonitor) { hasMonitor = 1; startSecondMonitor(); }
+        if (!secondMonitorListens()) return;    // it must hear that something is plugged in, or the screen stays silent
         hasTriedWay = 1;
         const char *why = openPictureWay(out, part);
         if (why) kernelPrint("Thunderbolt: no way for a picture: %s\n", why);
@@ -667,6 +710,7 @@ static void watchPicture(void) {
     state = (state & PICTURE_IS_THERE) | both >> 31;
     if (state == pictureState) return;
     pictureState = state;
+    if (state & PICTURE_IS_THERE) tellSecondMonitor();
     kernelPrint("Thunderbolt: the way for a picture is open; %s, %s (%08x)\n", state & PICTURE_IS_THERE ? "a screen is at its end" : "no screen is heard yet", state & 1 ? "read" : "not yet read", (unsigned)both);
 }
 
@@ -681,6 +725,7 @@ static void meetDevice(void) {
     if (!ROUTER_IS_USB4(far.words)) { letItTell(); tellLinkIsUsed(); }
     kernelPrint("Thunderbolt: %s%s%s, router %04x:%04x, %u ports, Thunderbolt %s\n", hasNames ? far.maker : "a device that does not say its name", hasNames ? " " : "", far.name,
                 (unsigned)(far.words[0] & 0xFFFF), (unsigned)(far.words[0] >> 16), (unsigned)ROUTER_PORTS(far.words), ROUTER_IS_USB4(far.words) ? "4 or USB4" : "3 or older");
+    if (!shareClock()) kernelPrint("Thunderbolt: the routers have no common clock\n");
     if (!findPort(lanePort, far.words, PORT_KIND_PICTURE_OUT, 0)) { hasTriedWay = 1; kernelPrint("Thunderbolt: the device has no screen\n"); }
     watchPicture();
 }

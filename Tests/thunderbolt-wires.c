@@ -13,11 +13,12 @@ static void sleepMilliseconds(uint32_t milliseconds) { slept += milliseconds; }
 static const void *readDeviceTree(const char *path, const char *name, uint32_t *length);
 const char *giveWiresToThunderbolt(int isTurned);
 void takeWiresBack(void);
+int startPictureClock(void);
 #include "../X51/Kernel/AppleSilicon/Wires.c"
 
 static struct { PhysicalAddress address; uint32_t value; } registers[256];
 static uint32_t registerCount, writeCount;
-static int isStuck, hasNoPower;
+static int isStuck, hasNoPower, mayChangeClock, isUnlocked;
 static uint32_t *at(PhysicalAddress address) {
     assert(!(address & 3));
     for (uint32_t index = 0; index < registerCount; index++) if (registers[index].address == address) return &registers[index].value;
@@ -33,6 +34,13 @@ static void writeDevice(PhysicalAddress address, uint32_t value) {
     writeCount++;
     if (isPower) { *at(address) = value | (hasNoPower ? 0 : (value & 0xF) << 4); return; }
     uint32_t control = *at(WIRES + CONTROL);
+    if (mayChangeClock) {                           // the wires run: only the other clock's
+        uint64_t place = address - WIRES;
+        assert((place >= 0x2000 && place < 0x2400) || place == PICTURE_CLOCKS);
+        *at(address) = value | (place == CLOCK_COMMANDS && value & COMMAND_REQUEST ? COMMAND_TAKEN : 0);
+        if (place == CLOCK_COMMANDS && value & COMMAND_REQUEST && !isUnlocked) *at(WIRES + PICTURE_CLOCK_STATE) = PICTURE_CLOCK_IS_LOCKED;
+        return;
+    }
     if (isBus || address < WIRES + CONTROL) {       // only awake, and before the wires run
         assert((control & 0x1F) == (CONTROL_SMALL | CONTROL_BIG | CONTROL_REGISTERS_RUN));
         assert(*at(WIRES + SWITCHES) & SWITCHES_RUN);
@@ -53,7 +61,7 @@ static const void *readDeviceTree(const char *path, const char *name, uint32_t *
 static void begin(void) {
     memset(registers, 0, sizeof registers);
     registerCount = writeCount = slept = 0;
-    isStuck = hasNoPower = isAwake = 0;
+    isStuck = hasNoPower = isAwake = mayChangeClock = isUnlocked = 0;
     missing = NULL;
     memcpy(treeWords, (uint32_t[]){ 0x20000100, 0xFF00, 0x1200, 0x20000100, 0x00F0, 0x0030 }, treeLength = 24);
     *at(POWER_COMMON) = *at(POWER_USB_ALWAYS) = *at(POWER_USB) = 0x300;
@@ -100,5 +108,13 @@ int main(void) {
     begin(); hasNoPower = 1; refuses("no power"); assert(writeCount == 1 && slept <= 101);
     begin(); isStuck = 1; *at(WIRES + CONTROL_STATE) = 3; refuses("they do not rest"); assert(slept <= 101);
     begin(); isStuck = 1; refuses("they do not wake"); assert(slept <= 101);
+
+    begin(); assert(!startPictureClock() && !writeCount);           // the wires rest
+    begin(); assert(!giveWiresToThunderbolt(0)); mayChangeClock = 1; writeCount = 0;
+    assert(!startPictureClock() && !writeCount);                    // not ready
+    *at(WIRES + CLOCK_IS_READY) = 1; *at(WIRES + PICTURE_CLOCKS) = 0xE003;      // as the real mini has it
+    assert(startPictureClock() && *at(WIRES + PICTURE_CLOCKS) == 0xE49C && (*at(WIRES + CLOCK_COMMANDS) >> 3 & 0x1FFFFFF) == 0x2800 && !(*at(WIRES + CLOCK_COMMANDS) & COMMAND_REQUEST));
+    assert(*at(WIRES + 0x2088) == (1u << 22 | 5u << 16 | 1u << 14 | 4u << 9));
+    *at(WIRES + PICTURE_CLOCK_STATE) = 0; isUnlocked = 1; assert(!startPictureClock());
     puts("right");
 }
