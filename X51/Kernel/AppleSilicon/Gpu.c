@@ -5,6 +5,7 @@
 #include "GpuStart.h"
 #include "GpuJob.h"
 #include "DriverKernel.h"
+#include "ChipDraw.h"
 
 int publishOwnDevice(const char *name, uint32_t permissions, const DeviceCalls *calls, void *context);      // Drivers.c
 int volumeIsMounted(void);                                                                                 // Files.c
@@ -564,6 +565,78 @@ static int givePicture(GpuContext *context, const GpuPicture *picture, uint8_t *
     return 0;
 }
 
+// MARK: - What the kernel draws itself: the desktop (ChipDraw.h is the program, and all that is said around it)
+
+#define TABLE_BYTES             ((CHIP_COMMANDS * 64 + DEVICE_PAGE - 1) & ~(DEVICE_PAGE - 1))
+_Static_assert(CHIP_SETS == JOBS && TABLE_BYTES <= CHIP_TABLE_STEP, "each job has a set");
+static GpuContext ownContext;
+static uint8_t *ownData, *ownTables;
+static int ownIsOpen;
+static uint32_t listsByChip, listsHere;
+
+static int openOwnContext(void) {
+    uint32_t programBytes = (1 + CHIP_SETS) * CHIP_SET_STEP, dataBytes = CHIP_SETS * CHIP_SET_STEP, tableBytes = (uint32_t)TABLE_BYTES + (uint32_t)DEVICE_PAGE;      // the chip reads ahead
+    uint8_t *code = allocatePages(orderForBytes(programBytes + (uint32_t)DEVICE_PAGE));
+    ownData = allocatePages(orderForBytes(dataBytes + (uint32_t)DEVICE_PAGE));
+    ownTables = allocatePages(orderForBytes(CHIP_SETS * tableBytes));
+    if (!code || !ownData || !ownTables || !openContext(&ownContext, AGX_CONTEXTS)) return 0;
+    memcpy(code, chipCode, sizeof chipCode);
+    for (uint32_t set = 0; set < CHIP_SETS; set++) {
+        memcpy(code + (1 + set) * CHIP_SET_STEP, (const uint8_t *)chipSetPrograms + set * CHIP_SET_PROGRAM_BYTES, CHIP_SET_PROGRAM_BYTES);
+        memcpy(ownData + set * CHIP_SET_STEP, (const uint8_t *)chipSetData + set * CHIP_SET_DATA_BYTES, CHIP_SET_DATA_BYTES);
+        if (!showBlock(&ownContext, CHIP_TABLES + set * CHIP_TABLE_STEP, ownTables + set * tableBytes, tableBytes, OWN_WRITABLE)) return 0;
+    }
+    if (!showBlock(&ownContext, CHIP_PROGRAMS, code, programBytes + (uint32_t)DEVICE_PAGE, OWN_PROGRAMS) || !showBlock(&ownContext, CHIP_DATA, ownData, dataBytes + (uint32_t)DEVICE_PAGE, OWN_WRITABLE)) return 0;
+    for (uint64_t start = 0, all = endOfPictures(); start < all; start += 1u << 30) if (!showToGpu(ownContext.low, CHIP_MEMORY + start, MEMORY_START + start, all - start < 1u << 30 ? (uint32_t)(all - start) : 1u << 30, OWN_WRITABLE)) return 0;
+    uint64_t glass = bootArguments.glassAddress, glassBytes = (bootArguments.glassBytesPerRow * bootArguments.glassHeight + DEVICE_PAGE - 1) & ~(DEVICE_PAGE - 1);
+    if (glass % DEVICE_PAGE == 0 && glassBytes < 1u << 30 && !showToGpu(ownContext.low, CHIP_GLASS, glass, (uint32_t)glassBytes, OWN_WRITABLE)) return 0;
+    forgetTables();
+    ownIsOpen = 1;
+    return 1;
+}
+
+int chipDraws(void) { return ownIsOpen && !hasFailed; }
+void countDrawing(int isByChip) { if (isByChip) listsByChip++; else listsHere++; }
+int chipAwait(void) { return awaitJobs(&ownContext, 0) == 0; }
+uint32_t *chipCommands(void) {
+    if (!chipDraws() || awaitJobs(&ownContext, JOBS - 1) < 0) return NULL;
+    return (uint32_t *)(void *)(ownTables + (ownContext.jobCount + 1) % JOBS * ((uint32_t)TABLE_BYTES + (uint32_t)DEVICE_PAGE));
+}
+// The bits of the float 1.732051 (the tangent of 60 degrees) / size, without the registers for those: they are a program's.
+static uint32_t dividedBits(uint32_t size) {
+    uint32_t shift = 0, exponent = 127;
+    uint64_t quotient = ((uint64_t)14529463 << 32) / size;     // 1.732051 * 2^23, and 32 bits more
+    while (quotient >> (55 - shift) == 0) shift++;
+    return (exponent - shift) << 23 | ((uint32_t)(quotient >> (32 - shift)) & 0x7FFFFF);
+}
+static void putWideBits(uint64_t *state, uint32_t first, uint64_t value) { state[first / 64] |= value << first % 64; if (first % 64 && value >> (64 - first % 64)) state[first / 64 + 1] |= value >> (64 - first % 64); }
+
+int chipDraw(uint64_t place, uint32_t bytesPerRow, uint32_t width, uint32_t height, uint32_t commandCount, int isAllNew) {
+    uint32_t set = (ownContext.jobCount + 1) % JOBS;
+    uint8_t *own = ownData + set * CHIP_SET_STEP;
+    const uint8_t *plain = (const uint8_t *)chipSetData + set * CHIP_SET_DATA_BYTES;
+    uint32_t cut[2] = { width, height }, across = 1u << 31 | ((width + 31) / 32 - 1), down = (height + 31) / 32 - 1;
+    uint64_t look[3], aim[3];
+    memcpy(look, plain + CHIP_LOOK_AT, sizeof look);
+    memcpy(aim, plain + CHIP_AIM_AT, sizeof aim);
+    putWideBits(look, 28, width - 1); putWideBits(look, 42, height - 1); putWideBits(look, 66, place >> 4); putWideBits(look, 110, (bytesPerRow - 16) >> 4);
+    putWideBits(aim, 24, width - 1); putWideBits(aim, 38, height - 1); putWideBits(aim, 64, place >> 4); putWideBits(aim, 104, bytesPerRow - 4);
+    memcpy(own + CHIP_LOOK_AT, look, sizeof look);
+    memcpy(own + CHIP_AIM_AT, aim, sizeof aim);
+    memcpy(own + CHIP_SCISSOR_AT, cut, sizeof cut);
+    memcpy(own + CHIP_COUNT_AT, &commandCount, 4);
+    memcpy(own + CHIP_WIDTH_AT, &across, 4);
+    memcpy(own + CHIP_HEIGHT_AT, &down, 4);
+    uint32_t programs = (1 + set) * CHIP_SET_STEP;
+    uint64_t scissor = CHIP_DATA + set * CHIP_SET_STEP + CHIP_SCISSOR_AT;
+    GpuPicture picture = { .width = width, .height = height, .commands = CHIP_DATA + set * CHIP_SET_STEP + CHIP_LIST_AT, .scissors = scissor, .depthBiases = scissor + 16, .color = place, .colorBytes = (uint64_t)bytesPerRow * height,
+        .begin = programs + (isAllNew ? CHIP_CLEARS : CHIP_BRINGS), .beginNeeds = isAllNew ? CHIP_CLEARS_NEEDS : CHIP_BRINGS_NEEDS, .resume = programs + CHIP_BRINGS, .resumeNeeds = CHIP_BRINGS_NEEDS,
+        .end = programs + CHIP_ENDS, .endNeeds = CHIP_ENDS_NEEDS, .pause = programs + CHIP_ENDS, .pauseNeeds = CHIP_ENDS_NEEDS, .depthClear = 0x3F800000,
+        .shapeSettings = 0x202, .sampleSettings = 0x88, .tileSettings = CHIP_TILE_SETTINGS, .samples = 1 };
+    picture.mergeX = dividedBits(width); picture.mergeY = dividedBits(height);
+    return givePicture(&ownContext, &picture, NULL, 0, 0) == 0;
+}
+
 // MARK: - A test (-DGPU_TEST): pictures whose programs and commands were made elsewhere, and what they have to look like
 
 #ifdef GPU_TEST
@@ -584,7 +657,7 @@ static void testDrawing(void) {
         const GpuPicture *picture = &tests[number].picture;
         GpuContext *context = &contexts[number];
         uint8_t *color = NULL;
-        if (!openContext(context, AGX_CONTEXTS + number)) { kernelPrint("GPU test %u: no memory\n", (unsigned)number); return; }
+        if (!openContext(context, AGX_CONTEXTS + 1 + number)) { kernelPrint("GPU test %u: no memory\n", (unsigned)number); return; }
         for (uint32_t index = 0; index < tests[number].bindCount; index++) {
             uint64_t seen = tests[number].binds[index].seen;
             uint32_t byteCount = tests[number].binds[index].byteCount;
@@ -696,10 +769,10 @@ static int obey(Client *client, const AgxOrder *order) {
 }
 
 static int readTimes(void *place, DeviceRequest *request) {
-    char text[120];
+    char text[180];
     (void)place;
     uint32_t each = timeBaseHertz / 1000000;
-    formatText(text, sizeof text, "busy %u of %u us, %u drawings, heard %u, timed %u\n", (unsigned)(ticksAtWork / each), (unsigned)(readTimeBase() / each), (unsigned)drawingCount, (unsigned)timesHeard, (unsigned)timesTimed);
+    formatText(text, sizeof text, "busy %u of %u us, %u drawings, heard %u, timed %u; draw lists: %u by the chip, %u by processors\n", (unsigned)(ticksAtWork / each), (unsigned)(readTimeBase() / each), (unsigned)drawingCount, (unsigned)timesHeard, (unsigned)timesTimed, (unsigned)listsByChip, (unsigned)listsHere);
     uint32_t length = (uint32_t)strlen(text), start = *request->position < length ? *request->position : length, count = length - start < request->byteCount ? length - start : request->byteCount;
     memcpy(request->bytes, text + start, count);
     *request->position += count;
@@ -765,6 +838,7 @@ static void runGpu(void) {
     isRunning = startFirmware();
     if (isRunning) kernelPrint("GPU: its firmware runs, started in %u ms\n", (unsigned)(uptimeMilliseconds() - started));
     if (isRunning) testDrawing();
+    if (isRunning && !hasFailed && !openOwnContext()) kernelPrint("GPU: no memory for the desktop\n");
     if (isRunning && !hasFailed) publishClients();
     while (isRunning && !hasFailed) { takeLetters(); takeEvents(); sleepMilliseconds(10); }
     endKernelProcess();

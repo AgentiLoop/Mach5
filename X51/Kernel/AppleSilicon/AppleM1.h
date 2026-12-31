@@ -78,5 +78,16 @@ int startMonitor(uint32_t leastWidth, uint32_t leastHeight);     // 0: there is 
 
 // Gpu.c
 void startGpu(void);
+
+// What the kernel itself has the graphics chip draw: commands as in ChipDraw.h, 16 words each, one after the other into one picture.
+// Only one thread at a time may do that, and it may sleep. After chipFails nothing more is drawn by it.
+#define CHIP_COMMANDS (4 * 3276u)       // where rows are too short for the chip up to four are one, and each command that many
+#define CHIP_MEMORY 0x2200000000ull      // where it has the pictures: this + what draw commands say; as in ChipDraw.h
+#define CHIP_GLASS 0x2400000000ull
+int chipDraws(void);                    // 0: it does not, or not yet
+uint32_t *chipCommands(void);           // room for them; NULL: it failed
+int chipDraw(uint64_t place, uint32_t bytesPerRow, uint32_t width, uint32_t height, uint32_t commandCount, int isAllNew);      // place: a multiple of 128. 0: it failed
+int chipAwait(void);                    // until all of it is done. 0: it failed
+void countDrawing(int isByChip);        // for /dev/agxtimes
 #endif
 #endif

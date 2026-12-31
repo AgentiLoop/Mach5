@@ -51,6 +51,7 @@ static struct {
     int numberCount, numberRoom;
     const char *problem;
     AgxSamples samples;
+    int second[4];                              // how much stays of what was there, where a color is mixed with 0x88F9: the next color
 } g;
 static const char noMemory[] = "there is no memory for it";
 
@@ -697,6 +698,7 @@ static int factor(int which, int channel, const int *color, const int *there, in
     case 0x305: return minus(one, there[3]);
     case 0x306: return there[channel];
     case 0x307: return minus(one, there[channel]);
+    case 0x88F9: return g.second[channel];
     case 0x308: return isAlpha ? one : least(fresh(), color[3], minus(one, there[3]));
     default: return one;
     }
@@ -762,6 +764,7 @@ AgxCode agxPixels(const Shader *shader, const int *links, const uint8_t *isFlat,
                 color[channel] = register_ >= 0 ? from(register_) : constant(0);
                 if (isLimited && target->blends) color[channel] = least(fresh(), most(fresh(), color[channel], number(0)), number(1));
             }
+            for (int channel = 0; target->to[0] == 0x88F9 && channel < 4; channel++) g.second[channel] = from(shader->outputRegisters[4 + channel]);
             if (target->isMemory) {
                 int at = fresh();
                 add(OpMultiplyWhole, at, places[1], outside(AgxMemoryRow, 0), places[0], NONE);
