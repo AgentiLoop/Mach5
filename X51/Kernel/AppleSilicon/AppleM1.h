@@ -30,6 +30,8 @@
 #define USB_IS_PLAIN                            // nothing of the maker's around the controller
 #define USB_SEES_MEMORY_AT  0x10000000          // where the controller finds SHARED_MEMORY_ADDRESS
 #define USB_MEMORY_OFFSET   (USB_SEES_MEMORY_AT - SHARED_MEMORY_ADDRESS)
+#define ETHERNET_ADDRESS    (PCI_CHIPS_START + 0x100000)
+#define ETHERNET_SEES_MEMORY_AT 0x10000000      // where that chip finds what its driver shares with it
 
 // What iBoot's boot arguments have at which byte. x0 has their address.
 #define BOOT_VIRTUAL_BASE   8
@@ -73,6 +75,13 @@ const void *readDeviceTree(const char *path, const char *name, uint32_t *length)
 // PciExpress.c
 int reachUsbControllers(void);          // 0: they cannot be reached. May sleep
 void tellUsbTranslation(void);
+int reachEthernet(uint64_t memory, uint32_t byteCount);    // the same for the network's chip, which may use that memory and no other
+uint32_t readEthernetHead(uint32_t offset);     // of what every PCI device has
+void writeEthernetHead(uint32_t offset, uint32_t value);
+void tellEthernetTranslation(void);
+
+// Ethernet.c, which has what Peripherals.h says of it too
+int hasEthernet(void);                  // 0: this Mac has no socket for a cable, or no driver for its chip
 
 // Monitor.c
 int startMonitor(uint32_t leastWidth, uint32_t leastHeight);     // 0: there is none. Else the boot arguments say what it shows

@@ -1,6 +1,6 @@
 // An M1 Mac as the kernel's board: the serial console, time, and a restart. The volume is in Volume.c.
-// There are no drivers yet for the Mac's own keyboard or its network, and the four slow processors rest. Of USB
-// there are a Mac mini's USB-A sockets (PciExpress.c).
+// There are no drivers yet for the Mac's own keyboard or its Wi-Fi, and the four slow processors rest. Of USB
+// there are a Mac mini's USB-A sockets (PciExpress.c), and of the network its cable (Ethernet.c).
 #include "Peripherals.h"
 
 const char boardName[] = BOARD_NAME, boardHostName[] = "mac";
@@ -135,10 +135,6 @@ int isTrialStart(uint32_t *secondsLeft) { *secondsLeft = 0; return 0; }
 void keepTrial(void) {}
 int askBoardFirmware(uint32_t tag, uint32_t *values, uint32_t valueCount) { (void)tag; (void)values; (void)valueCount; return -X51ErrorNotSupported; }
 
-int readEthernetAddress(uint8_t address[6]) { (void)address; return 0; }
-void sendFrame(const uint8_t *frame, uint32_t length) { (void)frame; (void)length; }
-uint32_t receiveFrame(uint8_t *frame) { (void)frame; return 0; }
-void listenForFrames(void) {}
 int controlRadio(uint32_t operation, uintptr_t address) { (void)operation; (void)address; return -X51ErrorNotSupported; }
 
 int openFacet(void) { return -X51ErrorDevice; }
@@ -152,6 +148,14 @@ int writeWebView(uint32_t number, UserAddress address, uint32_t byteCount) { (vo
 int readClipboard(UserAddress address, uint32_t byteCount, uint32_t offset) { (void)address; (void)byteCount; (void)offset; return -X51ErrorDevice; }
 int writeClipboard(UserAddress address, uint32_t byteCount, uint32_t offset) { (void)address; (void)byteCount; (void)offset; return -X51ErrorDevice; }
 void finishClipboard(void) {}
+
+// MARK: - The network: only over the cable yet
+
+void linkHasChanged(uint32_t link, int isUp) { cableHasChanged(isUp, link == LinkRadio); }
+int readEthernetAddress(uint8_t address[6]) { readCableAddress(address); return hasEthernet(); }
+void sendFrame(const uint8_t *frame, uint32_t length) { sendEthernetFrame(frame, length); }
+uint32_t receiveFrame(uint8_t *frame) { return receiveEthernetFrame(frame); }
+void listenForFrames(void) { listenForEthernetFrames(); }
 
 // MARK: - Start
 

@@ -21,6 +21,7 @@ void noteTime(uint32_t seconds);
 static inline int openDeviceTree(void) { return 1; }
 static inline void startDrive(void) {}
 static inline void startUsb(void) {}
+static inline void startEthernet(void) {}
 static inline void startGpu(void) {}
 static inline void startSockets(void) {}
 static inline void startSound(void) {}

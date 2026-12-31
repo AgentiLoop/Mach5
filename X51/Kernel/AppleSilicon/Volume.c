@@ -348,7 +348,7 @@ int prepareStorage(void) {
     int hasTree = openDeviceTree();
     if (hasTree) startDrive();
     startUsb();
-    if (hasTree) { startGpu(); startSockets(); startSound(); }
+    if (hasTree) { startEthernet(); startGpu(); startSockets(); startSound(); }
     if (!hasTree || !useDrive()) useMemory();
     return 0;
 }
