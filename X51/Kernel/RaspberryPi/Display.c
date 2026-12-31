@@ -732,6 +732,88 @@ static int giveGlass(Area area) { // all of it is new, so a little more to the l
     return chipDraw(CHIP_GLASS + (uint64_t)area.top * glass.bytesPerRow + (uint32_t)area.left * 4, glass.bytesPerRow, width, height, 1, 1);
 }
 
+// The monitor reads the glass all the time, line after line. If that is changed where the line is, what is above it is still the old picture
+// and what is below is the new one, which one sees as a ripple when something scrolls. So a part of the glass is only written when the line
+// has just passed it, and there is time before it comes again.
+#define LINE_ADDRESS 0x23004817C            // the line it is at, with those that are not seen
+#define LINES_AHEAD 24                      // it may read so far ahead
+#define COPY_MICROSECONDS 3000u             // for one part, with room to spare
+static uint32_t lineCount, lineTicks;       // of a whole picture, and of 256 lines. lineCount 0: it is not known where the line is
+static uint32_t glassCopies, glassMet;
+
+static void findLines(void) { // once: a picture from one end to the other
+    static int isKnown;
+    if (isKnown) return;
+    isKnown = 1;
+    uint64_t limit = readTimeBase() + ticksFromMilliseconds(100), began = 0;
+    for (uint32_t before = readDevice(LINE_ADDRESS), line; readTimeBase() < limit; before = line) {
+        line = readDevice(LINE_ADDRESS);
+        if (line >= before) continue;
+        uint64_t now = readTimeBase();
+        if (began && before + 1 >= (uint32_t)glass.height) { lineCount = before + 1; lineTicks = (uint32_t)((now - began) * 256 / lineCount); return; }
+        began = now;
+    }
+    kernelPrint("Display: it is not known which line the monitor is at\n");
+}
+static uint32_t linesNear(Area area) { return (uint32_t)(area.bottom - area.top) + LINES_AHEAD + 8 + lineCount - (uint32_t)glass.height; }    // in which it may read that
+static uint32_t linePast(Area area) { return (readDevice(LINE_ADDRESS) + lineCount * 2 + LINES_AHEAD - (uint32_t)area.top) % lineCount; }     // since it came near
+static uint32_t linesForCopy(void) { return (uint32_t)((uint64_t)COPY_MICROSECONDS * (timeBaseFrequency() / 1000000) * 256 / lineTicks); }
+
+static uint32_t linesUntilFree(Area area) { // 0: now is the time
+    uint32_t near = linesNear(area), past = linePast(area);
+    return past < near ? near - past : lineCount - past >= linesForCopy() ? 0 : lineCount - past + near;
+}
+static void sleepForLines(uint32_t lines) {
+    static const char waiting;
+    sleepOn(&waiting, 0, readTimeBase() + ((uint64_t)(lines + 1) * lineTicks >> 8));
+}
+
+static int copyToGlass(Area area) { // 0: the chip failed
+    Area over = pointerArea();
+    const struct X51PointerImage *above = pointer;
+    uint32_t past = lineCount ? linePast(area) : 0;
+    uint64_t began = readTimeBase();
+    if (!giveGlass(area) || !chipAwait()) return 0;
+    glassCopies++;
+    glassMet += !lineCount || past < linesNear(area) || past + (uint32_t)((readTimeBase() - began) * 256 / lineTicks) >= lineCount;
+    if (pointer != above || pointerArea().left != over.left || pointerArea().top != over.top) { bringToGlass(over); bringToGlass(pointerArea()); }     // it went on meanwhile
+    return 1;
+}
+static int isForChip(void) {
+    return picture && glass.memory && !frame.isStretched && glass.bytesPerRow % 128 == 0 && physicalAddress(glass.memory) == bootArguments.glassAddress && bootArguments.glassAddress % 0x4000 == 0;
+}
+
+static Area owedToGlass;                    // what has changed since
+static int glassIsServed;                   // by the process below, so that lists need not wait for the line
+
+static void serveGlass(void) {
+    findLines();
+    for (uint32_t late = 0;;) {
+        if (isNothing(owedToGlass)) { late = 0; sleepOn(&owedToGlass, 0, 0); continue; }
+        Area area = owedToGlass, upper = area, lower = area;
+        if (lineCount && linesNear(area) + linesForCopy() > lineCount) upper.bottom = lower.top = (area.top + area.bottom) / 2;     // too much for once: each half behind the line
+        uint32_t lines = lineCount && late < 8 ? linesUntilFree(upper) : 0;     // it may have grown while this slept
+        if (lines) { late++; sleepForLines(lines); continue; }
+        takeDisplay();
+        area = aroundBoth(area, owedToGlass);
+        if (late < 8 && lineCount && (memcmp(&area, &(Area){ upper.left, upper.top, upper.right, lower.bottom }, sizeof area) != 0 || linesUntilFree(upper))) { late++; leaveDisplay(); continue; }
+        owedToGlass = (Area){ 0, 0, 0, 0 };
+        late = 0;
+        area = commonPart(area, wholePicture());
+        if (isNothing(area)) { leaveDisplay(); continue; }
+        int isDone = isForChip() && chipDraws();
+        if (isDone && upper.bottom == lower.bottom) isDone = copyToGlass(area);
+        else if (isDone) {
+            isDone = copyToGlass(upper);
+            for (uint32_t turn = 0; isDone && turn < 4 && (lines = linesUntilFree(lower)); turn++) sleepForLines(lines);
+            isDone = isDone && copyToGlass(lower);
+        }
+        if (!isDone && picture && glass.memory) bringToGlass(area);
+        leaveDisplay();
+    }
+}
+void readGlassCounts(uint32_t *copies, uint32_t *met) { *copies = glassCopies; *met = glassMet; }
+
 void runDrawListAsleep(const struct X51DrawCommand *list, uint32_t commandCount) {
     if (!chipDraws()) { countDrawing(0); runDrawList(list, commandCount); return; }
     memcpy(chipList, list, commandCount * sizeof *list);        // the list is others' when this sleeps
@@ -779,13 +861,12 @@ void runDrawListAsleep(const struct X51DrawCommand *list, uint32_t commandCount)
     countDrawing(isByChip);
     if (!isRight) { chipAwait(); kernelPrint("Display: the graphics chip does not draw any more, processors do\n"); runDrawList(chipList, commandCount); return; }
     changed = commonPart(changed, wholePicture());
-    int isToGlass = shown && shown == picture && glass.memory && !isNothing(changed), isGlassByChip = isToGlass && !frame.isStretched && glass.bytesPerRow % 128 == 0 && physicalAddress(glass.memory) == bootArguments.glassAddress && bootArguments.glassAddress % 0x4000 == 0;
-    Area over = pointerArea();
-    const struct X51PointerImage *above = pointer;
-    if (isGlassByChip) isGlassByChip = giveGlass(changed);
-    if (!chipAwait()) isGlassByChip = 0;
-    if (isToGlass && !isGlassByChip) bringToGlass(changed);
-    else if (isToGlass && (pointer != above || pointerArea().left != over.left || pointerArea().top != over.top)) { bringToGlass(over); bringToGlass(pointerArea()); }     // it went on meanwhile
+    int isThere = chipAwait();              // whoever asked for the list may look at it now
+    if (!shown || shown != picture || !glass.memory || isNothing(changed)) return;
+    if (!isForChip() || !isThere) { bringToGlass(changed); return; }
+    if (!glassIsServed) { glassIsServed = 1; startKernelProcess("glass", serveGlass); }
+    owedToGlass = aroundBoth(owedToGlass, changed);
+    wakeSleepers(&owedToGlass);
 }
 #endif
 
