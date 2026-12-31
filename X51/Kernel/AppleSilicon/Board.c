@@ -1,4 +1,4 @@
-// An M1 Mac as the kernel's board: the serial console, the volume that came with the kernel, time, and a restart.
+// An M1 Mac as the kernel's board: the serial console, time, and a restart. The volume is in Volume.c.
 // There are no drivers yet for the Mac's own keyboard, its network or sound, and the four slow processors rest. Of USB
 // there are a Mac mini's USB-A sockets (PciExpress.c).
 #include "Peripherals.h"
@@ -84,51 +84,6 @@ static void handleConsoleInterrupt(void) {
         typeAtTerminal(&consoleTerminal, &byte, 1);
     }
 }
-
-// MARK: - The volume: in memory, behind the kernel's image. What is written there is gone at the next start
-
-static uint8_t *volumeBytes;
-#define VOLUME_BYTES            (1u << 30)      // it grows to that: an image is only as large as what is in it
-
-int prepareStorage(void) {
-    const uint64_t *head = kernelAddress(volumeAddress);
-    uint64_t end = bootArguments.endOfData;
-    if (volumeAddress + VOLUME_ALIGNMENT > end || head[0] != VOLUME_MARK || head[1] > end - volumeAddress - VOLUME_ALIGNMENT) {
-        kernelPrint("No volume came with this kernel.\n");
-        return -X51ErrorNotFound;
-    }
-    volumeBytes = (uint8_t *)head + VOLUME_ALIGNMENT;
-    uint64_t byteCount = head[1];
-    uint8_t *larger = byteCount < VOLUME_BYTES ? allocateProgramPageRow(VOLUME_BYTES / PAGE_SIZE) : NULL;
-    if (larger) {
-        memcpy(larger, volumeBytes, byteCount);
-        volumeBytes = larger;
-        byteCount = VOLUME_BYTES;       // strataMount takes the rest
-    }
-    storageDevice.blockCount = (uint32_t)(byteCount / STRATA_BLOCK_SIZE);
-    kernelPrint("The volume is in memory, %u MB: nothing written to it stays.\n", (unsigned)(byteCount >> 20));
-    startUsb();
-    if (openDeviceTree()) { startGpu(); startDrive(); }
-    return 0;
-}
-
-static uint8_t *blocksAt(uint32_t firstBlock, uint32_t blockCount) {
-    if (firstBlock > storageDevice.blockCount || blockCount > storageDevice.blockCount - firstBlock) return NULL;
-    return volumeBytes + (size_t)firstBlock * STRATA_BLOCK_SIZE;
-}
-int readBlocks(uint32_t firstBlock, uint32_t blockCount, void *memory) {
-    const uint8_t *blocks = blocksAt(firstBlock, blockCount);
-    if (!blocks) return -X51ErrorInvalid;
-    memcpy(memory, blocks, (size_t)blockCount * STRATA_BLOCK_SIZE);
-    return 0;
-}
-int writeBlocks(uint32_t firstBlock, uint32_t blockCount, const void *memory) {
-    uint8_t *blocks = blocksAt(firstBlock, blockCount);
-    if (!blocks) return -X51ErrorInvalid;
-    memcpy(blocks, memory, (size_t)blockCount * STRATA_BLOCK_SIZE);
-    return 0;
-}
-int flushBlocks(void) { return 0; }
 
 // MARK: - Time: it is as late as the volume's last change, until somebody says more
 

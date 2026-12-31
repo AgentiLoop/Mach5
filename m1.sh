@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Makes X51's image for an M1 Mac, X51/Build/Arm64/AppleM1/X51.bin, after ./build.sh: the kernel, and behind it the Arm64
-# volume, which X51 has in memory there. `./m1.sh kernel` leaves the volume out: only messages on the display.
+# volume, which X51 has in memory there or brings to the Mac's drive (Volume.c). `./m1.sh kernel` leaves the volume out: only messages on the display.
 # `./m1.sh try ...` runs it on what Tests/m1.c has of such a Mac, with that program's arguments.
 set -euo pipefail
 cd "$(dirname "$0")"

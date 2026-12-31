@@ -79,10 +79,18 @@ int startMonitor(uint32_t leastWidth, uint32_t leastHeight);     // 0: there is 
 // Gpu.c
 void startGpu(void);
 
-// Nvme.c: the Mac's own drive, which X51 only reads
+// Nvme.c: the Mac's own drive. Blocks are of 4096 bytes; the results 0 or an error. All sleep.
 void startDrive(void);
-void stopDrive(void);                   // may sleep
-int readDrive(uint32_t firstBlock, uint32_t blockCount, void *memory);     // of 4096 bytes. 0 or an error; sleeps
+int driveIsReady(void);                 // waits until it is; 0: it will not be
+void stopDrive(void);
+uint32_t driveBlockCount(void);
+int readDrive(uint32_t firstBlock, uint32_t blockCount, void *memory);
+void letDriveBeWritten(uint32_t firstBlock, uint32_t blockCount);      // only there. Before that, nowhere
+int writeDrive(uint32_t firstBlock, uint32_t blockCount, const void *memory);
+int flushDrive(void);                   // what was written stays when the power goes
+
+// Volume.c
+int takeRoom(void);                     // the largest part of the drive without a partition is X51's from the next start on
 
 // What the kernel itself has the graphics chip draw: commands as in ChipDraw.h, 16 words each, one after the other into one picture.
 // Only one thread at a time may do that, and it may sleep. After chipFails nothing more is drawn by it.

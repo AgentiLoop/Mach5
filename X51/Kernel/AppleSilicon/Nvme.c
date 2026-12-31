@@ -4,7 +4,8 @@
 //
 // How it is talked to is from m1n1 (src/nvme, sart, rtkit and asc; MIT licence, The Asahi Linux Contributors).
 //
-// X51 only reads it: macOS is on it. There is no command here that writes. /dev/drive has its blocks, for the superuser.
+// macOS is on it, so X51 writes only where letDriveBeWritten has allowed it, which is what Volume.c found to be X51's own. /dev/drive
+// has all of its blocks, for the superuser, and only to read.
 #include "Peripherals.h"
 #include "DriverKernel.h"
 
@@ -159,14 +160,15 @@ static void takeLetters(void) {
     }
 }
 
-// MARK: - Commands: one at a time, always with number 0. There is a queue for the drive's own affairs, and one for reading
+// MARK: - Commands: one at a time, always with number 0. There is a queue for the drive's own affairs, and one for its blocks
 
 #define QUEUE_LENGTH            64u
-enum { OwnEndCommands = 0x00, OwnMakeCommands = 0x01, OwnEndAnswers = 0x04, OwnMakeAnswers = 0x05, OwnDescribe = 0x06, CommandRead = 0x02 };
+enum { OwnEndCommands = 0x00, OwnMakeCommands = 0x01, OwnEndAnswers = 0x04, OwnMakeAnswers = 0x05, OwnDescribe = 0x06, CommandFlush = 0x00, CommandWrite = 0x01, CommandRead = 0x02 };
 enum { DescribeSpace = 0, DescribeDrive = 1 };
 #define IN_ONE_PIECE            1u
 #define WITH_INTERRUPT          2u
 #define MEMORY_IS_WRITTEN       1u
+#define MEMORY_IS_READ          2u
 typedef struct { uint8_t kind, flags, number, unused; uint32_t space, unused2[2]; uint64_t unused3, memory, moreMemory; uint32_t words[6]; } Command;
 typedef struct { uint64_t result; uint32_t unused; volatile uint16_t number, status; } Answer;
 typedef struct { uint8_t kind, flags, number, unused; uint32_t length; uint64_t unused2[2], memory, moreMemory, unused3[11]; } Use;
@@ -176,7 +178,7 @@ typedef struct { Command *commands; Answer *answers; Use *uses; PhysicalAddress 
 static Queue ownQueue = { .start = OWN_START, .answersRead = OWN_ANSWERS_READ, .turn = 1 }, queue = { .start = START, .answersRead = ANSWERS_READ, .turn = 1 };
 static int isBusy, hasAnswer;
 static uint32_t answerStatus;
-static uint8_t *transfer;               // what is read comes here first
+static uint8_t *transfer;               // what is read comes here first, and what is written
 static uint64_t *transferPages;         // where its pages are, from the second on
 
 static void takeAnswer(Queue *from) {
@@ -197,7 +199,7 @@ static void hearDrive(void) { takeAnswer(&ownQueue); takeAnswer(&queue); }
 
 static int perform(Queue *in, const Command *command) {
     in->commands[0] = *command;
-    in->uses[0] = (Use){ .flags = command->memory ? MEMORY_IS_WRITTEN : 0, .length = command->words[2], .memory = command->memory, .moreMemory = command->moreMemory };
+    in->uses[0] = (Use){ .flags = !command->memory ? 0 : in == &queue && command->kind == CommandWrite ? MEMORY_IS_READ : MEMORY_IS_WRITTEN, .length = command->words[2], .memory = command->memory, .moreMemory = command->moreMemory };
     hasAnswer = 0;
     writeDevice(in->start, 0);
     uint64_t limit = readTimeBase() + ticksFromMilliseconds(PATIENCE_MILLISECONDS);
@@ -215,23 +217,22 @@ static int perform(Queue *in, const Command *command) {
 static void beginTurn(void) { while (isBusy) sleepOn(&isBusy, 0, 0); isBusy = 1; }
 static void leaveTurn(void) { isBusy = 0; wakeSleepers(&isBusy); }
 
-// Up to longestTransfer blocks, into `transfer`.
-static int readPortion(uint32_t firstBlock, uint32_t blockCount) {
-    Command command = { .kind = CommandRead, .space = 1, .memory = physicalAddress(transfer), .words = { firstBlock, 0, blockCount - 1 } };
+// Up to longestTransfer blocks, into `transfer` or out of it.
+static int movePortion(uint32_t firstBlock, uint32_t blockCount, uint8_t kind) {
+    Command command = { .kind = kind, .space = 1, .memory = physicalAddress(transfer), .words = { firstBlock, 0, blockCount - 1 } };
     if (blockCount == 2) command.moreMemory = physicalAddress(transfer) + DRIVE_BLOCK;
     else if (blockCount > 2) command.moreMemory = physicalAddress(transferPages);
     return perform(&queue, &command);
 }
-
-int readDrive(uint32_t firstBlock, uint32_t blockCount, void *memory) {
-    uint8_t *place = memory;
+static int moveBlocks(uint32_t firstBlock, uint32_t blockCount, uint8_t *place, uint8_t kind) {
     if (!isRunning) return -X51ErrorDevice;
     if (firstBlock > blockLimit || blockCount > blockLimit - firstBlock) return -X51ErrorInvalid;
     while (blockCount) {
         uint32_t portion = blockCount < longestTransfer ? blockCount : longestTransfer;
         beginTurn();
-        int status = isRunning ? readPortion(firstBlock, portion) : -X51ErrorDevice;
-        if (status == 0) memcpy(place, transfer, (size_t)portion * DRIVE_BLOCK);
+        if (kind == CommandWrite) memcpy(transfer, place, (size_t)portion * DRIVE_BLOCK);
+        int status = isRunning ? movePortion(firstBlock, portion, kind) : -X51ErrorDevice;
+        if (status == 0 && kind == CommandRead) memcpy(place, transfer, (size_t)portion * DRIVE_BLOCK);
         leaveTurn();
         if (status < 0) return status;
         firstBlock += portion;
@@ -239,6 +240,26 @@ int readDrive(uint32_t firstBlock, uint32_t blockCount, void *memory) {
         place += (size_t)portion * DRIVE_BLOCK;
     }
     return 0;
+}
+
+uint32_t driveBlockCount(void) { return blockLimit; }
+int readDrive(uint32_t firstBlock, uint32_t blockCount, void *memory) { return moveBlocks(firstBlock, blockCount, memory, CommandRead); }
+
+static uint32_t writableStart, writableCount;
+void letDriveBeWritten(uint32_t firstBlock, uint32_t blockCount) { writableStart = firstBlock; writableCount = blockCount; }
+int writeDrive(uint32_t firstBlock, uint32_t blockCount, const void *memory) {
+    if (firstBlock < writableStart || firstBlock - writableStart > writableCount || blockCount > writableCount - (firstBlock - writableStart)) {
+        kernelPrint("Drive: %u blocks at %u are not X51's: nothing is written\n", (unsigned)blockCount, (unsigned)firstBlock);
+        return -X51ErrorNotPermitted;
+    }
+    return moveBlocks(firstBlock, blockCount, (uint8_t *)memory, CommandWrite);
+}
+int flushDrive(void) {
+    const Command command = { .kind = CommandFlush, .space = 1 };
+    beginTurn();
+    int status = isRunning ? perform(&queue, &command) : -X51ErrorDevice;
+    leaveTurn();
+    return status;
 }
 
 // MARK: - Start and end
@@ -339,7 +360,8 @@ void stopDrive(void) {
     kernelPrint(firmwarePower == POWER_SLEEPS ? "Drive: ended\n" : "Drive: its firmware does not go to sleep\n");
 }
 
-// MARK: - /dev/drive: whole blocks, from the first on. Writing a number to it says which is read next
+// MARK: - /dev/drive: whole blocks, from the first on. Writing a number to it says which is read next,
+// and "room for X51" gives X51 the largest part without a partition
 
 static int readDevice4K(void *context, DeviceRequest *request) {
     (void)context;
@@ -354,10 +376,12 @@ static int readDevice4K(void *context, DeviceRequest *request) {
     return (int)(count * DRIVE_BLOCK);
 }
 static int chooseBlock(void *context, DeviceRequest *request) {
+    static const char takes[] = "room for X51";
     (void)context;
     uint64_t block = 0;
     uint32_t length = request->byteCount;
     if (length && request->bytes[length - 1] == '\n') length--;
+    if (length == sizeof takes - 1 && memcmp(request->bytes, takes, length) == 0) { int status = takeRoom(); return status < 0 ? status : (int)request->byteCount; }
     if (!length || length > 10) return -X51ErrorInvalid;
     for (uint32_t index = 0; index < length; index++) {
         if (request->bytes[index] < '0' || request->bytes[index] > '9') return -X51ErrorInvalid;
@@ -374,7 +398,7 @@ static void runDrive(void) {
     char name[41];
     if (wakeFirmware() && openQueues() && readSize(name)) {
         isRunning = 1;
-        kernelPrint("Drive: %s, %u MB, %u KB at once, after %u ms. X51 only reads it.\n", name, (unsigned)(blockLimit / 256), (unsigned)(longestTransfer * 4), (unsigned)(uptimeMilliseconds() - started));
+        kernelPrint("Drive: %s, %u MB, %u KB at once, after %u ms\n", name, (unsigned)(blockLimit / 256), (unsigned)(longestTransfer * 4), (unsigned)(uptimeMilliseconds() - started));
         while (!volumeIsMounted()) { takeLetters(); sleepMilliseconds(10); }
         int status = publishOwnDevice("drive", 0600, &calls, NULL);
         if (status < 0) kernelPrint("Drive: no /dev/drive: error %d\n", -status);
@@ -385,3 +409,7 @@ static void runDrive(void) {
 }
 
 void startDrive(void) { startKernelProcess("drive", runDrive); }
+int driveIsReady(void) {
+    for (uint32_t waited = 0; !isRunning && !hasFailed && waited < 2 * PATIENCE_MILLISECONDS; waited++) sleepMilliseconds(1);
+    return isRunning;
+}
