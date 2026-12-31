@@ -26,6 +26,7 @@ static inline void startGpu(void) {}
 static inline void startSockets(void) {}
 static inline void prepareNetwork(void) {}
 static inline void startSound(void) {}
+static inline void startFirstMonitor(void) {}
 int driveIsReady(void);
 uint32_t driveBlockCount(void);
 int readDrive(uint32_t firstBlock, uint32_t blockCount, void *memory);

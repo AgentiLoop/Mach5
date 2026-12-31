@@ -30,6 +30,8 @@
 #define OPACITY_STEP 5
 #define BEEP_TOP 132
 #define SOUNDS_TOP 238
+#define PLACE_SPACING 131
+#define OUTPUT_TOP 374          // below them, where the computer says what there is
 
 enum { PageLook = 1, PageWindows, PageSound, PageScreen, PageNetwork, PageRadio, PageTime, PageStartup, PageAbout };
 static const char *const pageNames[] = { "Look", "Windows", "Sound", "Screen", "Network", "Wi-Fi", "Time", "Startup", "About" };
@@ -49,6 +51,9 @@ static const struct { const char *name, *label; const int *isOn; } soundKinds[] 
 };
 #define SOUND_KIND_COUNT 4
 static Button *soundSwitches[SOUND_KIND_COUNT];
+static const struct { const char *label; int output; } soundPlaces[] = { { "HDMI", SoundAtHdmi }, { "Thunderbolt", SoundAtThunderbolt }, { "Computer", SoundAtComputer } };
+static Button *placeButtons[SOUND_OUTPUT_COUNT];
+static unsigned soundOutputs;           // those there are, a bit for each
 static const int snapReaches[] = { 0, 14, 32 };
 static int startCount;
 
@@ -515,6 +520,8 @@ static void showSettings(void) {
     remembering->isOn = systemSettings.remembersDesktop;
     for (int index = 0; index < BEEP_COUNT; index++) beepButtons[index]->isOn = systemSettings.beep == index;
     for (int index = 0; index < SOUND_KIND_COUNT; index++) soundSwitches[index]->isOn = *soundKinds[index].isOn;
+    int output = soundOutputs >> systemSettings.soundOutput & 1 ? systemSettings.soundOutput : SoundAtComputer;     // one that is gone has the computer in its place
+    for (int index = 0; index < SOUND_OUTPUT_COUNT; index++) placeButtons[index]->isOn = output == soundPlaces[index].output;
     if (!isSettingVolume) shownVolume = systemSettings.volume;
     for (uint32_t index = 0; index < sizes.count; index++) sizeButtons[index]->isOn = isSameSize(listedSize((int)index), shownSize);
     for (int index = 0; index < 3; index++) secondButtons[index]->isOn = sideOfSecond(systemSettings.displays) == secondButtons[index]->tag;
@@ -620,6 +627,7 @@ static void drawSound(const Surface *surface) {
     drawSlider(surface, VOLUME_TOP, shownVolume, isSettingVolume, "Off");
     drawHeading(BEEP_TOP - 26, "Beep");
     drawHeading(SOUNDS_TOP - 26, "Sounds");
+    if (soundOutputs) drawHeading(OUTPUT_TOP + 6, "Play through");
 }
 
 static void drawSettings(Window *shown) {
@@ -707,6 +715,7 @@ static void followPointer(Window *shown, enum WindowMessageKind kind, int x, int
 }
 
 static void chooseBeep(Window *shown, Button *button) { changeNumber("beep", button->tag); tryBeep(); }
+static void choosePlace(Window *shown, Button *button) { changeNumber("soundOutput", button->tag); tryBeep(); }
 static void switchSound(Window *shown, Button *button) { changeNumber(soundKinds[button->tag].name, !button->isOn); }
 
 static void turnPage(Window *shown, uint32_t usage, uint32_t modifiers) {
@@ -803,7 +812,16 @@ static void lookForSecond(void) {
     hasSecond = isThere;
     resizeWindow(window, windowWidth, WINDOW_HEIGHT + (hasSecond ? SECOND_HEIGHT : 0));
 }
-static void readMachineAgain(void) { readMachine(); lookForSecond(); redrawWindow(window); }
+// Only those that are there have a button, beside each other from the left.
+static void lookForOutputs(void) {
+    soundOutputs = readSoundOutputs();
+    for (int index = 0, place = 0; index < SOUND_OUTPUT_COUNT; index++) {
+        int isThere = soundOutputs >> soundPlaces[index].output & 1;
+        placeButtons[index]->page = isThere ? tabOf(PageSound) : -1;
+        if (isThere) placeButtons[index]->frame.x = CHOICES_LEFT + place++ * PLACE_SPACING;
+    }
+}
+static void readMachineAgain(void) { readMachine(); lookForSecond(); lookForOutputs(); showSettings(); }
 
 // MARK: - Start
 
@@ -860,6 +878,7 @@ int main(void) {
     movement = addControl(PageWindows, ButtonSwitch, MARGIN, 222, 300, "Things glide into place", 0, switchMovement);
     for (int index = 0; index < BEEP_COUNT; index++) beepButtons[index] = addControl(PageSound, ButtonChoice, MARGIN + index % 3 * columnSpacing, BEEP_TOP + index / 3 * 36, columnWidth, beepName(index), index, chooseBeep);
     for (int index = 0; index < SOUND_KIND_COUNT; index++) soundSwitches[index] = addControl(PageSound, ButtonSwitch, MARGIN, SOUNDS_TOP + index * 33, 400, soundKinds[index].label, index, switchSound);
+    for (int index = 0; index < SOUND_OUTPUT_COUNT; index++) placeButtons[index] = addControl(PageSound, ButtonChoice, CHOICES_LEFT + index * PLACE_SPACING, OUTPUT_TOP, PLACE_SPACING - 3, soundPlaces[index].label, soundPlaces[index].output, choosePlace);
     remembering = addControl(PageStartup, ButtonSwitch, MARGIN, REMEMBER_TOP, 400, "Remember the desktop", 0, switchRemembering);
     for (int index = 0; index < startCount; index++) {
         startSwitches[index] = addControl(PageStartup, ButtonSwitch, MARGIN + index % 3 * columnSpacing, GRID_TOP + index / 3 * 38, columnWidth, names[index], index, switchStart);
@@ -889,6 +908,7 @@ int main(void) {
     for (int index = 0; index < 3; index++) secondButtons[index] = addControl(PageScreen, ButtonChoice, CHOICES_LEFT + index * 124, SECOND_TOP, 118, seconds[index].label, seconds[index].displays, chooseSecond);
     for (int index = 0; index < 2; index++) mainButtons[index] = addControl(PageScreen, ButtonChoice, CHOICES_LEFT + index * 124, SECOND_TOP + 36, 118, index ? "Thunderbolt" : "HDMI", index, chooseMain);
     lookForSecond();
+    lookForOutputs();
     watchDisplay(takeDisplay);
     readMachine();
     showSettings();

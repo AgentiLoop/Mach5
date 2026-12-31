@@ -1,6 +1,9 @@
 // Settings of the whole system, and the backdrops one of them chooses between.
+#include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include "Toolkit.h"
 
 #define OWNER "System"
@@ -30,6 +33,7 @@ void loadSystemSettings(void) {
     systemSettings.mainDisplay = settingNumber("mainDisplay", 0, 0, 1);
     systemSettings.remembersDesktop = settingNumber("remembersDesktop", 1, 0, 1);
     systemSettings.volume = settingNumber("volume", 100, 0, 100);
+    systemSettings.soundOutput = settingNumber("soundOutput", SoundAtComputer, SoundAtComputer, SoundAtThunderbolt);
     systemSettings.beep = settingNumber("beep", 0, 0, BEEP_COUNT - 1);
     systemSettings.hasBeeps = settingNumber("hasBeeps", 1, 0, 1);
     systemSettings.hasLinkSounds = settingNumber("hasLinkSounds", 1, 0, 1);
@@ -43,6 +47,30 @@ void loadSystemSettings(void) {
 void changeSystemSetting(const char *name, const char *value) {
     saveSetting(OWNER, name, value);
     tellServer(WindowSettingsChanged, "");
+}
+
+// Computers with only one place for sound have no such device.
+#define OUTPUTS "/dev/soundoutputs"
+static const char *const outputNames[SOUND_OUTPUT_COUNT] = { "Computer", "HDMI", "Thunderbolt" };
+unsigned readSoundOutputs(void) {
+    char text[128];
+    unsigned outputs = 0;
+    int file = open(OUTPUTS, O_RDONLY | O_CLOEXEC);
+    if (file < 0) return 0;
+    ssize_t length = read(file, text, sizeof text - 1);
+    close(file);
+    text[length > 0 ? length : 0] = 0;
+    for (char *line = text, *end; (end = strchr(line, '\n')); line = end + 1) {
+        *end = 0;
+        for (int output = 0; output < SOUND_OUTPUT_COUNT; output++) if (!strcmp(line + (*line == '*'), outputNames[output])) outputs |= 1u << output;
+    }
+    return outputs;
+}
+void takeSoundOutput(void) {
+    int file = open(OUTPUTS, O_WRONLY | O_CLOEXEC);
+    if (file < 0) return;
+    write(file, outputNames[systemSettings.soundOutput], strlen(outputNames[systemSettings.soundOutput]));
+    close(file);
 }
 
 const char *beepName(int beep) {

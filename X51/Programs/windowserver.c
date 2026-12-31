@@ -276,6 +276,7 @@ static void loadBeep(void) {
 }
 
 static void prepareSounds(void) {
+    takeSoundOutput();
     static const char *const names[SoundBeep] = { "ShadeUp", "ShadeDown", "Link", "Unlink", "Minimize", "Restore" };
     soundDevice = open("/dev/sound", O_WRONLY | O_CLOEXEC);
     for (int kind = 0; kind < SoundBeep; kind++) loadSound((enum SoundKind)kind, names[kind]);
@@ -1670,11 +1671,12 @@ static int handleRequest(Client *client, struct WindowMessage *message) {
     if (message->kind == WindowIntroduce) { memcpy(client->name, message->text, sizeof client->name); tellAbout(client->name); return 0; }
     if (message->kind == WindowSettingsChanged) {
         uint8_t filled[WINDOW_LIMIT];
-        int backdropBefore = systemSettings.backdrop, beepBefore = systemSettings.beep, topBefore = noteFilled(filled);
+        int backdropBefore = systemSettings.backdrop, beepBefore = systemSettings.beep, outputBefore = systemSettings.soundOutput, topBefore = noteFilled(filled);
         loadSystemSettings();
         clearDock(topBefore, filled);
         if (systemSettings.backdrop != backdropBefore) prepareBackdrop();
         if (systemSettings.beep != beepBefore) loadBeep();
+        if (systemSettings.soundOutput != outputBefore) takeSoundOutput();
         tellEveryone(message);
         return 0;
     }

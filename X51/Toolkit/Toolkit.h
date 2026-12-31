@@ -257,6 +257,7 @@ typedef struct {
     int mainDisplay;            // which has the dock and the menus if that is something else: 0 the first, 1 the second
     int remembersDesktop;       // whether the windows of the last time come back
     int volume;                 // of every sound, 0 to 100
+    int soundOutput;            // where sound comes out, if that is there: SoundAtComputer, ...
     int beep;                   // a number below BEEP_COUNT
     int hasBeeps;               // which sounds there are at all
     int hasLinkSounds, hasMinimizeSounds, hasShadeSounds;
@@ -264,6 +265,7 @@ typedef struct {
 } SystemSettings;
 enum { DockByUse, DockByName, DockByYou };     // by you: as the icons were dragged
 enum { DockAtBottom, DockAtLeft, DockAtRight, DockAtTop };
+enum { SoundAtComputer, SoundAtHdmi, SoundAtThunderbolt, SOUND_OUTPUT_COUNT };
 enum { DisplaysMirrored, DisplaysSecondAtRight, DisplaysSecondAtLeft };
 #define DOCK_SMALLEST_ICON 24
 #define DOCK_USUAL_ICON 56
@@ -280,6 +282,10 @@ void watchSystemSettings(void (*changed)(void));
 // In pixels, with `scale` of them to a point, for `trialMilliseconds` unless it is asked for again with 0, which keeps it for good.
 void requestDisplaySize(int width, int height, int scale, int trialMilliseconds);
 void watchDisplay(void (*changed)(int width, int height));     // in points; displayScale is new too
+
+// Those there are now, a bit for each. 0: there is nothing to choose.
+unsigned readSoundOutputs(void);
+void takeSoundOutput(void);         // as in systemSettings; the window server does it
 
 #define BEEP_COUNT 6
 const char *beepName(int beep);     // its file is /System/Sounds/BeepNAME.snd

@@ -84,7 +84,7 @@ static void forgetTables(void) {
 }
 
 // Where iBoot shows the glass, and how much of it lies there without a gap. 0: nowhere.
-static uint64_t findGlassSeen(PhysicalAddress glass, uint64_t *byteCount) {
+uint64_t findGlassSeen(PhysicalAddress glass, uint64_t *byteCount) {
     const uint64_t *tables = tablesOf(GLASS_TRANSLATION);
     uint64_t start = 0;
     *byteCount = 0;

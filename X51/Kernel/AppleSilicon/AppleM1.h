@@ -101,6 +101,7 @@ void prepareNetwork(void);
 
 // Monitor.c
 int startMonitor(uint32_t leastWidth, uint32_t leastHeight);     // 0: there is none. Else the boot arguments say what it shows
+uint64_t findGlassSeen(uint64_t glass, uint64_t *byteCount);     // where the display processor has the picture, and how much of it
 
 // Sockets.c: the USB-C sockets
 void startSockets(void);
@@ -133,8 +134,29 @@ void loseSecondMonitor(void);           // it is gone. Afterwards Thunderbolt an
 // Gpu.c
 void startGpu(void);
 
-// Sound.c: a Mac mini's loudspeaker
+// FirstMonitor.c: the firmware of the HDMI monitor's, awake again
+void startFirstMonitor(void);
+
+// Sound.c: a Mac mini's loudspeaker, and monitors that play sound
 void startSound(void);
+void wakeSound(void);                   // something is different with a monitor's
+#define SOUND_RATE          44100u
+typedef struct {                        // DisplaySound.h, which changes the first three, and Sound.c, which changes the last
+    volatile int isThere;               // the screen takes samples of so many bits, SOUND_RATE a second, of two channels
+    volatile uint32_t bits;
+    volatile int runs;
+    volatile int isWanted;
+} MonitorSound;
+extern MonitorSound hdmiSound, thunderboltSound;
+
+// SoundHelper.c: what brings samples to a monitor. Only the process "sound" calls it, and may sleep there
+#define HELPER_PIECES       8u
+#define HELPER_PIECE_BYTES  4096u
+const char *openHelper(uint32_t channel);       // NULL, or what went wrong
+void *helperTakes(void);
+void givePiece(uint32_t byteCount);
+const char *helperTrouble(void);
+void closeHelper(void);
 
 // Nvme.c: the Mac's own drive. Blocks are of 4096 bytes; the results 0 or an error. All sleep.
 void startDrive(void);

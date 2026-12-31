@@ -1,4 +1,8 @@
-// A Mac mini's own loudspeaker. Samples go from memory through Apple's audio DMA (ADMAC) to the first of six parts that make
+// Where sound comes out of a Mac mini: its own loudspeaker, an HDMI monitor, or one behind Thunderbolt. /dev/soundoutputs has
+// those that are there now, each on a line, with a * before the one that plays; writing a name there chooses it. One that is
+// chosen and goes away has the loudspeaker in its place until it is back.
+//
+// To monitors samples go through SoundHelper.c. To the loudspeaker they go from memory through Apple's audio DMA (ADMAC) to the first of six parts that make
 // a serial stream of them (MCA), whose clock an oscillator (NCO) makes, and from there to the amplifier, a TAS5770L. That is
 // told on an I2C bus of its own how to listen and how loud to be. /dev/sound has 22050 samples a second; here they are
 // twice as many. It all rests when nothing was heard for a while.
@@ -6,6 +10,10 @@
 // The registers, and what the amplifier is told, are as in m1n1 (proxyclient/experiments/speaker_amp.py, m1n1/hw/admac.py,
 // mca.py, nco.py and src/clk.c; MIT licence, The Asahi Linux Contributors).
 #include "Peripherals.h"
+#include "DriverKernel.h"
+
+int publishOwnDevice(const char *name, uint32_t permissions, const DeviceCalls *calls, void *context);      // Drivers.c
+int volumeIsMounted(void);                                                                                 // Files.c
 
 #define POWER_OF(offset)        (0x23B700000 + (offset))
 #define POWER_BUS               POWER_OF(0x1F8)
@@ -13,6 +21,9 @@
 #define POWER_AUDIO             POWER_OF(0x228)
 #define POWER_DMA               POWER_OF(0x230)
 #define POWER_STREAM            POWER_OF(0x2B8)
+#define POWER_HDMI              POWER_OF(0x2E8)
+#define POWER_THUNDERBOLT       POWER_OF(0x2F0)
+#define POWER_NONE              0u
 #define POWER_KEPT              0xEFFFFCF0u
 #define POWER_CUT_OFF           (1u << 10)      // from the bus, while it is reset
 #define POWER_RESET             (1u << 31)
@@ -143,7 +154,24 @@ static uint32_t quietPieces;
 static int32_t samples[PIECE_COUNT][2 * PIECE_SAMPLES] __attribute__((aligned(DEVICE_PAGE)));
 _Static_assert(sizeof samples == DEVICE_PAGE, "one page for the DMA");
 static uint32_t nextPiece;
-static int isThere, isWanted, isAwake;          // isWanted is what the process "sound" sleeps on; isAwake: the amplifier is
+static int isWanted, isAwake;                   // isWanted is what the process "sound" sleeps on; isAwake: samples are heard
+
+enum { OutputComputer, OutputHdmi, OutputThunderbolt, OUTPUT_COUNT };
+MonitorSound hdmiSound, thunderboltSound;
+static const struct { const char *name; MonitorSound *monitor; PhysicalAddress power; uint32_t channel; } outputs[OUTPUT_COUNT] = {
+    [OutputComputer] = { "Computer", NULL, 0, 0 },
+    [OutputHdmi] = { "HDMI", &hdmiSound, POWER_HDMI, 0x64 },
+    [OutputThunderbolt] = { "Thunderbolt", &thunderboltSound, POWER_THUNDERBOLT, 0x66 },
+};
+static int isThere, chosen = OutputComputer;    // isThere: the loudspeaker
+
+static int outputIsThere(int output) { return outputs[output].monitor ? outputs[output].monitor->isThere : isThere; }
+static int outputNow(void) {                    // -1: there is none
+    if (outputIsThere(chosen)) return chosen;
+    for (int output = 0; output < OUTPUT_COUNT; output++) if (outputIsThere(output)) return output;
+    return -1;
+}
+void wakeSound(void) { wakeSleepers(&isWanted); }
 
 static int32_t limited(int32_t value, int32_t most) { return value > most ? most : value < -most ? -most : value; }
 
@@ -182,7 +210,7 @@ static void fillPiece(int32_t *piece) {
 int playSound(UserAddress address, uint32_t byteCount, int goesOn) {
     const uint8_t *bytes = (const uint8_t *)address;
     uint32_t count = byteCount / 2;
-    if (!isThere) return -X51ErrorDevice;
+    if (outputNow() < 0) return -X51ErrorDevice;
     if (byteCount > X51_LONGEST_SOUND || byteCount % 2) return -X51ErrorInvalid;
     if (goesOn) {
         if (count > GOING_MOST) { bytes += (count - GOING_MOST) * 2; count = GOING_MOST; }
@@ -329,19 +357,97 @@ static void rest(void) {
     change(OSCILLATOR, OSCILLATOR_RUNS, 0);
 }
 
+// MARK: - Monitors
+
+#define LINK_MILLISECONDS       2000u
+
+static int startOnMonitor(int output) {
+    MonitorSound *monitor = outputs[output].monitor;
+    const char *trouble = switchOn(outputs[output].power) ? openHelper(outputs[output].channel) : "no power";
+    if (trouble) { kernelPrint("Sound: %s: %s\n", outputs[output].name, trouble); return 0; }
+    monitor->isWanted = 1;
+    for (uint32_t waited = 0; !monitor->runs && monitor->isThere && waited < LINK_MILLISECONDS; waited += 5) sleepMilliseconds(5);
+    isAwake = monitor->runs;
+    return isAwake;
+}
+static void restOnMonitor(int output) {
+    MonitorSound *monitor = outputs[output].monitor;
+    isAwake = 0;
+    closeHelper();
+    monitor->isWanted = 0;
+    for (uint32_t waited = 0; monitor->runs && monitor->isThere && waited < LINK_MILLISECONDS; waited += 5) sleepMilliseconds(5);
+    writeDevice(outputs[output].power, (readDevice(outputs[output].power) & POWER_KEPT) | POWER_NONE);
+}
+// The same on both channels: samples of 24 bits have a word each, two of 16 bits share one.
+static void playOnMonitor(int output) {
+    int32_t piece[2 * PIECE_SAMPLES];
+    MonitorSound *monitor = outputs[output].monitor;
+    uint32_t stood = 0;                         // for so long it has taken nothing
+    if (startOnMonitor(output)) while (outputNow() == output && monitor->runs && !helperTrouble() && quietPieces <= QUIET_PIECES) {
+        for (uint32_t *words; (words = helperTakes());) {
+            uint32_t count = 0;
+            fillPiece(piece);
+            for (uint32_t index = 0; index < 2 * PIECE_SAMPLES; index++) {
+                if (monitor->bits == 16) words[count++] = (uint32_t)(piece[index] >> 8 & 0xFFFF) * 0x10001u;
+                else { words[count++] = (uint32_t)piece[index]; words[count++] = (uint32_t)piece[index]; }
+            }
+            givePiece(count * 4);
+            stood = 0;
+        }
+        sleepMilliseconds(4);
+        if ((stood += 4) > LINK_MILLISECONDS) { kernelPrint("Sound: %s takes no samples\n", outputs[output].name); monitor->isThere = 0; }
+    }
+    else monitor->isThere = 0;                  // the loudspeaker has it then
+    if (helperTrouble()) hdmiSound.isThere = thunderboltSound.isThere = 0;
+    restOnMonitor(output);
+    if (quietPieces > QUIET_PIECES) isWanted = 0;
+}
+_Static_assert(4 * PIECE_SAMPLES * 4 <= HELPER_PIECE_BYTES, "room for both channels");
+
+// MARK: - Which there are
+
+static int readOutputs(void *context, DeviceRequest *request) {
+    char text[64];
+    uint32_t length = 0;
+    int now = outputNow();
+    (void)context;
+    for (int output = 0; output < OUTPUT_COUNT; output++) if (outputIsThere(output)) length += (uint32_t)formatText(text + length, sizeof text - length, "%s%s\n", output == now ? "*" : "", outputs[output].name);
+    if (*request->position >= length) return 0;
+    uint32_t count = length - *request->position;
+    if (count > request->byteCount) count = request->byteCount;
+    memcpy(request->bytes, text + *request->position, count);
+    *request->position += count;
+    return (int)count;
+}
+static int chooseOutput(void *context, DeviceRequest *request) {
+    uint32_t length = request->byteCount;
+    (void)context;
+    if (length && request->bytes[length - 1] == '\n') length--;
+    for (int output = 0; output < OUTPUT_COUNT; output++) {
+        if (strlen(outputs[output].name) != length || memcmp(outputs[output].name, request->bytes, length)) continue;
+        chosen = output;
+        wakeSound();
+        return (int)request->byteCount;
+    }
+    return -X51ErrorInvalid;
+}
+
 static void runSound(void) {
+    static const DeviceCalls calls = { .read = readOutputs, .write = chooseOutput };
     uint32_t length;
-    if (!readDeviceTree(SPEAKER, "name", &length)) { kernelPrint("Sound: this Mac has no loudspeaker X51 knows\n"); endKernelProcess(); }
-    const char *trouble = prepare();
+    const char *trouble = readDeviceTree(SPEAKER, "name", &length) ? prepare() : "this Mac has no loudspeaker X51 knows";
     kernelPrint("Sound: %s\n", trouble ? trouble : "the loudspeaker is ready");
     isThere = !trouble;
-    while (isThere) {
-        while (!isWanted) sleepOn(&isWanted, 0, 0);
+    while (!volumeIsMounted()) sleepMilliseconds(100);
+    int status = publishOwnDevice("soundoutputs", 0666, &calls, NULL);
+    if (status < 0) kernelPrint("Sound: no /dev/soundoutputs: error %d\n", -status);
+    for (;;) {
+        while (!isWanted || outputNow() < 0) sleepOn(&isWanted, 0, 0);
+        if (outputNow() != OutputComputer) { playOnMonitor(outputNow()); continue; }
         isThere = start();
         if (!isThere) kernelPrint("Sound: the amplifier no longer answers\n");
-        while (isThere && isWanted) sleepOn(&isWanted, 0, 0);
+        while (isThere && isWanted && outputNow() == OutputComputer) sleepOn(&isWanted, 0, 0);
         rest();
     }
-    endKernelProcess();
 }
 void startSound(void) { startKernelProcess("sound", runSound); }
