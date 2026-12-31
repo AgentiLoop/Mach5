@@ -435,9 +435,10 @@ static int wakeFirmware(void) {
     return 1;
 }
 
-// The first monitor's picture, where what draws this one sees it. 0: it does not fit
+// The first monitor's picture, or its own, where what draws this one sees it. 0: it does not fit
+static PhysicalAddress ownGlass;        // 0: it shows the first one's
 static uint64_t shareGlass(uint64_t byteCount) {
-    PhysicalAddress glass = bootArguments.glassAddress;
+    PhysicalAddress glass = ownGlass ? ownGlass : bootArguments.glassAddress;
     if (!glass || glass % DEVICE_PAGE || byteCount > TABLE_REACHES) return 0;
     for (uint64_t offset = 0; offset < byteCount; offset += DEVICE_PAGE) ownTables[1][offset / DEVICE_PAGE] = (glass + offset) | ENTRY_WHOLE_PAGE | ENTRY_IS_THERE;
     return forgetTables(PICTURE_TRANSLATION) ? SEEN_FROM : 0;
@@ -501,6 +502,13 @@ int secondMonitorListens(uint32_t way, uint32_t farPort) {
     return listens[way];
 }
 void tellSecondMonitor(uint32_t way) { isTold[way] = 1; }
+static volatile int hasPicture;
+int secondMonitorShows(void) { return hasPicture && !isLost; }
+void giveSecondMonitor(uint64_t glass) {
+    if (glass == ownGlass) return;
+    ownGlass = glass;
+    if (hasPicture) shareGlass(bootArguments.glassBytesPerRow * bootArguments.glassHeight);     // it reads on where it was, and finds the other one there
+}
 void loseSecondMonitor(void) {
     isLost = 1;
     for (uint32_t waited = 0; isLost && !hasEnded && waited < 3 * PATIENCE_MILLISECONDS; waited++) sleepMilliseconds(1);
@@ -533,8 +541,8 @@ static void letGo(void) {               // so that all begins anew with the next
 static void runSecondMonitor(void) {
     int isShown = 0;
     if (wakeFirmware()) while (!trouble) {      // its firmware waits for its letters to be read
-        if (isLost) { letGo(); isShown = 0; }
-        if (!isShown && connectHalf(0) && hasPlugged[0]) { isShown = 1; showOnSecond(); }
+        if (isLost) { hasPicture = 0; letGo(); isShown = 0; addInputEvent(X51InputMonitorsChanged, 0, 0); inputWasAdded(); }
+        if (!isShown && connectHalf(0) && hasPlugged[0]) { isShown = 1; hasPicture = showOnSecond(); addInputEvent(X51InputMonitorsChanged, 0, 0); inputWasAdded(); }
         listenFor(isShown ? 100 : 10);
     }
     kernelPrint("Second monitor: %s\n", trouble);

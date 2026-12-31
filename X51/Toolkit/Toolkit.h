@@ -253,6 +253,8 @@ typedef struct {
     int dockHides;              // under the screen's edge, until the pointer goes there
     int dockEdge;               // of the screen, where it stands: DockAtBottom, ...
     int dockOpacity;            // of its shelf, 0 to 100; the icons are always solid
+    int displays;               // what a second display shows: DisplaysMirrored, ...
+    int mainDisplay;            // which has the dock and the menus if that is something else: 0 the first, 1 the second
     int remembersDesktop;       // whether the windows of the last time come back
     int volume;                 // of every sound, 0 to 100
     int beep;                   // a number below BEEP_COUNT
@@ -262,6 +264,7 @@ typedef struct {
 } SystemSettings;
 enum { DockByUse, DockByName, DockByYou };     // by you: as the icons were dragged
 enum { DockAtBottom, DockAtLeft, DockAtRight, DockAtTop };
+enum { DisplaysMirrored, DisplaysSecondAtRight, DisplaysSecondAtLeft };
 #define DOCK_SMALLEST_ICON 24
 #define DOCK_USUAL_ICON 56
 #define DOCK_LARGEST_ICON 96
