@@ -29,6 +29,12 @@ typedef struct Vu {
     void (*settle)(void *context);      // VU0's: VU1 has to have done all that it was told, as somebody looks at it
     void *context;
     const char *unknown;
+    // Machine code's (VuCode.c).
+    int isNewProgram;                   // the memory for programs was written
+    int isHandedOver;                   // it stopped in the middle, and vuRun goes on
+    Quad held;
+    uint32_t macs[6], clips[6];         // what a program sees now, and what it will next; from one block to another
+    uint32_t noted[256];                // the same within one
 } Vu;
 
 void vuReset(Vu *vu);

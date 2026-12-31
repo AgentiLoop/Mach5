@@ -192,7 +192,7 @@ static uint32_t goOn(Ps2 *machine, Vif *vif, int number, const uint32_t *words, 
         case 0x20: vif->mask = words[index]; break;
         case 0x30: vif->row[4 - vif->left + index] = words[index]; break;
         case 0x31: vif->column[4 - vif->left + index] = words[index]; break;
-        case 0x4A: memcpy(machine->vu[number].program + (vif->address & machine->vu[number].programMask), &words[index], 4); vif->address += 4; break;
+        case 0x4A: memcpy(machine->vu[number].program + (vif->address & machine->vu[number].programMask), &words[index], 4); vif->address += 4; machine->vu[number].isNewProgram = 1; break;
     }
     vif->left -= some;
     if (!vif->left) vif->isActive = 0;

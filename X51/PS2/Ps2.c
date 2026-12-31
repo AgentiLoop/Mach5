@@ -127,7 +127,7 @@ static void writeWord(Ps2 *machine, uint32_t address, uint32_t value) {
 static uint8_t *otherPlace(Ps2 *machine, uint32_t address) {
     if (address >= 0x11000000 && address < 0x11010000) {
         uint32_t place = address & 0xFFFF;
-        if (place >= 0x8000) gsFinish(&machine->gs);        // the larger unit may be behind
+        if (place >= 0x8000) { gsFinish(&machine->gs); machine->vu[1].isNewProgram = 1; }      // the larger unit may be behind; and it may be its program
         return machine->vuMemory + (place < 0x4000 ? place & 0xFFF : place < 0x8000 ? 0x1000 + (place & 0xFFF) : place - 0x6000);
     }
     return NULL;

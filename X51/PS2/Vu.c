@@ -1,6 +1,6 @@
 #include <math.h>
 #include <stddef.h>
-#include "Vu.h"
+#include "VuPair.h"
 
 #define FT (code >> 16 & 31)
 #define FS (code >> 11 & 31)
@@ -24,7 +24,7 @@ void vuReset(Vu *vu) {
     vu->random = 0x3F800000;
     vu->pc = vu->top = vu->itop = 0; vu->isRunning = vu->branchAt = 0;
     vu->cycle = 1; vu->qAt = vu->pAt = 0; vu->laterCount = vu->firstLater = 0; vu->seenMac = vu->seenStatus = vu->seenClip = 0;
-    vu->changed = 0;
+    vu->changed = 0; vu->isNewProgram = 1;
 }
 
 uint32_t vuControl(const Vu *vu, int number) {
@@ -261,7 +261,7 @@ static void showFlags(Vu *vu) {
 static void branch(Vu *vu, uint32_t to) { vu->branchAt = 2; vu->branchTo = to & vu->programMask; }
 static uint32_t asked(const Vu *vu, uint32_t number) { return vu->changed == (int)number && vu->changedAt + 1 >= vu->cycle ? vu->before : vu->i[number]; }
 
-static int lower(Vu *vu, uint32_t code, uint32_t at) {
+int vuLower(Vu *vu, uint32_t code, uint32_t at) {
     int32_t offset = (int32_t)(code << 21) >> 21;
     uint32_t long15 = (code & 0x7FF) | (code >> 10 & 0x7800), next = at + 8 + (uint32_t)(offset * 8), flags12 = (code & 0x7FF) | (code >> 10 & 0x800);
     switch (code >> 25) {
@@ -272,7 +272,7 @@ static int lower(Vu *vu, uint32_t code, uint32_t at) {
     case 0x08: setWhole(vu, IT, vu->i[IS] + long15); return 1;
     case 0x09: setWhole(vu, IT, vu->i[IS] - long15); return 1;
     case 0x10: setKnown(vu, 1, vu->seenClip == (code & 0xFFFFFF)); return 1;
-    case 0x11: vu->clip = vu->seenClip = code & 0xFFFFFF; vu->laterCount = 0; return 1;
+    case 0x11: vu->clip = vu->seenClip = code & 0xFFFFFF; for (int index = 0; index < 8; index++) vu->later[index].clip = vu->clip; return 1;
     case 0x12: setKnown(vu, 1, (vu->seenClip & code & 0xFFFFFF) != 0); return 1;
     case 0x13: setKnown(vu, 1, ((vu->seenClip | code) & 0xFFFFFF) == 0xFFFFFF); return 1;
     case 0x14: setKnown(vu, IT, vu->seenStatus == flags12); return 1;
@@ -309,18 +309,6 @@ static int lower(Vu *vu, uint32_t code, uint32_t at) {
     return 0;
 }
 // Programs are looked at once: what each pair of instructions does is kept, and it holds as long as the same two are there.
-typedef int32_t Whole4 __attribute__((vector_size(16)));
-typedef float Float4 __attribute__((vector_size(16)));
-enum { DoesNothing, DoesAdd, DoesSubtract, DoesMultiply, DoesMultiplyAdd, DoesMultiplySubtract, DoesMost, DoesLeast, DoesOther };
-enum { LowNothing, LowLoad, LowStore, LowLoadOn, LowStoreOn, LowMove, LowTurn, LowAdd, LowOther };
-typedef struct {
-    Whole4 mask, lowMask;
-    uint32_t codes[2];
-    int32_t number;                             // of the second one: how far it is to its place, or what it adds
-    uint16_t second;                            // where the second factor is, in the structure
-    uint8_t isKnown, does, low, isSame, toSum, hasFlags, from, to, written, writtenLow, lowFrom, lowTo, whole, parts, lowParts, waitsQ, waitsP, isLast, isNumber, waitCount;
-    struct { uint8_t number, parts; } waits[4];
-} Pair;
 static Pair pairs[2][2048];
 
 static void waitFor(Pair *pair, uint32_t number, uint32_t parts) { if (number) { pair->waits[pair->waitCount].number = (uint8_t)number; pair->waits[pair->waitCount++].parts = (uint8_t)parts; } }
@@ -392,7 +380,7 @@ static void learnLower(Pair *pair, uint32_t code, int isVu1) {
     else if (group == 0x40 && (code & 63) >= 0x3C && number == 0x34 && FT) { pair->low = LowLoadOn; pair->whole = IS; pair->lowTo = FT; }
     else if (group == 0x40 && (code & 63) >= 0x3C && number == 0x35) { pair->low = LowStoreOn; pair->whole = IT; pair->lowFrom = FS; }
 }
-static void learn(Pair *pair, const uint32_t codes[2], int isVu1) {
+void vuLearn(Pair *pair, const uint32_t codes[2], int isVu1) {
     memset(pair, 0, sizeof *pair);
     pair->codes[0] = codes[0]; pair->codes[1] = codes[1]; pair->isKnown = 1;
     pair->isLast = codes[1] >> 30 & 1; pair->isNumber = codes[1] >> 31;
@@ -429,18 +417,20 @@ static void noteFlags(Vu *vu) {
     vu->later[place].at = vu->cycle + 4; vu->later[place].mac = vu->mac; vu->later[place].status = vu->status; vu->later[place].clip = vu->clip;
 }
 
-void vuStart(Vu *vu, uint32_t place) { vu->pc = place * 8 & vu->programMask; vu->isRunning = 1; vu->branchAt = 0; }
+void vuStart(Vu *vu, uint32_t place) { vu->pc = place * 8 & vu->programMask; vu->isRunning = 1; vu->branchAt = 0; vu->cycle += 64; }     // whatever the one before has begun is over
 
 int vuRun(Vu *vu, uint64_t most) {
     if (!vu->isRunning) return 0;
+    if (vu->isVu1) { int result = vuRunCode(vu, most); if (result >= 0) return result; }
     uint64_t before = ps2Round(), last = vu->cycle + most;
     int isEnding = 0;
-    vu->seenMac = vu->mac; vu->seenStatus = vu->status; vu->seenClip = vu->clip; vu->laterCount = 0;
+    if (!vu->isHandedOver) { vu->seenMac = vu->mac; vu->seenStatus = vu->status; vu->seenClip = vu->clip; vu->laterCount = 0; }
+    vu->isHandedOver = 0;
     while (vu->cycle < last || isEnding) {
         uint32_t at = vu->pc, codes[2];
         Pair *pair = &pairs[vu->isVu1][at / 8];
         memcpy(codes, vu->program + at, 8);
-        if (!pair->isKnown || pair->codes[0] != codes[0] || pair->codes[1] != codes[1]) learn(pair, codes, vu->isVu1);
+        if (!pair->isKnown || pair->codes[0] != codes[0] || pair->codes[1] != codes[1]) vuLearn(pair, codes, vu->isVu1);
         vu->pc = (at + 8) & vu->programMask;
         uint64_t cycle = vu->cycle;
         for (uint32_t index = 0; index < pair->waitCount; index++) {
@@ -509,7 +499,7 @@ int vuRun(Vu *vu, uint64_t most) {
         case LowAdd: setWhole(vu, pair->lowTo, vu->i[pair->lowFrom] + (uint32_t)pair->number); break;
         default:
             if (codes[0] >> 28 <= 3) showFlags(vu);     // those that ask for them
-            if (!lower(vu, codes[0], at)) vu->unknown = "a VU's instruction";
+            if (!vuLower(vu, codes[0], at)) vu->unknown = "a VU's instruction";
         }
         if (pair->isNumber) vu->immediate = codes[0];
         if (pair->written) memcpy(&vu->f[pair->written], &made, 16);
