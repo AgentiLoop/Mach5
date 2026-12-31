@@ -51,7 +51,13 @@ void enterKernel(void) {
 // Stops the processor until there is an interrupt, and has it handled. The others may have the kernel meanwhile.
 void waitForInterrupt(void) {
     giveKernel();
+#ifdef APPLE_SILICON
+    // A fast processor of the M1's sleeps so deeply that all its registers may be empty afterwards, but for the stack pointer and the system's.
+    __asm__ volatile("stp x29, x30, [sp, #-16]!; dsb sy; wfi; ldp x29, x30, [sp], #16" ::: "memory", "cc", "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9",
+        "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x18", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28");
+#else
     __asm__ volatile("dsb sy; wfi" ::: "memory");       // one that came before this ends it at once
+#endif
     takeKernel();
     __asm__ volatile("msr daifclr, " INTERRUPT_BITS "; isb; msr daifset, " INTERRUPT_BITS ::: "memory");
 }

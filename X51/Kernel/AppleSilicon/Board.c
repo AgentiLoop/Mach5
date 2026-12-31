@@ -1,11 +1,36 @@
 // An M1 Mac as the kernel's board: the serial console, the volume that came with the kernel, time, and a restart.
-// There are no drivers yet for the Mac's own keyboard, its drive, network or sound, and one processor of eight works. Of USB
+// There are no drivers yet for the Mac's own keyboard, its drive, network or sound, and one processor of eight works, a fast one. Of USB
 // there are a Mac mini's USB-A sockets (PciExpress.c).
 #include "Peripherals.h"
 
 const char boardName[] = BOARD_NAME, boardHostName[] = "mac";
 
-uint32_t processorMegahertz(void) { return 0; }
+
+// MARK: - The clock: a fast processor begins at its slowest step
+
+#define CLOCK_CHANGES           (1ull << 31)
+#define CLOCK_SET               (1ull << 25)
+#define CLOCK_STEP              0x1Full
+#define CLOCK_STEP_AGAIN        (15ull << 12)
+#define STEP_FAST               12u             // those above it are for one processor alone, and not for long
+static const uint16_t fastSteps[] = { 0, 600, 828, 1056, 1284, 1500, 1728, 1956, 2184, 2388, 2592, 2772, 2988, 3096, 3144, 3204 };
+
+static int isFastProcessor(void) {
+    uint64_t place;
+    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(place));
+    return (place >> 8 & 0xFF) == 1;
+}
+uint32_t processorMegahertz(void) {
+    return isFastProcessor() ? fastSteps[*(volatile uint64_t *)kernelAddress(FAST_CLOCK_ADDRESS) & 15] : 0;
+}
+static void raiseClock(void) {
+    volatile uint64_t *clock = kernelAddress(FAST_CLOCK_ADDRESS);
+    if (!isFastProcessor()) return;
+    *clock = (*clock & ~(CLOCK_STEP | CLOCK_STEP_AGAIN)) | CLOCK_SET | STEP_FAST << 12 | STEP_FAST;
+    uint64_t limit = readTimeBase() + timeBaseFrequency() / 1000;
+    while (*clock & CLOCK_CHANGES && readTimeBase() < limit) {}
+}
+
 uint32_t startHoldMilliseconds(void) { return 3000; }
 void timerWasSet(void) {}           // its line falls by itself
 void startOtherProcessors(int isAsked) { (void)isAsked; }
@@ -153,8 +178,10 @@ void finishClipboard(void) {}
 // MARK: - Start
 
 void initializeBoard(void) {
+    raiseClock();
     startDisplay();
     tellMemorySize();
+    if (processorMegahertz()) kernelPrint("Processor: a fast one, at %u MHz\n", (unsigned)processorMegahertz());
     initializeInterrupts();
     handleInterrupt(CONSOLE_INTERRUPT, handleConsoleInterrupt);
     writeDevice(UART_CONTROL, CONTROL_LISTEN);

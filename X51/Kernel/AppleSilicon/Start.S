@@ -38,6 +38,37 @@
 9:
     .endm
 
+    // What a fast processor has to be told before it is used: settings of its makers for faults in this one and for saving
+    // power, as m1n1 has them (src/chickens, MIT license) for the last version of the M1's. Uses x0 and x1.
+    .macro change register, set, clear
+    mrs     x0, \register
+    ldr     x1, =\clear
+    bic     x0, x0, x1
+    ldr     x1, =\set
+    orr     x0, x0, x1
+    msr     \register, x0
+    .endm
+    .macro prepareFast
+    change  s3_0_c15_c0_0, 0x201010000000, 0x0
+    change  s3_0_c15_c1_0, 0x1400000000000000, 0x40000000000000
+    change  s3_0_c15_c3_0, 0x0, 0x8000100000000000
+    change  s3_0_c15_c4_0, 0x22130000000800, 0x0
+    change  s3_0_c15_c5_0, 0x2000000000000000, 0x0
+    change  s3_0_c15_c6_0, 0x0, 0x3E0
+    change  s3_0_c15_c7_0, 0x3110000, 0x0
+    change  s3_0_c15_c9_0, 0x81000024000000, 0x0
+    change  s3_0_c15_c11_0, 0x800000000008000, 0x0
+    change  s3_0_c15_c14_0, 0xC000000000010000, 0x300000000002C000
+    change  s3_0_c15_c15_0, 0x100000000, 0x0
+    change  s3_0_c15_c15_2, 0x6900000000000000, 0x0
+    change  s3_0_c15_c11_2, 0x2000000004000, 0x0
+    change  s3_0_c15_c1_3, 0x0, 0x80000
+    mov     x0, #2
+    msr     s3_4_c15_c10_4, x0  // so that interrupts come
+    change  s3_5_c15_c4_0, 0xC, 0
+    isb
+    .endm
+
     .section .header, "ax"
 imageStart:
     b       start
@@ -115,6 +146,37 @@ moved:
     dsb     sy
     showSquare 2
 
+    // iBoot starts a Mac on one of its slow processors. The first fast one goes on from here, and this one sleeps. If the
+    // other does not come within a second, or somebody else has settled where it begins, X51 stays here.
+    ldr     x1, =FAST_START_ADDRESS
+    ldr     x2, =PHYSICAL(fastStart)
+    str     x2, [x1]
+    dsb     sy
+    ldr     x3, [x1]
+    and     x3, x3, #0xFFFFFFFFF000
+    cmp     x3, x2
+    b.ne    chosen
+    ldr     x1, =PROCESSORS_ADDRESS
+    mov     w2, #(1 << 4)
+    str     w2, [x1, #4]
+    mov     w2, #1
+    str     w2, [x1, #12]
+    dsb     sy
+    ldr     x1, =PHYSICAL(fastIsHere)
+    mrs     x2, cntvct_el0
+    mrs     x3, cntfrq_el0
+    add     x3, x3, x2
+5:  ldr     w0, [x1]
+    cbnz    w0, sleep
+    isb
+    mrs     x2, cntvct_el0
+    cmp     x2, x3
+    b.lo    5b
+    mov     w0, #1
+    str     w0, [x1, #4]        // slowGoesOn
+    dsb     sy
+
+chosen:
     mrs     x0, CurrentEL
     cmp     x0, #(2 << 2)
     b.ne    level1
@@ -181,6 +243,38 @@ level1:
     isb
     ldr     x0, =PHYSICAL(kernelStart)
     br      x0
+
+sleep:
+    mrs     x0, CurrentEL
+    cmp     x0, #(2 << 2)
+    b.ne    6f
+    mrs     x0, SLEEP_SETTINGS  // it stays on, so that it never begins anew
+    and     x0, x0, #~(3 << 24)
+    orr     x0, x0, #(2 << 24)
+    msr     SLEEP_SETTINGS, x0
+    isb
+6:  wfi
+    b       6b
+    .ltorg
+
+    .balign 4096                // it can only begin at a page
+fastStart:
+    msr     daifset, #15
+    mrs     x0, CurrentEL
+    cmp     x0, #(2 << 2)
+    b.ne    7f                  // under a hypervisor, which has done this
+    prepareFast
+7:  ldr     x20, =PHYSICAL(bootArguments)
+    ldr     x1, =PHYSICAL(fastIsHere)
+    ldr     w0, [x1, #4]
+    cbnz    w0, sleep           // too late
+    mov     w0, #1
+    str     w0, [x1]
+    dsb     sy
+    ic      iallu
+    dsb     sy
+    isb
+    b       chosen
     .ltorg
 
     .bss
@@ -191,6 +285,10 @@ bootArguments:
     .globl  volumeAddress
 volumeAddress:
     .space  8
+fastIsHere:
+    .space  4
+slowGoesOn:
+    .space  4
 
     .data
     .balign 4096
