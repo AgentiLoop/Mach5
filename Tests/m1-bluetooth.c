@@ -72,6 +72,8 @@ void addInputEvent(uint32_t kind, uint32_t code, uint32_t value) {
 }
 uint32_t readDisplaySizes(struct X51DisplaySizes *sizes) { sizes->count = 1; sizes->sizes[0].width = 1920; sizes->sizes[0].height = 1080; sizes->sizes[0].scale = 1; return 0; }
 void readPointerRoom(int *width, int *height) {}
+int readMainPart(struct X51DisplayInformation *information, uint32_t *left, uint32_t *top) { return 0; }
+void keepPointerInSight(int *x, int *y) {}
 void movePointerController(uint32_t *place, int x, int y, int wheel, uint32_t pressed) {}
 void nameController(UsbReader *reader, uint32_t place) {}
 void leaveController(uint32_t place) {}

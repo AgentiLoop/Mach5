@@ -385,11 +385,14 @@ void watchSystemSettings(void (*changed)(void)) { settingsHeard = changed; }
 
 static void (*displayHeard)(int width, int height);
 void watchDisplay(void (*changed)(int width, int height)) { displayHeard = changed; }
-void requestDisplaySize(int width, int height, int scale, int trialMilliseconds) {
-    sendMessage(&(struct WindowMessage){ .kind = WindowSetDisplay, .value = (uint32_t)trialMilliseconds, .detail = (uint32_t)scale, .width = width, .height = height });
+DisplaySize displaySizes[2];
+void askDisplaySizes(void) { sendMessage(&(struct WindowMessage){ .kind = WindowSetDisplay }); }
+void requestDisplaySize(int display, DisplaySize size, int trialMilliseconds) {
+    sendMessage(&(struct WindowMessage){ .kind = WindowSetDisplay, .value = (uint32_t)trialMilliseconds, .detail = (uint32_t)size.scale, .x = display, .width = size.width, .height = size.height });
 }
 
 static void handleMessage(const struct WindowMessage *message) {
+    if (message->kind == WindowDisplaySize) { displaySizes[message->value & 1] = (DisplaySize){ message->width, message->height, (int)message->detail }; return; }
     if (message->kind == WindowDisplayChanged) {
         displayScale = (int)message->value;
         if (displayHeard) displayHeard(message->width, message->height);

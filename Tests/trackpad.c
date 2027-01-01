@@ -67,7 +67,7 @@ static void touch2(int button, int x, int y, int otherX, int otherY) { touch(but
 int main(void) {
     reader = (UsbReader){ .interfaceNumber = 1, .packetSize = 64 };
     CHECK(openMouse(&reader, 1, 2, sizeof description) == 0 && wasAsked);
-    CHECK(strcmp(said, "USB: pointer 05ac:0324, tells its fingers\n") == 0);
+    CHECK(strcmp(said, "USB: pointer 05ac:0324, interface 1, tells its fingers\n") == 0);
     memset(said, 0, sizeof said);
     kernelPrint("%x %04x %2u %d %s%%", 0x5AC, 0x12345, 7, -3, "end");
     CHECK(strcmp(said, "000005ac 12345 07 -3 end%") == 0);

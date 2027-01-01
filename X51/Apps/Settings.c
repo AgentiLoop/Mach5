@@ -61,10 +61,11 @@ static int startCount;
 
 #define TRIAL_MILLISECONDS 15000
 static struct X51DisplaySizes sizes;
-static Button *sizeButtons[X51_DISPLAY_SIZE_LIMIT], *secondButtons[3], *mainButtons[2];
-static int hasSecond;
-typedef struct { int width, height, scale; } DisplaySize;  // in pixels
-static DisplaySize shownSize, sizeBefore, triedSize;
+static const char *const displayNames[2] = { "HDMI", "Thunderbolt" };
+static Button *sizeButtons[X51_DISPLAY_SIZE_LIMIT], *secondButtons[3], *mainButtons[2], *displayButtons[2];
+static int hasSecond, lookedAt;         // lookedAt: the display whose sizes are in sight, if each has its own
+static DisplaySize shownSizes[2], sizeBefore, triedSize;
+static int triedDisplay;
 static DisplaySize listedSize(int index) { return (DisplaySize){ (int)sizes.sizes[index].width, (int)sizes.sizes[index].height, (int)sizes.sizes[index].scale }; }
 static int isSameSize(DisplaySize left, DisplaySize right) { return left.width == right.width && left.height == right.height && left.scale == right.scale; }
 static enum { TrialNone, TrialRequested, TrialAsking } trialState;
@@ -725,6 +726,9 @@ static int sideOfSecond(int displays) {
     return displays == DisplaysSecondAtLeft ? DisplaysSecondAtRight : DisplaysSecondAtLeft;
 }
 
+static int hasOwnSizes(void) { return hasSecond && systemSettings.displays != DisplaysMirrored; }
+static int displayInSight(void) { return hasOwnSizes() ? lookedAt : 0; }
+
 static void showSettings(void) {
     for (int index = 0; index < 3; index++) snapButtons[index]->isOn = systemSettings.snapReach == snapReaches[index];
     for (int index = 0; index < 3; index++) orderButtons[index]->isOn = systemSettings.dockOrder == index;
@@ -739,7 +743,8 @@ static void showSettings(void) {
     int output = soundOutputs >> systemSettings.soundOutput & 1 ? systemSettings.soundOutput : SoundAtComputer;     // one that is gone has the computer in its place
     for (int index = 0; index < SOUND_OUTPUT_COUNT; index++) placeButtons[index]->isOn = output == soundPlaces[index].output;
     if (!isSettingVolume) shownVolume = systemSettings.volume;
-    for (uint32_t index = 0; index < sizes.count; index++) sizeButtons[index]->isOn = isSameSize(listedSize((int)index), shownSize);
+    for (uint32_t index = 0; index < sizes.count; index++) sizeButtons[index]->isOn = isSameSize(listedSize((int)index), shownSizes[displayInSight()]);
+    for (int index = 0; index < 2; index++) { displayButtons[index]->isOn = index == lookedAt; displayButtons[index]->page = hasOwnSizes() ? tabOf(PageScreen) : -1; }
     for (int index = 0; index < 3; index++) secondButtons[index]->isOn = sideOfSecond(systemSettings.displays) == secondButtons[index]->tag;
     for (int index = 0; index < 2; index++) mainButtons[index]->isOn = systemSettings.mainDisplay == index;
     for (int index = 0; index < startCount; index++) startSwitches[index]->isOn = isStarted(startSwitches[index]->label);
@@ -864,7 +869,7 @@ static void drawSettings(Window *shown) {
         break;
     case PageSound: drawSound(&shown->surface); break;
     case PageScreen:
-        drawHeading(HEADING_TOP, "Screen size");
+        drawHeading(HEADING_TOP, !hasOwnSizes() ? "Screen size" : lookedAt ? "Screen size of the Thunderbolt display" : "Screen size of the HDMI display");
         drawNote(NOTE_TOP, sizes.count && sizes.sizes[sizes.count - 1].scale == 2 ? "HiDPI draws everything with twice the detail, for Retina and 4K displays." : "You are asked to keep it, or it goes back.");
         if (!hasSecond) break;
         drawHeading(SECOND_TOP + 6, "Second display");
@@ -948,6 +953,7 @@ static void turnPage(Window *shown, uint32_t usage, uint32_t modifiers) {
 static void chooseSnap(Window *shown, Button *button) { changeNumber("snapReach", snapReaches[button->tag]); }
 static void chooseOrder(Window *shown, Button *button) { changeNumber("dockOrder", button->tag); }
 static void chooseEdge(Window *shown, Button *button) { changeNumber("dockEdge", button->tag); }
+static void lookAt(Window *shown, Button *button) { lookedAt = button->tag; showSettings(); }
 static void chooseSecond(Window *shown, Button *button) { changeNumber("displays", sideOfSecond(button->tag)); }
 static void chooseMain(Window *shown, Button *button) { changeNumber("mainDisplay", button->tag); }
 static void chooseNameSize(Window *shown, Button *button) { changeNumber("iconTextSize", button->tag); }
@@ -978,18 +984,20 @@ static const char *nameOfSize(DisplaySize size) {
 
 static void chooseSize(Window *shown, Button *button) {
     DisplaySize chosen = listedSize(button->tag);
-    if (isSameSize(chosen, shownSize)) return;
-    if (trialState == TrialNone) sizeBefore = shownSize;
+    int display = displayInSight();
+    if (isSameSize(chosen, shownSizes[display])) return;
+    if (trialState == TrialNone || triedDisplay != display) sizeBefore = shownSizes[display];      // that of the other one comes back at once
     closeQuestion();
     triedSize = chosen;
+    triedDisplay = display;
     trialState = isSameSize(chosen, sizeBefore) ? TrialNone : TrialRequested;
-    requestDisplaySize(chosen.width, chosen.height, chosen.scale, trialState == TrialNone ? 0 : TRIAL_MILLISECONDS);
+    requestDisplaySize(display, chosen, trialState == TrialNone ? 0 : TRIAL_MILLISECONDS);
 }
 
 static void answerSize(int choice) {
     DisplaySize wanted = choice == 0 ? triedSize : sizeBefore;
     trialState = TrialNone;
-    requestDisplaySize(wanted.width, wanted.height, wanted.scale, 0);
+    requestDisplaySize(triedDisplay, wanted, 0);
 }
 
 static void countDown(void) {
@@ -1003,10 +1011,10 @@ static void countDown(void) {
 static void takeDisplay(int width, int height) {
     static const char *const labels[] = { "Keep", "Go Back" };
     char text[96];
-    shownSize = (DisplaySize){ width * displayScale, height * displayScale, displayScale };
+    memcpy(shownSizes, displaySizes, sizeof shownSizes);
     showSettings();
     if (trialState == TrialNone) return;
-    if (isSameSize(shownSize, triedSize)) {
+    if (isSameSize(shownSizes[triedDisplay], triedSize)) {
         trialState = TrialAsking;
         trialEnd = x51Milliseconds() + TRIAL_MILLISECONDS;
         snprintf(text, sizeof text, "%s comes back in %d seconds.", nameOfSize(sizeBefore), TRIAL_MILLISECONDS / 1000);
@@ -1025,7 +1033,7 @@ static void readMachine(void) {
 }
 // It comes and goes while this runs. Its buttons are on no page while there is none.
 static void lookForSecond(void) {
-    int isThere = x51ControlDisplay(X51DisplayHasSecond, (uintptr_t)shownSize.width << 16 | (uintptr_t)shownSize.height) > 0;
+    int isThere = x51ControlDisplay(X51DisplayHasSecond, 0) > 0;
     for (int index = 0; index < 3; index++) secondButtons[index]->page = isThere ? tabOf(PageScreen) : -1;
     for (int index = 0; index < 2; index++) mainButtons[index]->page = isThere ? tabOf(PageScreen) : -1;
     if (isThere == hasSecond) return;
@@ -1128,16 +1136,19 @@ int main(void) {
     }
     x51ControlDisplay(X51DisplayGetSizes, (uintptr_t)&sizes);
     struct X51DisplayInformation display = readDisplay();
-    shownSize = (DisplaySize){ (int)(display.width * display.scale), (int)(display.height * display.scale), (int)display.scale };
+    shownSizes[0] = shownSizes[1] = (DisplaySize){ (int)(display.width * display.scale), (int)(display.height * display.scale), (int)display.scale };
     for (uint32_t index = 0; index < sizes.count; index++) {
         sizeButtons[index] = addControl(PageScreen, ButtonChoice, MARGIN + (int)index % 3 * COLUMN_SPACING, GRID_TOP + (int)index / 3 * 38, COLUMN_WIDTH, nameOfSize(listedSize((int)index)), (int)index, chooseSize);
     }
     static const struct { const char *label; int displays; } seconds[] = { { "Same picture", DisplaysMirrored }, { "At the left", DisplaysSecondAtLeft }, { "At the right", DisplaysSecondAtRight } };
     for (int index = 0; index < 3; index++) secondButtons[index] = addControl(PageScreen, ButtonChoice, CHOICES_LEFT + index * 124, SECOND_TOP, 118, seconds[index].label, seconds[index].displays, chooseSecond);
-    for (int index = 0; index < 2; index++) mainButtons[index] = addControl(PageScreen, ButtonChoice, CHOICES_LEFT + index * 124, SECOND_TOP + 36, 118, index ? "Thunderbolt" : "HDMI", index, chooseMain);
+    for (int index = 0; index < 2; index++) mainButtons[index] = addControl(PageScreen, ButtonChoice, CHOICES_LEFT + index * 134, SECOND_TOP + 36, 128, displayNames[index], index, chooseMain);
+    for (int index = 0; index < 2; index++) displayButtons[index] = addControl(PageScreen, ButtonChoice, WINDOW_WIDTH - MARGIN - 262 + index * 134, 54, 128, displayNames[index], index, lookAt);
+    lookedAt = systemSettings.mainDisplay;
     lookForSecond();
     lookForOutputs();
     watchDisplay(takeDisplay);
+    askDisplaySizes();
     readMachine();
     showSettings();
     watchSystemSettings(showSettings);

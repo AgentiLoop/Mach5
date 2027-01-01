@@ -280,7 +280,11 @@ void watchSystemSettings(void (*changed)(void));
 // MARK: The display's size
 
 // In pixels, with `scale` of them to a point, for `trialMilliseconds` unless it is asked for again with 0, which keeps it for good.
-void requestDisplaySize(int width, int height, int scale, int trialMilliseconds);
+// display: 0, or 1 for the second one, if that shows something else.
+typedef struct { int width, height, scale; } DisplaySize;
+void requestDisplaySize(int display, DisplaySize size, int trialMilliseconds);
+void askDisplaySizes(void);         // the answer is as if they had changed
+extern DisplaySize displaySizes[2]; // as they are when watchDisplay's function is called
 void watchDisplay(void (*changed)(int width, int height));     // in points; displayScale is new too
 
 // Those there are now, a bit for each. 0: there is nothing to choose.

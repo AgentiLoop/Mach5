@@ -258,8 +258,13 @@ static void takeMovement(UsbReader *reader, const uint8_t *report, uint32_t byte
     memset(&sizes, 0, sizeof sizes);
     uint32_t shown = readDisplaySizes(&sizes);
     int width = sizes.count ? (int)sizes.sizes[shown].width : SIZE_WITHOUT_DISPLAY_X, height = sizes.count ? (int)sizes.sizes[shown].height : SIZE_WITHOUT_DISPLAY_Y;
-    int scale = sizes.count ? (int)sizes.sizes[shown].scale : 1;
-    if (pointerX < 0) { pointerX = width / 2; pointerY = height / 2; }      // where the window server puts it
+    int scale = sizes.count ? (int)sizes.sizes[shown].scale : 1, left = 0, top = 0;
+#ifdef APPLE_SILICON
+    struct X51DisplayInformation part;
+    uint32_t partLeft, partTop;
+    if (readMainPart(&part, &partLeft, &partTop)) { left = (int)partLeft; top = (int)partTop; width = (int)part.width; height = (int)part.height; scale = (int)part.scale; }
+#endif
+    if (pointerX < 0) { pointerX = left + width / 2; pointerY = top + height / 2; }      // where the window server puts it
     else if (scale != pointerScale) { pointerX = pointerX / pointerScale * scale; pointerY = pointerY / pointerScale * scale; }     // and leaves it
     pointerScale = scale;
     if (sizes.count) readPointerRoom(&width, &height);
@@ -279,6 +284,9 @@ static void takeMovement(UsbReader *reader, const uint8_t *report, uint32_t byte
         if (hasField(mouse, &mouse->x, report, byteCount)) x = moved(&mouse->x, fieldValue(&mouse->x, report), x, width, scale);
         if (hasField(mouse, &mouse->y, report, byteCount)) y = moved(&mouse->y, fieldValue(&mouse->y, report), y, height, scale);
     }
+#ifdef APPLE_SILICON
+    keepPointerInSight(&x, &y);
+#endif
     int hasMoved = x != pointerX || y != pointerY;
     pointerX = x;
     pointerY = y;

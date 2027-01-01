@@ -60,13 +60,15 @@ int controlDisplay(uint32_t operation, UserAddress argument) {
     switch (operation) {
     case X51DisplayGetInformation: {
         struct X51DisplayInformation information = { sizes.sizes[shown].width, sizes.sizes[shown].height, 60, sizes.sizes[shown].scale };
+#ifdef APPLE_SILICON
+        uint32_t left, top;
+        readMainPart(&information, &left, &top);
+#endif
         return copyToUser(argument, &information, sizeof information);
     }
     case X51DisplayIsStretched: return pictureIsStretched();
 #ifdef APPLE_SILICON
-    case X51DisplayHasSecond:
-        for (uint32_t number = 0; number < sizes.count; number++) if (sizes.sizes[number].width == argument >> 16 && sizes.sizes[number].height == (argument & 0xFFFF)) return canShowWide(number);
-        return 0;
+    case X51DisplayHasSecond: return canShowWide();
     case X51DisplaySecondState: return secondMonitorState();
 #endif
     case X51DisplayGetSizes: return copyToUser(argument, &sizes, sizeof sizes);
@@ -132,16 +134,17 @@ int controlDisplay(uint32_t operation, UserAddress argument) {
         struct X51DisplayWide wide;
         status = copyFromUser(&wide, argument, sizeof wide);
         if (status < 0) return status;
-        const struct X51DisplaySurface part = wide.part;
-        Share *share = findShare(part.share);
-        uint32_t number = 0;
-        while (number < sizes.count && (sizes.sizes[number].width != part.width || sizes.sizes[number].height != part.height || sizes.sizes[number].scale != part.scale)) number++;
-        if (number == sizes.count || !share || share->kind != X51ShareVideo || wide.width > 16384 || wide.height > 16384 || part.bytesPerRow < wide.width * 4 || part.bytesPerRow > 65536 || part.byteOffset > share->byteCount
-            || (uint64_t)part.bytesPerRow * wide.height > share->byteCount - part.byteOffset) return -X51ErrorInvalid;
-        for (int index = 0; index < 2; index++) if (part.width > wide.width || wide.x[index] > wide.width - part.width || part.height > wide.height || wide.y[index] > wide.height - part.height) return -X51ErrorInvalid;
+        const struct X51DisplaySurface ground = wide.ground;
+        Share *share = findShare(ground.share);
+        if (!share || share->kind != X51ShareVideo || wide.mainPart > 1 || ground.scale < 1 || ground.scale > 2 || ground.width > 16384 || ground.height > 16384 || ground.bytesPerRow < ground.width * 4 || ground.bytesPerRow > 65536 || ground.byteOffset > share->byteCount
+            || (uint64_t)ground.bytesPerRow * ground.height > share->byteCount - ground.byteOffset) return -X51ErrorInvalid;
+        for (int index = 0; index < 2; index++) {
+            uint32_t width = wide.parts[index].width, height = wide.parts[index].height;
+            if (!width || !height || width > ground.width || wide.parts[index].x > ground.width - width || height > ground.height || wide.parts[index].y > ground.height - height) return -X51ErrorInvalid;
+        }
         if (share->isDrawnIn) { sleepOn(&drawing, 0, 0); return controlDisplay(operation, argument); }
         holdShare(share);
-        if (!showWidePicture(share->physicalStart + part.byteOffset, part.bytesPerRow, number, &wide)) { releaseShare(share); return -X51ErrorNotSupported; }
+        if (!showWidePicture(share->physicalStart + ground.byteOffset, ground.bytesPerRow, &wide)) { releaseShare(share); return -X51ErrorNotSupported; }
         keepShown(share);
         return 0;
     }

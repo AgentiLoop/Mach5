@@ -33,9 +33,9 @@ enum WindowMessageKind {
                             // detail: a share of WINDOW_PAYLOAD_BYTES saying what is carried
     WindowRaise,            // brings the window to the front
     WindowSettingsChanged,  // from the program that changed the system's settings, and then from the server to all
-    WindowSetDisplay,       // width, height: the display's size from now on, in pixels; detail: its scale; value: milliseconds after which the
+    WindowSetDisplay,       // x: 0, or 1 for the second display; width, height: its size from now on, in pixels, or 0 to only be told; detail: its scale; value: milliseconds after which the
                             // old one comes back unless the new one is set again with 0, which also keeps it
-    WindowDisplayChanged,   // from the server to all, and always in answer to WindowSetDisplay: width, height; value: its scale
+    WindowDisplayChanged,   // from the server to all, and always in answer to WindowSetDisplay: width, height of the main one; value: the scale of what is drawn
     WindowWatchSight,       // be told with WindowSight where the window's contents are in sight, now and after every change
     WindowRemember,         // for a WindowStyleRemembered window, before it opens and whenever it changes: the argument its
                             // program is started with to get it back. text: up to WINDOW_ARGUMENT_PART bytes of it;
@@ -75,7 +75,8 @@ enum WindowMessageKind {
                             // text: its program
     WindowMinimizedTitle,   // to the dock, after that and when it changes: value: the serial number; text: the title
     WindowKeyUp,            // value: USB HID usage, of a key let go
-    WindowFillWanted        // to a window that is WindowStyleFillsItself: its green button was clicked, without Option
+    WindowFillWanted,       // to a window that is WindowStyleFillsItself: its green button was clicked, without Option
+    WindowDisplaySize       // before each WindowDisplayChanged, for both displays: value: which; width, height: its size in pixels; detail: its scale
 };
 
 enum WindowStyle {

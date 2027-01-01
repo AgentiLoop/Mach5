@@ -245,14 +245,18 @@ enum X51DisplayOperation {
     X51DisplayAwaitFlip = 10,       // until the monitor no longer shows the one before, which can be drawn in then. 1: the display can flip, 0: it cannot
     X51DisplayFlipLayers = 11,      // X51DisplayLayers: like X51DisplayFlip, or with the one that is shown again, and parts of another share above it
     X51DisplayShowWide = 12,        // X51DisplayWide: like X51DisplayShow, but each of two monitors shows its own part. After X51DisplayShow both show the same
-    X51DisplayHasSecond = 13,       // width << 16 | height: 1: there is a second monitor, and both can show parts of that size
+    X51DisplayHasSecond = 13,       // 1: there is a second monitor, and both can show parts of one picture
     X51DisplaySecondState = 14      // X51SecondDisplay: of a monitor that takes a while to come on. An error: this computer has none like that
 };
 enum X51SecondDisplay { X51SecondIsNone = 0, X51SecondComes = 1, X51SecondShows = 2 };     // comes: it is on its way, or may be
 // Sizes are in pixels; `scale` is how many of them, 1 or 2, a point should have each way.
 struct X51DisplayInformation { uint32_t width, height, framesPerSecond, scale; };
 struct X51DisplaySurface { uint32_t share, byteOffset, bytesPerRow, width, height, scale; };   // the display takes that size
-struct X51DisplayWide { struct X51DisplaySurface part; uint32_t width, height, x[2], y[2]; };   // part: its width and height are those of each monitor's, its share all of the picture
+struct X51DisplayWide {             // ground: all of the picture. A monitor makes its part as large as its glass; the main one's is what programs are told of
+    struct X51DisplaySurface ground;
+    uint32_t mainPart;
+    struct { uint32_t x, y, width, height; } parts[2];
+};
 #define X51_DISPLAY_PARTS 6
 struct X51DisplayLayers {           // the parts are pixels of one picture, solid, and shown where x and y say; nobody may draw there while they are
     struct X51DisplaySurface ground;
