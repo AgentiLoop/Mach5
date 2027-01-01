@@ -5,6 +5,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "Gs.h"
+#ifndef __APPLE__
+#include "X51.h"
+#endif
 
 #define ROOM (8u << 20)
 #define MOST_UNSAID (128u << 10)        // bytes that may lie there before the thread is woken up for them, which takes long
@@ -67,6 +70,9 @@ static void wake(GsQueue *queue) {
 }
 static void *work(void *context) {
     GsQueue *queue = context;
+#ifndef __APPLE__
+    x51KeepTime(1);         // who emulates waits for this
+#endif
     for (;;) {
         uint32_t at = atomic_load(&queue->done);
         if (at == atomic_load(&queue->written)) {

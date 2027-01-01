@@ -259,6 +259,7 @@ static void playSound(void) { // /dev/sound has one channel and fewer samples: e
 }
 static void *runMachine(void *nothing) {
     uint64_t due = now();
+    x51KeepTime(1);
     while (!isLeaving) {
         usePads();
         if (wantsReset) { wantsReset = 0; ps2Reset(machine); due = now(); }
@@ -759,6 +760,7 @@ static int check(const char *rom, long fields, const char *path) {
     if (size == PS2_SETTINGS) memcpy(machine->settings, settings, size);
     free(settings);
     machine->clock = 1767225600; machine->said = say;
+    x51KeepTime(1);         // as with a window
     uint64_t start = now();
     long field = 0;
     for (; field < fields && !machine->ee.stopped; field++) ps2RunField(machine);

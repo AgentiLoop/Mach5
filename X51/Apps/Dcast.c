@@ -198,6 +198,7 @@ static void playSound(int excess) { // /dev/sound has one channel and half as ma
 }
 static void *runMachine(void *nothing) {
     uint64_t due = now();
+    x51KeepTime(1);
     while (!isLeaving) {
         usePads(); useMotors();
         if (wantsReset) { char problem[100]; wantsReset = 0; begin(problem, sizeof problem); due = now(); }
@@ -800,6 +801,7 @@ static void hearLauncher(int port) {
 static int check(const char *path, long fields) {
     char problem[300] = "";
     if (!openMachine(path, 1, problem, sizeof problem)) { fprintf(stderr, "Dcast: %s: %s\n", path, problem); return 1; }
+    x51KeepTime(1);         // as with a window
     uint64_t start = now();
     long field = 0;
     for (; field < fields && !machine->cpu.stopped; field++) dcRunField(machine);
