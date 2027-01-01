@@ -149,7 +149,6 @@ static int showOnSecond(void) {
     uint32_t width = (uint32_t)bootArguments.glassWidth, height = (uint32_t)bootArguments.glassHeight, bytesPerRow = (uint32_t)bootArguments.glassBytesPerRow, told[3] = { 0 };
     const uint8_t on = 1;
     Mode mode;
-    askDisplay(AskPower, &on, 1, 5000);     // so that it wakes while its other half is looked for
     for (uint32_t turn = 0; turn < 750 && !((told[0] & 0xFF) && told[1] && told[2]); turn++) {     // it does not know at once, and only when both halves are there
         if (turn) listenFor(20);
         if (isLost || !connectHalf(1)) return 0;

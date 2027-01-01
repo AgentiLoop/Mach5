@@ -53,7 +53,7 @@ static void takeLines(void) {
 // and to press Cmd-S, which may be held since before. Other keys do nothing. 1: only a shell is wanted.
 // A second display that is on its way is waited for, and then has what was said for a while too, before the desktop.
 #define SECOND_DISPLAY_LIMIT 8000u      // milliseconds since the first dot
-#define SECOND_DISPLAY_SHOWS 2000u
+#define SECOND_DISPLAY_SHOWS 6000u      // it has the picture some seconds before its panel is lit
 static int waitForSingleUser(uint32_t milliseconds) {
     int isWanted = 0, hasSecond = 0;
     uint32_t end = milliseconds;
