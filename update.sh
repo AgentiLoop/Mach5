@@ -5,7 +5,8 @@
 #   ./update.sh back        what it had before the last update of all
 # The Pi starts them once, on trial. Only if it then answers here are they kept; otherwise it starts again by itself,
 # 3 minutes later, as it was. `prepare`, `try` and `finish` are the three parts of it, one by one.
-# -a ADDRESS, -p PORT: as for ./remote.sh. -b BOARD: for the tests.
+# -a ADDRESS, -p PORT: as for ./remote.sh. -b AppleM1: the same for an M1 Mac mini that ./m1boot.sh has made ready, after
+# ./build.sh; its kernel is a file in /System, so it always goes and comes back with that. Other boards are for the tests.
 set -euo pipefail
 cd "$(dirname "$0")"
 board=RaspberryPi5 where=()
@@ -27,6 +28,7 @@ readStart() { # what the firmware starts from, and the names of the kernel in us
     used=$(sed -n 's/^kernel=//p' $work/config)
     case $used in x51pi5.img) other=x51new.img;; x51new.img) other=x51pi5.img;; *) fail "its config.txt names no kernel of ours";; esac
 }
+isMac() { [[ $board = AppleM1 ]]; }
 writeStart() { $tool $work/after changes $work/before > $work/changes; pi -t 300 -i 'update write' < $work/changes; }
 writeTrial() { # the other kernel, once
     { sed "s/^kernel=.*/kernel=$other/" $work/config; echo "cmdline=trial.txt"; } > $work/tryboot
@@ -39,16 +41,23 @@ prepare() {
     local state=$(pi 'update state' 2>&1) || true
     [[ $state != trial* ]] || fail "it is on trial already"
     [[ $state = usual* ]] || fail "it cannot be updated from here yet: $state"
+    [[ $(pi 'uname -a') = *'Apple M1'* ]] && there=1 || there=0
+    isMac && here=1 || here=0
+    (( here == there )) || fail "that is another kind of computer: say which with -a ADDRESS"
     if [[ $what = back ]]; then
         pi 'ls /System.old /Apps.old > /dev/null' 2> /dev/null || fail "there is nothing to go back to"
-        readStart
-        $tool $work/after get $other > /dev/null
+        isMac || { readStart; $tool $work/after get $other > /dev/null; }
         pi -t 300 'rm -rf /System.next /Apps.next && mv /System.old /System.next && mv /Apps.old /Apps.next'
+    elif isMac && [[ $what = kernel ]]; then
+        pi -t 600 'rm -rf /System.next /Apps.next /System.failed /Apps.failed /System.old /Apps.old && cp -R /System /System.next'
+        pi -t 300 -i 'cat > /System.next/Kernel.m1' < $made/Root/System/Kernel.m1
     else
         pi -t 300 'rm -rf /System.next /Apps.next /System.failed /Apps.failed /System.old /Apps.old /System.zip /Apps.zip'
+        isMac || {
         readStart
         cmp -s <(sed 's/^kernel=.*//' $work/config) <(sed 's/^kernel=.*//' X51/Kernel/RaspberryPi/config.txt) || echo "update: config.txt has changed here; the Pi keeps its own" >&2
         $tool $work/after put $other $made/Kernel.img
+        }
         if [[ $what != kernel ]]; then
             for name in System Apps; do
                 (cd $made/Root/$name && /usr/bin/zip -qrX $work/$name.zip .)
@@ -57,8 +66,7 @@ prepare() {
             done
         fi
     fi
-    writeTrial
-    writeStart
+    isMac || { writeTrial; writeStart; }
     pi sync
 }
 
@@ -74,18 +82,16 @@ finish() {
     # What has to be there for the next update, and for whoever sits in front of it.
     for turn in {1..15}; do pi ps > $work/processes && grep -q ' windowserver$' $work/processes && grep -q ' dock$' $work/processes && break; sleep 2; done
     grep -q ' dock$' $work/processes || fail "its desktop does not start. It goes back by itself"
-    readStart
-    $tool $work/after swap config.txt "kernel=$used" "kernel=$other"
-    writeStart
+    isMac || { readStart; $tool $work/after swap config.txt "kernel=$used" "kernel=$other"; writeStart; }
     pi 'update keep && sync'
     [[ $(pi 'update state') = usual* ]] || fail "it was not kept"
     pi 'uname -a'
-    echo "Kept: the Pi starts from $other now, and has $used still."
+    isMac && echo "Kept: the Mac has the one before it still." || echo "Kept: the Pi starts from $other now, and has $used still."
 }
 
 case $what in
     all|kernel|back)
-        [[ $what = back ]] || ./card.sh $board > /dev/null
+        if [[ $what != back ]]; then if isMac; then ./m1.sh > /dev/null; else ./card.sh $board > /dev/null; fi; fi
         prepare
         pi 'update try'
         echo "It starts again, on trial."

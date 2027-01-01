@@ -22,6 +22,11 @@ if [[ ${1:-} != kernel ]]; then
             (( $#files )) && cp -L $files[-1] $root/System/Firmware/atlantisb-bluetooth-$letter.$kind || echo "without Bluetooth: no $kind for $maker" >&2
         done
     done
+    # The key for ./remote.sh and ./update.sh, as ./card.sh has it: whoever has it can do anything on that computer.
+    keys="$HOME/Library/Application Support/Mach5"
+    mkdir -p $keys
+    [[ -s $keys/remote.key ]] || (umask 077; head -c 32 /dev/urandom > $keys/remote.key)
+    install -m 600 $keys/remote.key $root/System/Remote
     # And the kernel itself, which the one iBoot starts goes over to (Volume.c), with its sum behind it.
     python3 -c "import sys,zlib; k=open(sys.argv[1],'rb').read(); k+=bytes(-len(k)%4); open(sys.argv[2],'wb').write(k+zlib.crc32(k).to_bytes(4,'little'))" $build/Kernel.img $root/System/Kernel.m1
     .build/release/Mach5 create-volume --from $root --image $build/Volume.img ${=X51_VOLUME_SIZE:---fit} > /dev/null
