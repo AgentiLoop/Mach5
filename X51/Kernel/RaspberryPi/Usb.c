@@ -257,11 +257,17 @@ void lookAtUsbDevices(UsbDevice **devices) {
 }
 
 static void runUsb(void) {
+#ifdef FAR_USB_LIMIT
+    currentThread->keepsTime = 1;   // a loudspeaker waits for nobody
+#endif
     for (uint32_t look = 0;; look++) {
         takeAllEvents();
         repeatKeys();
         inputWasAdded();
         lookAtUsbControllers(look);
+#ifdef FAR_USB_LIMIT
+        readySpeaker();
+#endif
         sleepMilliseconds(LOOK_MILLISECONDS);
     }
 }

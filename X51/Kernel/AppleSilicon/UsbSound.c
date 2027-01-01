@@ -21,6 +21,7 @@
 #define CHANGES_VOLUME          2u
 #define VOLUME_BELOW_HIGHEST    (10 * 256)      // 10 decibels
 #define RATE                    48000u
+#define ATTEMPTS                3u
 
 typedef struct {
     uint32_t interface, setting, terminal, sampleBytes, rateCount, address, packetSize, interval;      // address: the endpoint's. 0: no stream was found
@@ -28,7 +29,8 @@ typedef struct {
 } Format;
 
 volatile int speakerIsThere, speakerIsWanted;
-static const UsbDevice *speaker;
+static UsbDevice *speaker;
+static int isOpen;                      // it is told to listen: only while there is something to hear
 static Format format;
 static uint32_t eighths;                // of a millisecond between two packets
 
@@ -94,6 +96,22 @@ static void setVolume(UsbDevice *device) {
         kernelPrint("USB: loudspeaker %u: volume from %d to %d, now %d (256 are a decibel): error %d\n", (unsigned)channel, lowest, highest, volume, -status);
     }
 }
+static int beginStream(UsbDevice *device) {
+    uint32_t power = 0;
+    while (1u << power < eighths) power++;
+    int status = startUsbStream(device, (format.address & 15) * 2, format.packetSize, power);
+    if (status == 0) status = askUsbDevice(device, REQUEST_SET_SETTING, format.setting, format.interface, NULL, 0);
+    if (status == 0 && format.rateCount != 1) {
+        uint8_t rate[3] = { RATE & 0xFF, RATE >> 8 & 0xFF, RATE >> 16 };
+        status = askUsbDevice(device, REQUEST_SET_RATE, 1u << 8, format.address, rate, 3);
+    }
+    return status;
+}
+static void endStream(UsbDevice *device) {
+    isOpen = 0;
+    stopUsbStream();
+    askUsbDevice(device, REQUEST_SET_SETTING, 0, format.interface, NULL, 0);
+}
 void openSpeaker(UsbDevice *device, const uint8_t *configuration, uint32_t length) {
     Format found = readFormat(configuration, length);
     if (!found.address || speaker || !isFarUsbDevice(device) || (device->speed != SpeedHigh && device->speed != SpeedFull)) return;
@@ -103,15 +121,11 @@ void openSpeaker(UsbDevice *device, const uint8_t *configuration, uint32_t lengt
     eighths = 1u << power;
     if (RATE * eighths / 8000 * 2 * found.sampleBytes > found.packetSize || found.packetSize > STREAM_PACKET_LIMIT) return;
     format = found;
-    int status = startUsbStream(device, (found.address & 15) * 2, found.packetSize, power);
-    if (status == 0) status = askUsbDevice(device, REQUEST_SET_SETTING, found.setting, found.interface, NULL, 0);
-    if (status == 0 && found.rateCount != 1) {
-        uint8_t rate[3] = { RATE & 0xFF, RATE >> 8 & 0xFF, RATE >> 16 };
-        status = askUsbDevice(device, REQUEST_SET_RATE, 1u << 8, found.address, rate, 3);
-    }
+    int status = beginStream(device);
     kernelPrint("USB: loudspeakers, %u a second of %u bits, a packet every %u/8 ms: error %d\n", RATE, (unsigned)found.sampleBytes * 8, (unsigned)eighths, -status);
     if (status < 0) return;
     setVolume(device);
+    endStream(device);
     speaker = device;
     speakerIsThere = 1;
     wakeSound();
@@ -119,8 +133,21 @@ void openSpeaker(UsbDevice *device, const uint8_t *configuration, uint32_t lengt
 void leaveSpeaker(const UsbDevice *device) {
     if (device != speaker) return;
     speaker = NULL;
-    speakerIsThere = 0;
+    speakerIsThere = isOpen = 0;
     wakeSound();
+}
+// Not within another request. It opens the stream for what is to be heard, closes it afterwards, and begins anew if nothing gets there.
+void readySpeaker(void) {
+    static uint32_t failures;
+    if (speaker && isOpen && (!speakerIsWanted || usbStreamHasFailed())) endStream(speaker);
+    if (!speaker || isOpen || !speakerIsWanted) return;
+    int status = beginStream(speaker);
+    if (status == 0) { isOpen = 1; failures = 0; return; }
+    kernelPrint("USB: the loudspeakers do not listen: error %d\n", -status);
+    endStream(speaker);
+    if (++failures < ATTEMPTS) return;
+    failures = 0;
+    leaveSpeaker(speaker);                  // the computer's own has it then
 }
 
 // MARK: - Samples
@@ -150,7 +177,8 @@ static int32_t nextForDevice(void) {    // on a curve through the four
 void tendSpeaker(void) {
     static int isBegun;
     if (!speaker || !speakerIsWanted) { isBegun = 0; given = taken = place = 0; return; }
-    if (!isBegun && given < PIECE_COUNT) return;        // all of them at first, so that none is missed
+    if (!isOpen) { isBegun = 0; return; }
+    if (!isBegun && given - taken < PIECE_COUNT) return;        // all of them at first, so that none is missed
     isBegun = 1;
     int hasSent = 0;
     for (uint8_t *packet; (packet = nextUsbPacket()); hasSent = 1) {

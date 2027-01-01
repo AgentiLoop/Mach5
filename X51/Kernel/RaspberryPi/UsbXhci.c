@@ -58,7 +58,7 @@ enum {
     ItemConfigureEndpoints = 12, ItemEvaluateContext = 13, ItemResetEndpoint = 14, ItemStopEndpoint = 15, ItemSetPosition = 16,
     EventTransfer = 32, EventCommandDone = 33
 };
-enum { ResultSuccess = 1, ResultShort = 13 };
+enum { ResultSuccess = 1, ResultShort = 13, ResultRanDry = 14, ResultMissed = 23, ResultStopped = 26, ResultStoppedShort = 28 };
 
 #ifdef USB_IS_PLAIN
 #define OWN_LIMIT 1u
@@ -112,7 +112,8 @@ static Controller controllers[CONTROLLER_LIMIT];
 #ifdef FAR_USB_LIMIT
 #define STREAM_LENGTH 65u           // with the link
 #define STREAM_MOST 60u             // packets under way
-static struct { const UsbDevice *device; uint32_t endpoint, waiting; Ring ring; uint8_t *packets; } stream;
+#define STREAM_MOST_FAILED 8u       // packets, one after the other
+static struct { const UsbDevice *device, *known; uint32_t endpoint, waiting, failed, missed, result; Ring ring; uint8_t *packets; } stream;     // known: whose endpoint the controller has
 #endif
 static void writeWide(PhysicalAddress address, uint64_t value) {
     writeDevice(address, (uint32_t)value);
@@ -167,6 +168,9 @@ static void takeTransferEvent(Controller *controller, const Item *event) {
     if (device == stream.device && endpoint == stream.endpoint) {
         uint64_t done = (((uint64_t)event->high << 32 | event->low) - controllerAddress(stream.ring.items)) / sizeof(Item);
         if (done < STREAM_LENGTH - 1) stream.waiting = (stream.ring.next + STREAM_LENGTH - 2 - (uint32_t)done) % (STREAM_LENGTH - 1);
+        if (result == ResultMissed) stream.missed++;
+        else if (result == ResultSuccess || result == ResultShort) stream.failed = 0;
+        else if (result != ResultRanDry && (result < ResultStopped || result > ResultStoppedShort)) { stream.failed++; stream.result = result; }
         return;
     }
 #endif
@@ -360,14 +364,24 @@ int startUsbStream(UsbDevice *device, uint32_t endpoint, uint32_t packetSize, ui
     if (!stream.packets || !stream.ring.items) return -X51ErrorOutOfMemory;
     startRing(&stream.ring, stream.ring.items, STREAM_LENGTH);
     beginInput(controller, 1 | 1u << endpoint);
+    if (stream.known == device) *(uint32_t *)controller->input = 1u << endpoint;        // in place of the one before
     describeDevice(device, endpoint);
     describeEndpoint(controller, endpoint, EndpointStreams, packetSize, interval, &stream.ring);
     int status = runCommand(controller, controllerAddress(controller->input), ITEM_KIND(ItemConfigureEndpoints) | device->slot << 24);
     stream.device = status < 0 ? NULL : device;
+    if (status == 0) stream.known = device;
     stream.endpoint = endpoint;
-    stream.waiting = 0;
+    stream.waiting = stream.failed = stream.missed = 0;
     return status;
 }
+void stopUsbStream(void) {
+    const UsbDevice *device = stream.device;
+    if (!device) return;
+    if (!device->isGone) runCommand(device->controller, 0, ITEM_KIND(ItemStopEndpoint) | device->slot << 24 | stream.endpoint << 16);
+    if (stream.failed || stream.missed) kernelPrint("USB: the stream stops: %u packets failed at last (%u), %u were too late\n", (unsigned)stream.failed, (unsigned)stream.result, (unsigned)stream.missed);
+    stream.device = NULL;
+}
+int usbStreamHasFailed(void) { return stream.failed >= STREAM_MOST_FAILED; }
 uint8_t *nextUsbPacket(void) { return stream.device && stream.waiting < STREAM_MOST ? stream.packets + stream.ring.next * STREAM_PACKET_LIMIT : NULL; }
 void sendUsbPacket(uint32_t byteCount) {
     addItem(&stream.ring, controllerAddress(stream.packets + stream.ring.next * STREAM_PACKET_LIMIT), byteCount, ITEM_KIND(ItemStream) | ITEM_REPORTS | ITEM_IS_SOON);
@@ -381,6 +395,7 @@ void closeUsbDevice(UsbDevice *device) {
     Controller *controller = device->controller;
 #ifdef FAR_USB_LIMIT
     if (device == stream.device) stream.device = NULL;
+    if (device == stream.known) stream.known = NULL;
 #endif
     runCommand(controller, 0, ITEM_KIND(ItemDisableSlot) | device->slot << 24);
     controller->deviceTable[device->slot] = 0;

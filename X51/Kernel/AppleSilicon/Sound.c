@@ -405,13 +405,13 @@ static void playOnMonitor(int output) {
 // The loudspeakers of a display that has them as a USB device.
 static void playOnSpeaker(int output) {
     uint32_t stood = 0;
-    speakerIsWanted = isAwake = 1;
+    currentThread->keepsTime = speakerIsWanted = isAwake = 1;
     while (outputNow() == output && speakerIsThere && quietPieces <= QUIET_PIECES) {
         for (int32_t *piece; (piece = speakerTakes()); stood = 0) { fillPiece(piece); givePieceToSpeaker(); }
         sleepMilliseconds(4);
         if ((stood += 4) > LINK_MILLISECONDS) { kernelPrint("Sound: the display's loudspeakers take no samples\n"); speakerIsThere = 0; }
     }
-    speakerIsWanted = isAwake = 0;
+    currentThread->keepsTime = speakerIsWanted = isAwake = 0;
     if (quietPieces > QUIET_PIECES) isWanted = 0;
 }
 _Static_assert(SPEAKER_PIECE == 2 * PIECE_SAMPLES, "what fillPiece makes");

@@ -62,10 +62,13 @@ void lookAtUsbDevices(UsbDevice **devices); // by slot; often
 void openSpeaker(UsbDevice *device, const uint8_t *configuration, uint32_t length);    // if it has any
 void leaveSpeaker(const UsbDevice *device);
 void tendSpeaker(void);             // often
+void readySpeaker(void);            // opens and closes it as it is wanted; from the USB process's loop only
 #define STREAM_PACKET_LIMIT 1024u
 int startUsbStream(UsbDevice *device, uint32_t endpoint, uint32_t packetSize, uint32_t interval);     // the one there can be
 uint8_t *nextUsbPacket(void);       // NULL: enough are under way
 void sendUsbPacket(uint32_t byteCount);
+void stopUsbStream(void);           // startUsbStream begins it anew
+int usbStreamHasFailed(void);       // packets do not get there any more
 void hurryUsbStream(void);          // after some were sent
 int isFarUsbDevice(const UsbDevice *device);    // in a Thunderbolt device
 #endif

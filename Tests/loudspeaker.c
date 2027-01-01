@@ -30,6 +30,7 @@ static void closeHelper(void);
 void wakeSound(void);
 #define SPEAKER_PIECE 512u
 static volatile int speakerIsThere, speakerIsWanted;
+static struct { int keepsTime; } ownThread, *const currentThread = &ownThread;
 static int32_t speakerPiece[SPEAKER_PIECE];
 static uint32_t speakerRoom;
 static int32_t *speakerTakes(void);

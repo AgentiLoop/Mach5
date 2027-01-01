@@ -1,6 +1,6 @@
 // UsbSound.c on the Mac: what it makes of what an LG UltraFine 5K's loudspeakers say of themselves, what it asks of them, and
 // what they get.
-// clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined Tests/usb-sound.c -o /tmp/usb-sound && /tmp/usb-sound
+// clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -IX51/Kernel/RaspberryPi Tests/usb-sound.c -o /tmp/usb-sound && /tmp/usb-sound
 #include <assert.h>
 #include <math.h>
 #include <stdint.h>
@@ -15,12 +15,15 @@
 enum { SpeedFull = 1, SpeedLow = 2, SpeedHigh = 3 };
 typedef struct { uint32_t speed; int isFar; } UsbDevice;
 static int isFarUsbDevice(const UsbDevice *device) { return device->isFar; }
-static uint32_t wakes, settings, mutes, volumes, streams;
+static uint32_t wakes, settings, rests, stops, mutes, volumes, streams;
+static int fails, isStuck;          // the next openings; no packet gets there
+static void stopUsbStream(void) { stops++; isStuck = 0; }
+static int usbStreamHasFailed(void) { return isStuck; }
 static void wakeSound(void) { wakes++; }
 static int startUsbStream(UsbDevice *device, uint32_t endpoint, uint32_t packetSize, uint32_t interval) { (void)device; assert(endpoint == 14 && packetSize == 294 && interval == 3); streams++; return 0; }
 static int askUsbDevice(UsbDevice *device, uint32_t request, uint32_t value, uint32_t index, void *data, uint32_t byteCount) {
     (void)device;
-    if (request == 0x0B01) { assert(value == 1 && index == 2 && !byteCount); settings++; return 0; }
+    if (request == 0x0B01) { assert(value <= 1 && index == 2 && !byteCount); if (!value) { rests++; return 0; } if (fails) { fails--; return -5; } settings++; return 0; }
     assert(index == 0x200);             // unit 2 of interface 0
     if (request == 0x82A1) { *(int16_t *)data = -60 * 256; return 0; }
     if (request == 0x83A1) { *(int16_t *)data = 0; return 0; }
@@ -54,10 +57,13 @@ static double play(double hertz) {      // how far from that wave it is at most,
     for (int look = 0; look < 400; look++) {
         for (int32_t *piece; (piece = speakerTakes()); givePieceToSpeaker()) for (uint32_t index = 0; index < SPEAKER_PIECE; index++) piece[index] = (int32_t)lround(256 * 12000 * sin(2 * M_PI * hertz * sample++ / 44100));
         room = 8;
+        readySpeaker();
         tendSpeaker();
     }
     speakerIsWanted = 0;
+    readySpeaker();
     tendSpeaker();
+    assert(!isOpen);
     assert(heardCount > 150000);
     double real = 0, imaginary = 0, most = 0;       // where in the wave it began
     for (uint32_t index = 4800; index < 52800; index++) { real += heard[index] * sin(2 * M_PI * hertz * index / 48000); imaginary += heard[index] * cos(2 * M_PI * hertz * index / 48000); }
@@ -83,10 +89,18 @@ int main(void) {
     openSpeaker(&device, lg, sizeof lg); assert(!speakerIsThere && !streams);       // one in a socket of the computer's is not the display's
     assert(!speakerTakes());
     device.isFar = 1;
-    openSpeaker(&device, lg, sizeof lg); assert(speakerIsThere && streams == 1 && settings == 1 && mutes == 1 && volumes == 2 && wakes == 1);
+    openSpeaker(&device, lg, sizeof lg); assert(speakerIsThere && streams == 1 && settings == 1 && rests == 1 && stops == 1 && !isOpen && mutes == 1 && volumes == 2 && wakes == 1);
     static const struct { double hertz, most; } waves[] = { { 440, 2 }, { 1000, 2 }, { 3000, 30 }, { 8000, 1200 } };
     for (uint32_t index = 0; index < 4; index++) { double far = play(waves[index].hertz); printf("%.0f Hz: at most %.1f of 12000 off\n", waves[index].hertz, far); assert(far < waves[index].most); }
-    assert(hurries);
+    assert(hurries && settings == 5 && rests == 5 && streams == 5);      // opened for each, closed after it
+    speakerIsWanted = 1; readySpeaker(); readySpeaker(); assert(isOpen && settings == 6);
+    isStuck = 1; readySpeaker(); assert(isOpen && settings == 7 && rests == 6);     // begins anew
+    speakerIsWanted = 0; readySpeaker(); assert(!isOpen);
+    fails = 2; speakerIsWanted = 1; readySpeaker(); readySpeaker(); assert(!isOpen && speakerIsThere); readySpeaker(); assert(isOpen);
+    speakerIsWanted = 0; readySpeaker();
+    fails = 3; speakerIsWanted = 1; for (int look = 0; look < 3; look++) readySpeaker();
+    assert(!speakerIsThere && wakes == 2); speakerIsWanted = 0;          // the computer's own has it
+    openSpeaker(&device, lg, sizeof lg); assert(speakerIsThere && wakes == 3); wakes = 1;
     leaveSpeaker(&device); assert(!speakerIsThere && wakes == 2 && !speakerTakes()); tendSpeaker();
     openSpeaker(&device, lg, sizeof lg); assert(speakerIsThere);                     // plugged in again
     puts("right");
