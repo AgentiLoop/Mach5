@@ -255,6 +255,7 @@ typedef struct {
     int dockOpacity;            // of its shelf, 0 to 100; the icons are always solid
     int displays;               // what a second display shows: DisplaysMirrored, ...
     int mainDisplay;            // which has the dock and the menus if that is something else: 0 the first, 1 the second
+    int brightness;             // of a Thunderbolt display, 0 to 100; -1: as it has it itself
     int remembersDesktop;       // whether the windows of the last time come back
     int volume;                 // of every sound, 0 to 100
     int soundOutput;            // where sound comes out, if that is there: SoundAtComputer, ...

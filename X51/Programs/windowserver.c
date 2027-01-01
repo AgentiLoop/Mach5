@@ -287,6 +287,8 @@ static void prepareSounds(void) {
     loadBeep();
 }
 
+static void takeBrightness(void) { if (systemSettings.brightness >= 0) x51ControlDisplay(X51DisplaySetBrightness, (uintptr_t)systemSettings.brightness); }
+
 // As loud as the volume says, whose square is closer to what the ear makes of it.
 static void soundOut(enum SoundKind kind) {
     static uint8_t samples[sizeof sounds[0].bytes];
@@ -1676,12 +1678,13 @@ static int handleRequest(Client *client, struct WindowMessage *message) {
     if (message->kind == WindowIntroduce) { memcpy(client->name, message->text, sizeof client->name); tellAbout(client->name); return 0; }
     if (message->kind == WindowSettingsChanged) {
         uint8_t filled[WINDOW_LIMIT];
-        int backdropBefore = systemSettings.backdrop, beepBefore = systemSettings.beep, outputBefore = systemSettings.soundOutput, topBefore = noteFilled(filled);
+        int backdropBefore = systemSettings.backdrop, beepBefore = systemSettings.beep, outputBefore = systemSettings.soundOutput, brightnessBefore = systemSettings.brightness, topBefore = noteFilled(filled);
         loadSystemSettings();
         clearDock(topBefore, filled);
         if (systemSettings.backdrop != backdropBefore) prepareBackdrop();
         if (systemSettings.beep != beepBefore) loadBeep();
         if (systemSettings.soundOutput != outputBefore) takeSoundOutput();
+        if (systemSettings.brightness != brightnessBefore) takeBrightness();
         tellEveryone(message);
         return 0;
     }
@@ -2477,6 +2480,7 @@ static void prepareDisplay(void) {
     if (status == 0) status = loadFont(&boldFont, "/System/Fonts/MeridianBold");
     if (status < 0) stopWith("display", status);
     loadSystemSettings();
+    takeBrightness();
     DisplayChoice sizes[2] = { { (int)display.width, (int)display.height, 0 } };     // scale 0: of one kept without: the usual one
     for (int number = 0; number < 2; number++) {
         char size[32], *end;

@@ -24,6 +24,9 @@
 #define GRID_TOP 112
 #define SECOND_TOP 394          // below the sizes, where the window is higher if there is a second display
 #define SECOND_HEIGHT 72
+#define BRIGHTNESS_TOP (SECOND_TOP + 72)        // and higher still if that can be told how bright to be
+#define BRIGHTNESS_HEIGHT 36
+#define BRIGHTNESS_STEP 5
 #define APP_LIMIT 12
 #define REMEMBER_TOP 280
 #define VOLUME_TOP 60
@@ -43,7 +46,8 @@ static int hasRadio, hasBluetooth, hasOwnClock;     // without them there are no
 static Window *window;
 static Surface swatches[BACKDROP_COUNT];
 static Button *snapButtons[3], *orderButtons[3], *edgeButtons[4], *nameButtons[4], *widthButtons[4], *largeText, *movement, *remembering, *startSwitches[APP_LIMIT], *beepButtons[BEEP_COUNT];
-static int shownVolume, isSettingVolume, isSettingOpacity;
+static int shownVolume, isSettingVolume, isSettingOpacity, isSettingBrightness;
+static int shownBrightness = -1;        // of the Thunderbolt display; below 0: there is none that can be told
 // Which sounds there are: the name of the setting, its label, and what it is now.
 static const struct { const char *name, *label; const int *isOn; } soundKinds[] = {
     { "hasBeeps", "Beeps", &systemSettings.hasBeeps },
@@ -875,6 +879,9 @@ static void drawSettings(Window *shown) {
         if (!hasSecond) break;
         drawHeading(SECOND_TOP + 6, "Second display");
         drawHeading(SECOND_TOP + 42, "Main display");
+        if (shownBrightness < 0) break;
+        drawHeading(BRIGHTNESS_TOP + 6, "Brightness");
+        drawSlider(&shown->surface, BRIGHTNESS_TOP, shownBrightness, isSettingBrightness, "Darkest");
         break;
     case PageNetwork: drawNetwork(); break;
     case PageRadio: drawRadio(&shown->surface); break;
@@ -924,6 +931,13 @@ static void followPointer(Window *shown, enum WindowMessageKind kind, int x, int
     if (kind == WindowButtonDown && button == 0 && pageInSight() == PageTime) clickZone(x, y);
     if (kind == WindowButtonDown && button == 0 && pageInSight() == PageSound && isOnSlider(VOLUME_TOP, x, y)) isSettingVolume = 1;
     if (kind == WindowButtonDown && button == 0 && pageInSight() == PageWindows && isOnSlider(OPACITY_TOP, x, y)) isSettingOpacity = 1;
+    if (kind == WindowButtonDown && button == 0 && pageInSight() == PageScreen && hasSecond && shownBrightness >= 0 && isOnSlider(BRIGHTNESS_TOP, x, y)) isSettingBrightness = 1;
+    if (isSettingBrightness && kind != WindowPointerLeft) { // the display follows at once, in steps
+        int brightness = (sliderValue(x) + BRIGHTNESS_STEP / 2) / BRIGHTNESS_STEP * BRIGHTNESS_STEP;
+        if (kind == WindowButtonUp && button == 0) isSettingBrightness = 0;
+        if (brightness != shownBrightness) { shownBrightness = brightness; changeNumber("brightness", brightness); }
+        redrawWindow(shown);
+    }
     if (isSettingOpacity && kind != WindowPointerLeft) { // the dock follows at once, in steps
         int opacity = (sliderValue(x) + OPACITY_STEP / 2) / OPACITY_STEP * OPACITY_STEP;
         if (kind == WindowButtonUp && button == 0) isSettingOpacity = 0;
@@ -1038,9 +1052,12 @@ static void lookForSecond(void) {
     int isThere = x51ControlDisplay(X51DisplayHasSecond, 0) > 0;
     for (int index = 0; index < 3; index++) secondButtons[index]->page = isThere ? tabOf(PageScreen) : -1;
     for (int index = 0; index < 2; index++) mainButtons[index]->page = isThere ? tabOf(PageScreen) : -1;
-    if (isThere == hasSecond) return;
+    int brightness = x51ControlDisplay(X51DisplayGetBrightness, 0), couldBeTold = shownBrightness >= 0;
+    if (!isSettingBrightness || brightness < 0) shownBrightness = brightness;
+    if (brightness < 0) isSettingBrightness = 0;
+    if (isThere == hasSecond && couldBeTold == (brightness >= 0)) return;
     hasSecond = isThere;
-    resizeWindow(window, WINDOW_WIDTH, WINDOW_HEIGHT + (hasSecond ? SECOND_HEIGHT : 0));
+    resizeWindow(window, WINDOW_WIDTH, WINDOW_HEIGHT + (!hasSecond ? 0 : SECOND_HEIGHT + (brightness >= 0 ? BRIGHTNESS_HEIGHT : 0)));
 }
 // Only those that are there have a button, beside each other from the left.
 static void lookForOutputs(void) {

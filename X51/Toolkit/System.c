@@ -31,6 +31,7 @@ void loadSystemSettings(void) {
     systemSettings.dockOpacity = settingNumber("dockOpacity", 100, 0, 100);
     systemSettings.displays = settingNumber("displays", DisplaysSecondAtRight, DisplaysMirrored, DisplaysSecondAtLeft);
     systemSettings.mainDisplay = settingNumber("mainDisplay", 0, 0, 1);
+    systemSettings.brightness = settingNumber("brightness", -1, 0, 100);
     systemSettings.remembersDesktop = settingNumber("remembersDesktop", 1, 0, 1);
     systemSettings.volume = settingNumber("volume", 100, 0, 100);
     systemSettings.soundOutput = settingNumber("soundOutput", SoundAtThunderbolt, SoundAtComputer, SoundAtThunderbolt);      // without such a display the kernel takes the computer

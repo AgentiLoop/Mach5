@@ -70,6 +70,7 @@ int controlDisplay(uint32_t operation, UserAddress argument) {
 #ifdef APPLE_SILICON
     case X51DisplayHasSecond: return canShowWide();
     case X51DisplaySecondState: return secondMonitorState();
+    case X51DisplayGetBrightness: return readBrightness();
 #endif
     case X51DisplayGetSizes: return copyToUser(argument, &sizes, sizeof sizes);
     case X51DisplayWaitForFrame:
@@ -130,6 +131,7 @@ int controlDisplay(uint32_t operation, UserAddress argument) {
         return 0;
     }
 #ifdef APPLE_SILICON
+    case X51DisplaySetBrightness: return argument > 100 ? -X51ErrorInvalid : setBrightness((uint32_t)argument);
     case X51DisplayShowWide: {
         struct X51DisplayWide wide;
         status = copyFromUser(&wide, argument, sizeof wide);

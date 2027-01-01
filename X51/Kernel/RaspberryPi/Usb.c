@@ -151,6 +151,9 @@ static uint32_t openInterfaces(UsbDevice *device, const uint8_t *text, uint32_t 
                 status = openKeyboard(reader, part[6], part[7]);
                 if (status < 0 && reportsLength) status = openPad(reader, part[5], part[6], part[7], reportsLength);
                 if (status < 0 && reportsLength) status = openMouse(reader, part[6], part[7], reportsLength);
+#ifdef FAR_USB_LIMIT
+                if (status < 0 && reportsLength) status = openBrightness(reader);
+#endif
             }
             if (part[5] == CLASS_MAKERS_OWN) status = openPad(reader, part[5], part[6], part[7], 0);
             if (status == 0) waiting = reader;

@@ -66,6 +66,8 @@ void showPicture(uintptr_t address, uint32_t bytesPerRow, uint32_t sizeNumber); 
 #ifdef APPLE_SILICON
 int canShowWide(void);                       // there is a second monitor
 int secondMonitorState(void);                // X51SecondDisplay
+int readBrightness(void);                    // of a Thunderbolt display, 0 to 100, or an error: there is none that can be told
+int setBrightness(uint32_t percent);         // also of one that comes later. 0 or an error
 int showWidePicture(uintptr_t address, uint32_t bytesPerRow, const struct X51DisplayWide *wide);     // 0: it cannot; then what was shown stays
 struct X51DisplayInformation;
 int readMainPart(struct X51DisplayInformation *information, uint32_t *left, uint32_t *top);     // of a wide picture, and where in it that is. 0: none is shown

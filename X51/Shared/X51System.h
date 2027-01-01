@@ -246,7 +246,9 @@ enum X51DisplayOperation {
     X51DisplayFlipLayers = 11,      // X51DisplayLayers: like X51DisplayFlip, or with the one that is shown again, and parts of another share above it
     X51DisplayShowWide = 12,        // X51DisplayWide: like X51DisplayShow, but each of two monitors shows its own part. After X51DisplayShow both show the same
     X51DisplayHasSecond = 13,       // 1: there is a second monitor, and both can show parts of one picture
-    X51DisplaySecondState = 14      // X51SecondDisplay: of a monitor that takes a while to come on. An error: this computer has none like that
+    X51DisplaySecondState = 14,     // X51SecondDisplay: of a monitor that takes a while to come on. An error: this computer has none like that
+    X51DisplayGetBrightness = 15,   // of a Thunderbolt display, 0 to 100. An error: there is none that can be told
+    X51DisplaySetBrightness = 16    // 0 to 100, also of one that comes later
 };
 enum X51SecondDisplay { X51SecondIsNone = 0, X51SecondComes = 1, X51SecondShows = 2 };     // comes: it is on its way, or may be
 // Sizes are in pixels; `scale` is how many of them, 1 or 2, a point should have each way.

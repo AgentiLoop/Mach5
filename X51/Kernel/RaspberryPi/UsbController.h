@@ -71,6 +71,7 @@ void stopUsbStream(void);           // startUsbStream begins it anew
 int usbStreamHasFailed(void);       // packets do not get there any more
 void hurryUsbStream(void);          // after some were sent
 int isFarUsbDevice(const UsbDevice *device);    // in a Thunderbolt device
+int openBrightness(UsbReader *reader);      // Brightness.c: is this interface a Thunderbolt display's for that? As openMouse
 #endif
 
 static inline uint64_t controllerAddress(const volatile void *memory) { return physicalAddress((const void *)memory) + USB_MEMORY_OFFSET; }
