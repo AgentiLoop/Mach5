@@ -2496,6 +2496,10 @@ int main(void) {
         if (trial.isActive && (int)(x51Milliseconds() - trial.deadline) >= 0) { endTrial(); tellDisplay(); }
         considerScreens();
         int hidePointer = focused && isPresent(focused) && focused->client && focused->client->hidesPointer;
+        if (hidePointer && isWhole(focused)) {      // it has one display, and hides the pointer only there
+            Rectangle screen = screenOf(focused);
+            hidePointer = pointerX >= screen.x && pointerX < screen.x + screen.width;
+        }
         if (hidePointer != pointerIsHidden) { pointerIsHidden = hidePointer; setPointerImage(); }
         int hasNewPicture = !isEmpty(stale) || hasNewPage;
         showStale();
