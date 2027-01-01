@@ -33,7 +33,7 @@ void loadSystemSettings(void) {
     systemSettings.mainDisplay = settingNumber("mainDisplay", 0, 0, 1);
     systemSettings.remembersDesktop = settingNumber("remembersDesktop", 1, 0, 1);
     systemSettings.volume = settingNumber("volume", 100, 0, 100);
-    systemSettings.soundOutput = settingNumber("soundOutput", SoundAtComputer, SoundAtComputer, SoundAtThunderbolt);
+    systemSettings.soundOutput = settingNumber("soundOutput", SoundAtThunderbolt, SoundAtComputer, SoundAtThunderbolt);      // without such a display the kernel takes the computer
     systemSettings.beep = settingNumber("beep", 0, 0, BEEP_COUNT - 1);
     systemSettings.hasBeeps = settingNumber("hasBeeps", 1, 0, 1);
     systemSettings.hasLinkSounds = settingNumber("hasLinkSounds", 1, 0, 1);
