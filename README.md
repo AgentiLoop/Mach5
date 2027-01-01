@@ -29,6 +29,14 @@ X51's system code is C, with architecture-specific assembly for startup and proc
 
 <img width="1280" height="800" alt="image" src="https://github.com/user-attachments/assets/11d368dd-244f-49a8-a3fa-b679869dacde" />
 
+It can also be arranged like a NeXT: the dock at the right, menus torn off at the left, and windows joined in between.
+
+![StrataSphere on the first website, with Clock, Monitor and Terminal joined to it, torn-off menus at the left and the dock at the right](Site/x51/public/next-web.webp)
+
+![Files with its folders as columns, above the Editor, Monitor and Clock](Site/x51/public/next-files.webp)
+
+![Cube.c in the Editor, compiled in the Terminal and running in 3D](Site/x51/public/next-code.webp)
+
 ## Build and run
 
 Needs Swift 6 and LLVM 18 with `lld` (`brew install llvm@18`).
