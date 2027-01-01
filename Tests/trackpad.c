@@ -28,6 +28,10 @@ void addInputEvent(uint32_t kind, uint32_t code, uint32_t value) {
     if (kind == X51InputButtonDown) buttonsDown++;
     if (kind == X51InputButtonUp) buttonsUp++;
 }
+void readPointerRoom(int *width, int *height) { }
+void movePointerController(uint32_t *place, int x, int y, int wheel, uint32_t pressed) { }
+void nameController(UsbReader *reader, uint32_t place) { }
+void leaveController(uint32_t place) { }
 int askUsbDevice(UsbDevice *device, uint32_t request, uint32_t value, uint32_t index, void *data, uint32_t byteCount) {
     if (value == 0x2200) memcpy(data, description, byteCount);
     if (value == 0x0100) { memset(data, 0, byteCount); uint8_t *text = data; text[8] = 0xAC; text[9] = 5; text[10] = (uint8_t)model; text[11] = (uint8_t)(model >> 8); }
@@ -165,6 +169,33 @@ int main(void) {
     CHECK(!scrolls);
     touch2(0, 0, 8, 900, 8);
     CHECK(points == 1 && lines == 0);
+    touch(0, 0, NULL);
+
+    now += 200;
+    for (int thumbFirst = 0; thumbFirst < 2; thumbFirst++) {    // a thumb rests, and trembles, while a finger points
+        begin();
+        x = placeX; y = placeY;
+        if (thumbFirst) touch1(0, 0, -2000);
+        for (int step = 0; step <= 40; step++) touch2(0, step % 3, -2000 + step % 2, 900 - step * 10, step * 10);
+        CHECK(placeX < x - 30 && placeY < y - 30 && !scrolls);
+        x = placeX; y = placeY;
+        for (int step = 0; step < 50; step++) touch2(0, step % 3, -2000 + step % 2, 500, 400);      // the finger waits: so does the pointer
+        CHECK(placeX == x && placeY == y && !scrolls);
+        for (int step = 1; step <= 40; step++) {                // the thumb comes and goes
+            if (step % 2) touch(0, 1, (const int[][4]){ { 7, 500 + step * 10, 400 - step * 10, 2 } });
+            else touch2(0, 0, -2000, 500 + step * 10, 400 - step * 10);
+        }
+        CHECK(placeX > x + 40 && placeY > y + 40 && !scrolls);
+        x = placeX; y = placeY;
+        for (int step = 0; step <= 50; step++) touch2(0, 0, -2000 + step * 20, 900, step * 20);     // then both go: that scrolls
+        CHECK(points > 80);
+        touch(0, 0, NULL);
+        now += 200;
+    }
+    begin();                                                    // two rest beside it
+    x = placeX;
+    for (int step = 0; step <= 40; step++) touch(0, 3, (const int[][4]){ { 1, -900, -2000, 2 }, { 2, -500, -2000, 2 }, { 7, step * 10, 0, 2 } });
+    CHECK(placeX > x + 30 && !scrolls);
     touch(0, 0, NULL);
 
     refuses = 1;                                                // it stays a mouse

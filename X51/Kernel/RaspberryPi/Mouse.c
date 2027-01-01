@@ -27,11 +27,15 @@
 #define SCROLL_UNITS_PER_POINT 8    // constant travel, independent of how the trackpad divides its reports
 #define POINTS_PER_LINE 16
 #define REST_AFTER_SCROLLING 100u   // milliseconds: fingers do not leave together
+#define SCROLL_START 8              // steps of the trackpad: so far two fingers go together before they scroll,
+#define POINT_START 24              // one goes beside a resting thumb before it points,
+#define CHANGE_WAY 48               // and the farthest goes before it is asked again which of the two it is
 #define SIZE_WITHOUT_DISPLAY_X 1280
 #define SIZE_WITHOUT_DISPLAY_Y 800
 
 typedef struct { uint32_t bit, bitCount; int32_t smallest, largest; uint8_t report, isRelative; } Field;    // bitCount 0: there is none
-typedef struct { int number, x, y; } Finger;
+typedef struct { int number, x, y, startX, startY; } Finger;    // start: where it was when last asked what the fingers do
+typedef enum { FingersUndecided, FingersPoint, FingersScroll } FingerUse;
 typedef struct {
     Field x, y, wheel, buttons;
     int hasReportNumbers;
@@ -41,6 +45,8 @@ typedef struct {
     int hasFingers, isContinued;        // the next packet is the rest of a long report
     Finger fingers[FINGER_LIMIT];
     uint32_t fingerCount, scrollTime;
+    FingerUse use;
+    int leader;                               // the number of the finger that points
     int restX, restY;                         // less than a pointer point, in 256ths
     int restPoints, restLines;                // summed finger units, and points short of a line
 } Mouse;
@@ -153,32 +159,67 @@ static int pointsOf(int way, int pace, int *rest) {
     return points;
 }
 
-// One finger moves the pointer, also beside one that holds the button; two scroll, and the page goes with them.
+static void startFingers(Mouse *mouse) {
+    for (uint32_t index = 0; index < mouse->fingerCount; index++) {
+        mouse->fingers[index].startX = mouse->fingers[index].x;
+        mouse->fingers[index].startY = mouse->fingers[index].y;
+    }
+}
+
+// Fingers that go together scroll; one that goes while the others rest points.
+static void decideUse(Mouse *mouse) {
+    int farthest = 0, second = 0, number = 0;
+    for (uint32_t index = 0; index < mouse->fingerCount; index++) {
+        const Finger *finger = &mouse->fingers[index];
+        int way = sizeOf(finger->x - finger->startX) + sizeOf(finger->y - finger->startY);
+        if (way > farthest) { second = farthest; farthest = way; number = finger->number; }
+        else if (way > second) second = way;
+    }
+    int isTogether = second * 2 >= farthest;
+    if (farthest < (mouse->use != FingersUndecided ? CHANGE_WAY : isTogether ? SCROLL_START : POINT_START)) return;
+    mouse->use = isTogether ? FingersScroll : FingersPoint;
+    mouse->leader = number;
+    startFingers(mouse);
+}
+
+// One finger moves the pointer, also beside a thumb that rests or holds the button; two scroll, and the page goes with them.
 static void takeFingers(Mouse *mouse, const uint8_t *report, uint32_t byteCount, int *x, int *y, int scale) {
     Finger fingers[FINGER_LIMIT];
     uint32_t count = 0, known = 0;
-    int wayX = 0, wayY = 0, sumY = 0;
+    int wayX = 0, wayY = 0, leaderX = 0, leaderY = 0, sumY = 0, hasLeader = 0, isPressed = report[1] & 1;
     for (const uint8_t *next = report + FINGERS_START; next + FINGER_BYTES <= report + byteCount && count < FINGER_LIMIT; next += FINGER_BYTES) {
         uint32_t places = next[0] | (uint32_t)next[1] << 8 | (uint32_t)next[2] << 16 | (uint32_t)next[3] << 24;
         if (places >> 30 != 2) continue;            // it is only coming or going
-        Finger finger = { next[8] & 15, signedBits(places, 0, 13), -signedBits(places, 13, 13) };       // up is more there
+        Finger finger = { next[8] & 15, signedBits(places, 0, 13), -signedBits(places, 13, 13), 0, 0 };     // up is more there
         for (uint32_t index = 0; index < mouse->fingerCount; index++) {
-            if (mouse->fingers[index].number != finger.number) continue;
-            int x = finger.x - mouse->fingers[index].x, y = finger.y - mouse->fingers[index].y;
+            const Finger *before = &mouse->fingers[index];
+            if (before->number != finger.number) continue;
+            int x = finger.x - before->x, y = finger.y - before->y;
+            finger.startX = before->startX;
+            finger.startY = before->startY;
             if (sizeOf(x) + sizeOf(y) > sizeOf(wayX) + sizeOf(wayY)) { wayX = x; wayY = y; }
+            if (finger.number == mouse->leader) { leaderX = x; leaderY = y; hasLeader = 1; }
             sumY += y;
             known++;
         }
         fingers[count++] = finger;
     }
+    int hasChanged = known != count || count != mouse->fingerCount;
     memcpy(mouse->fingers, fingers, count * sizeof *fingers);
     mouse->fingerCount = count;
     if (count == 0) mouse->restX = mouse->restY = mouse->restPoints = mouse->restLines = 0;
-    if (known != count || count == 0) return;       // one has just come
+    if (hasChanged) {       // a thumb that comes or goes does not stop the finger that points
+        if (mouse->use != FingersPoint || !hasLeader) mouse->use = FingersUndecided;
+        startFingers(mouse);
+    }
+    if (count == 0 || (known != count && mouse->use != FingersPoint)) return;      // one has just come
+    decideUse(mouse);
 
-    if (count == 2 && !(report[1] & 1)) {
+    if (mouse->use == FingersPoint) mouse->restPoints = mouse->restLines = 0;
+    else if (count == 2 && !isPressed) {
         // Keep the sum until division, so a half-unit average is not lost on each report.
         mouse->restPoints -= sumY;
+        if (mouse->use == FingersUndecided) return;
         int points = mouse->restPoints / (2 * SCROLL_UNITS_PER_POINT);
         mouse->restPoints -= points * (2 * SCROLL_UNITS_PER_POINT);
         mouse->scrollTime = uptimeMilliseconds();
@@ -188,8 +229,9 @@ static void takeFingers(Mouse *mouse, const uint8_t *report, uint32_t byteCount,
         mouse->restLines -= lines * POINTS_PER_LINE;
         addInputEvent(X51InputScrolled, (uint32_t)points & 0xFFFF, (uint32_t)lines);
         return;
-    }
-    if (count > 2 || (mouse->scrollTime && uptimeMilliseconds() - mouse->scrollTime < REST_AFTER_SCROLLING)) return;
+    } else if (count > 2) return;
+    if (mouse->scrollTime && uptimeMilliseconds() - mouse->scrollTime < REST_AFTER_SCROLLING) return;
+    if (mouse->use == FingersPoint && hasLeader && !isPressed) { wayX = leaderX; wayY = leaderY; }     // not the thumb's trembling
     int pace = sizeOf(wayX) > sizeOf(wayY) ? sizeOf(wayX) : sizeOf(wayY);
     *x += pointsOf(wayX, pace, &mouse->restX) * scale;
     *y += pointsOf(wayY, pace, &mouse->restY) * scale;
