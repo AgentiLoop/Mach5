@@ -54,6 +54,8 @@ static uint32_t readRegister(uint64_t address) {
 }
 
 static int hasRestarted;
+static uint32_t watchdogLimit;
+static uint64_t watchdogEnd;            // when it bites; 0: it rests
 static void writeRegister(uint64_t address, uint32_t value) {
     if (address == 0x235200020) { putchar((int)value); fflush(stdout); if (value != '\r' && saidLength < sizeof said - 1) said[saidLength++] = (char)value; return; }
     if (address == 0x235200004) { uartControl = value; return; }
@@ -63,7 +65,11 @@ static void writeRegister(uint64_t address, uint32_t value) {
     if (address >= 0x23B104100 && address < 0x23B104180) { held[(address - 0x23B104100) / 4] |= value; return; }
     if (address >= 0x23B104180 && address < 0x23B104200) { held[(address - 0x23B104180) / 4] &= ~value; return; }
     if (address >= 0x23B100000 && address < 0x23B108000) return;
-    if (address >= 0x23D2B0000 && address < 0x23D2B4000) { if (address == 0x23D2B001C && value == 4) hasRestarted = 1; return; }
+    if (address >= 0x23D2B0000 && address < 0x23D2B4000) { // it counts to its limit, 24 million a second, as the Mac's time does
+        if (address == 0x23D2B0014) watchdogLimit = value;
+        if (address == 0x23D2B001C) watchdogEnd = value == 4 ? mach_absolute_time() + watchdogLimit : 0;
+        return;
+    }
     fprintf(stderr, "m1: nothing to write at %llx\n", address);
     exit(3);
 }
@@ -183,6 +189,7 @@ int main(int count, char **arguments) {
     uint64_t limit = mach_absolute_time() + (uint64_t)seconds * 1000000000ull * base.denom / base.numer;
     int result = until ? 1 : 0;
     while (mach_absolute_time() < limit && !hasRestarted) {
+        if (watchdogEnd && mach_absolute_time() >= watchdogEnd) { hasRestarted = 1; break; }
         said[saidLength] = 0;
         if (!isTyping && (!*after || strstr(said, after))) isTyping = 1;
         if (until && strstr(said, until)) { result = 0; break; }

@@ -87,6 +87,14 @@ imageStart:
     b       start
     .balign 8
     .ascii  "X51 for the Apple M1"
+    .org    START_FLAGS
+    .globl  startFlags
+startFlags:
+    .quad   0
+    .globl  slowPlace
+slowPlace:
+    .quad   0
+    .quad   0                   // START_SLOW_MAILBOX
     .org    2048
     b       start
 
@@ -95,9 +103,11 @@ start:
     mov     x20, x0
     adr     x21, imageStart     // where it is
     showSquare 1
+    ldr     x1, [x21, #START_FLAGS]
+    tbnz    x1, #1, 1f          // a trial: it is to start again if this does not get far
     ldr     x0, =WATCHDOG_ADDRESS
     str     wzr, [x0, #0x1C]    // or the Mac would start again after a while
-    ldr     x0, =WATCHDOG_2_CONTROL
+1:  ldr     x0, =WATCHDOG_2_CONTROL
     str     wzr, [x0]
 
     // Is there room at the kernel's place? If not one square is all there is.
@@ -158,7 +168,12 @@ moved:
     add     x0, x0, x21
     ldr     x1, =PHYSICAL(volumeAddress)
     str     x0, [x1]
-    dsb     sy
+    ldr     x1, =PHYSICAL(slowPlace)
+    ldr     x24, [x1]
+    cbnz    x24, 4f             // another kernel was here before, and it waits there
+    add     x24, x21, #START_SLOW_MAILBOX
+    str     x24, [x1]
+4:  dsb     sy
     showSquare 2
     mrs     x0, CurrentEL       // iBoot starts whom it starts in level 2
     cmp     x0, #(2 << 2)
@@ -168,6 +183,8 @@ moved:
 
     // iBoot starts a Mac on one of its slow processors. The first fast one goes on from here, and this one sleeps. If the
     // other does not come within a second, or somebody else has settled where it begins, X51 stays here.
+    mrs     x0, mpidr_el1
+    tbnz    x0, #8, chosen      // this is a fast one
     ldr     x1, =FAST_START_ADDRESS
     ldr     x2, =PHYSICAL(fastStart)
     str     x2, [x1]
@@ -187,7 +204,7 @@ moved:
     mrs     x3, cntfrq_el0
     add     x3, x3, x2
 5:  ldr     w0, [x1]
-    cbnz    w0, sleep
+    cbnz    w0, leave
     isb
     mrs     x2, cntvct_el0
     cmp     x2, x3
@@ -195,6 +212,10 @@ moved:
     mov     w0, #1
     str     w0, [x1, #4]        // slowGoesOn
     dsb     sy
+    b       chosen
+leave:                          // it sleeps in the image as it was loaded: another kernel may come to this place
+    add     x0, x21, #(sleep - imageStart)
+    br      x0
 
 chosen:
     mov     x19, #0             // X51's own number for it
@@ -238,6 +259,8 @@ prepared:
     ldr     x0, =0x30D00800     // translation and caches off
     msr     LEVEL1_SYSTEM_CONTROL, x0
     msr     LEVEL1_COUNTER_CONTROL, xzr
+    ldr     x0, =PHYSICAL(level2Vectors)        // handOver comes back to this level
+    msr     vbar_el2, x0
     mov     x0, #0x3C5          // exception level 1, its own stack, no interrupts
     msr     spsr_el2, x0
     adr     x0, level1
@@ -271,7 +294,7 @@ level1:
     csel    x0, x0, x1, eq
     br      x0
 
-sleep:
+sleep:                          // x24: where it is told to go on. Nothing here may depend on where this is
     mrs     x0, CurrentEL
     cmp     x0, #(2 << 2)
     b.ne    6f
@@ -280,12 +303,61 @@ sleep:
     orr     x0, x0, #(2 << 24)
     msr     SLEEP_SETTINGS, x0
     isb
-6:  ldr     x1, =PHYSICAL(slowIsWanted)     // once the kernel runs it can use this one, too
-    ldr     w0, [x1]
-    cbnz    w0, otherStart
+6:  ldr     x0, [x24]           // once the kernel runs it can use this one, too
+    cbnz    x0, 7f
     wfe
     b       6b
+7:  br      x0
     .ltorg
+
+    // Another kernel in this one's place: x0 its image, x1 the boot arguments. As iBoot would start it, or as a hypervisor.
+    .globl  handOver
+handOver:
+    msr     daifset, #15
+    msr     cntv_ctl_el0, xzr
+    mov     x16, x0
+    mov     x20, x1
+    ldr     x2, =PHYSICAL(kernelLevel1)         // every address leads to itself again
+    msr     ttbr0_el1, x2
+    ldr     x2, =TRANSLATION_CONTROL
+    msr     tcr_el1, x2
+    isb
+    tlbi    vmalle1
+    dsb     sy
+    isb
+    ldr     x2, =PHYSICAL(1f)
+    br      x2
+1:  ldr     x2, =0x30D00800     // translation and caches off
+    msr     sctlr_el1, x2
+    isb
+    ic      iallu
+    tlbi    vmalle1
+    dsb     sy
+    isb
+    mov     x0, x20
+    ldr     x1, =PHYSICAL(isGuest)
+    ldr     w1, [x1]
+    cbnz    w1, 2f
+    hvc     #0                  // and on in level 2, below
+2:  br      x16
+    .ltorg
+
+    .balign 2048
+level2Vectors:
+    .rept   8
+    b       .
+    .balign 128
+    .endr
+    msr     vbar_el2, xzr       // as it was: this place is the other's now
+    ic      iallu
+    dsb     sy
+    isb
+    br      x16
+    .balign 128
+    .rept   7
+    b       .
+    .balign 128
+    .endr
 
     .balign 4096                // it can only begin at a page
 fastStart:
@@ -295,6 +367,8 @@ fastStart:
     b.ne    7f                  // under a hypervisor, which has done this
     prepareFast
 7:  ldr     x20, =PHYSICAL(bootArguments)
+    ldr     x1, =PHYSICAL(slowPlace)
+    ldr     x24, [x1]
     ldr     x1, =PHYSICAL(fastIsHere)
     ldr     w0, [x1, #4]
     cbnz    w0, sleep           // too late
@@ -342,10 +416,6 @@ fastIsHere:
     .space  4
 slowGoesOn:                     // right behind it
     .space  4
-    .globl  slowIsWanted
-    .balign 64
-slowIsWanted:                   // alone in its piece of the cache: it is read without one
-    .space  64
     .globl  isGuest
 isGuest:                        // a hypervisor is below: m1n1's
     .space  4

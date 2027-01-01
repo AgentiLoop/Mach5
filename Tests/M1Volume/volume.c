@@ -12,7 +12,9 @@
 #define BLOCKS 61279344u
 #define FREE_FIRST 30658822u
 #define FREE_LAST 59968629u
-uint64_t volumeAddress;
+uint64_t volumeAddress, startFlags;
+// Another kernel begins: that ends the process, with which one it is, and 10 more for a trial.
+void startOtherKernel(uint8_t *image, uint32_t byteCount, int isTrial) { _exit(byteCount == 0x4004 ? 40 + image[64] + 10 * isTrial : 99); }
 __typeof__(bootArguments) bootArguments;
 static uint8_t *drive;
 static uint32_t allowedFirst, allowedCount, writesLeft = ~0u, seed = 1, outside, clockSeconds, wasSaid;
@@ -98,6 +100,22 @@ static int readText(const char *directory, const char *name, char *text) {
     if (status == 0) status = strataLookup(volume, 0, node, name, (uint32_t)strlen(name), &node);
     return status < 0 ? status : strataRead(volume, 0, node, 0, text, 199);
 }
+static int rename_(const char *from, const char *to) { uint32_t freed; return strataRename(volume, STRATA_ROOT_NODE, from, (uint32_t)strlen(from), STRATA_ROOT_NODE, to, (uint32_t)strlen(to), &freed); }
+static void change(const char *from, const char *to, int isTried) {      // as ./update.sh and Files.c do
+    imageMemory(NULL);
+    CHECK(prepareStorage() == 0 && strataMount(&storageDevice, 4096, &volume) == 0);
+    if (from) CHECK(rename_(from, to) == 0);
+    CHECK(strataUnmount(volume) == 0);
+    if (isTried) CHECK(prepareTrial() == 0);
+}
+static void spoil(void) {
+    uint32_t node;
+    imageMemory(NULL);
+    CHECK(prepareStorage() == 0 && strataMount(&storageDevice, 4096, &volume) == 0);
+    CHECK(strataLookup(volume, 0, STRATA_ROOT_NODE, "System", 6, &node) == 0 && strataLookup(volume, 0, node, "Kernel.m1", 9, &node) == 0);
+    CHECK(strataWrite(volume, node, 5000, "x", 1) == 1 && strataUnmount(volume) == 0);
+}
+static void starter(void) { startFlags = START_IS_STARTER; imageMemory(NULL); CHECK(prepareStorage() == 0 && driveStart); }
 // What a start is to find. where: 1 on the drive, 0 in memory. version: of the system. note: what /Home/note has; "" none.
 static void begin(const char *image, int where, const char *version, const char *note, const char *newNote) {
     imageMemory(image);
@@ -154,6 +172,24 @@ int main(int count, char **arguments) {
     WHOLE(begin(one, 1, "1", "kept", ""));
     WHOLE(begin(two, 1, "2", "kept", ""));                  // another system, the same /Home
     WHOLE(begin(one, 1, "1", "kept", ""));
+
+    // The kernel iBoot starts goes over to the one on the drive.
+    #define STARTS(wanted) do { START(starter()); CHECK(result == (wanted)); } while (0)
+    STARTS(41);
+    WHOLE(change(NULL, NULL, 1));                           // a trial with nothing to try is a usual start, and only once
+    STARTS(41); STARTS(41);
+    WHOLE(begin(two, 1, "2", "kept", ""));
+    STARTS(42);
+    WHOLE(change("System", "System.next", 1));
+    STARTS(52);                                             // the trial
+    STARTS(0);                                              // once; and there is no other, so this kernel does
+    WHOLE(change("System.next", "System.before", 0));       // nobody kept it: the one before
+    STARTS(42);
+    WHOLE(change("System.before", "System", 0));
+    STARTS(42);
+    WHOLE(spoil()); STARTS(0);                              // a damaged one is not started
+    WHOLE(begin(one, 1, "1", "kept", ""));
+    STARTS(41);
 
     drive[4096 + 60] ^= 1;                                  // a list with a wrong sum
     WHOLE(begin(one, 0, "1", "", ""));

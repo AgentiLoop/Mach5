@@ -63,6 +63,7 @@ void handleDeviceInterrupt(void) {
     __asm__ volatile("mrs %0, cntv_ctl_el0" : "=r"(timer));
     if ((timer & 7) == TIMER_IS_DUE) {
         handleTimerInterrupt();
+        if (processorNumber() == 0) tendTrial();
         // m1n1's hypervisor goes on saying that the time has come until it looks again, by its own clock or when it is asked for something, as this register.
         if (isGuest) __asm__ volatile("mrs %0, s3_5_c15_c1_1" : "=r"(timer));
     }

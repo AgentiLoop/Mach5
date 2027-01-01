@@ -22,6 +22,8 @@ if [[ ${1:-} != kernel ]]; then
             (( $#files )) && cp -L $files[-1] $root/System/Firmware/atlantisb-bluetooth-$letter.$kind || echo "without Bluetooth: no $kind for $maker" >&2
         done
     done
+    # And the kernel itself, which the one iBoot starts goes over to (Volume.c), with its sum behind it.
+    python3 -c "import sys,zlib; k=open(sys.argv[1],'rb').read(); k+=bytes(-len(k)%4); open(sys.argv[2],'wb').write(k+zlib.crc32(k).to_bytes(4,'little'))" $build/Kernel.img $root/System/Kernel.m1
     .build/release/Mach5 create-volume --from $root --image $build/Volume.img ${=X51_VOLUME_SIZE:---fit} > /dev/null
     python3 - $image.new $build/Volume.img <<'END'
 import os, shutil, struct, sys

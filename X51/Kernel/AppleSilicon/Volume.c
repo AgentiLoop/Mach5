@@ -5,7 +5,8 @@
 // says how far it goes. Every start holds that against the drive's list of partitions, and X51 writes nowhere else. If the
 // mark is there, the volume behind it is X51's: made at the first start, and given each new image's system, while /Home and all
 // else stays. Without it, or if anything is wrong, the image's volume in memory is used, and nothing written to it stays.
-// A kernel that came without a volume, as iBoot starts it by itself (./m1boot.sh), takes the one on the drive as it is.
+// A kernel that came without a volume takes the one on the drive as it is. The one iBoot starts by itself (./m1boot.sh) only
+// looks there for /System/Kernel.m1, and that one is the kernel from then on: so an update replaces it with the system.
 #include "Peripherals.h"
 
 // MARK: - In memory
@@ -323,15 +324,85 @@ static int bringSystem(void) {
     return status < 0 ? status : 0;
 }
 
+// MARK: - The kernel of the system on the drive
+
+#define KERNEL_NAME             "Kernel.m1"     // ./m1.sh: the image, and the sum of it in the last four bytes
+#define KERNEL_ROOM             (32u << 20)     // it is read to the end of so much, since it then goes to this one's place
+#define MOST_KERNEL_BYTES       (16u << 20)
+#define TRY_BLOCK               2u              // behind the marks: the next start is a trial, of /System.next
+#define TRY_MARK                "X51 tries it once"
+
+static int writeTry(int isWanted) {
+    uint8_t *block = kernelAllocate(STRATA_BLOCK_SIZE);
+    if (!block) return -X51ErrorOutOfMemory;
+    if (isWanted) memcpy(block, TRY_MARK, sizeof TRY_MARK);
+    int status = writeDrive(room.first + TRY_BLOCK, 1, block);
+    kernelRelease(block, STRATA_BLOCK_SIZE);
+    return status < 0 ? status : flushDrive();
+}
+static int takeTry(void) {                      // it is gone before anything is tried
+    uint8_t *block = kernelAllocate(STRATA_BLOCK_SIZE);
+    int isWanted = block && readDrive(room.first + TRY_BLOCK, 1, block) >= 0 && memcmp(block, TRY_MARK, sizeof TRY_MARK) == 0;
+    if (block) kernelRelease(block, STRATA_BLOCK_SIZE);
+    return isWanted && writeTry(0) >= 0;
+}
+int prepareTrial(void) { return driveStart ? writeTry(1) : -X51ErrorNotSupported; }
+
+static uint8_t *readKernel(StrataVolume *from, const char *folder, uint8_t *end, uint32_t *byteCount) {
+    StrataNodeInformation information;
+    uint32_t node, sum;
+    if (strataLookup(from, 0, STRATA_ROOT_NODE, folder, (uint32_t)strlen(folder), &node) < 0 || strataLookup(from, 0, node, KERNEL_NAME, sizeof KERNEL_NAME - 1, &node) < 0) return NULL;
+    if (strataNodeInformation(from, 0, node, &information) < 0 || information.size < VOLUME_ALIGNMENT || information.size > MOST_KERNEL_BYTES) return NULL;
+    uint32_t size = information.size;
+    uint8_t *image = end - ((size + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1));
+    for (uint32_t offset = 0; offset < size;) {
+        int status = strataRead(from, 0, node, offset, image + offset, size - offset < COPY_BYTES ? size - offset : COPY_BYTES);
+        if (status <= 0) return NULL;
+        offset += (uint32_t)status;
+    }
+    memcpy(&sum, image + size - sizeof sum, sizeof sum);
+    if (memcmp(image + 8, "X51 for the Apple M1", 20) != 0 || sumOf(image, size - sizeof sum) != sum) { kernelPrint("Drive: the kernel in /%s is damaged\n", folder); return NULL; }
+    *byteCount = size;
+    return image;
+}
+
+static void useRoom(void) {
+    letDriveBeWritten(room.first, room.count);
+    driveStart = room.first + ROOM_ALIGNMENT;
+    storageDevice.blockCount = room.count - ROOM_ALIGNMENT < MOST_VOLUME_BLOCKS ? room.count - ROOM_ALIGNMENT : MOST_VOLUME_BLOCKS;
+}
+
+// Comes back if there is none that can be started. This one has to do then.
+static void startKernelOfDrive(void) {
+    StrataVolume *from;
+    uint32_t byteCount, node;
+    if (!driveIsReady() || readList() < 0 || !findRoom() || !mark.build[0]) return;
+    useRoom();
+    int isTrial = takeTry();
+    uint8_t *memory = allocateProgramPageRow(KERNEL_ROOM / PAGE_SIZE), *image = NULL;
+    if (memory && strataMount(&storageDevice, 1024, &from) == 0) {
+        if (isTrial) image = readKernel(from, "System.next", memory + KERNEL_ROOM, &byteCount);
+        if (!image) {
+            isTrial = 0;                        // a trial nobody kept has left the one before it there
+            image = readKernel(from, strataLookup(from, 0, STRATA_ROOT_NODE, "System.before", 13, &node) == 0 ? "System.before" : "System", memory + KERNEL_ROOM, &byteCount);
+        }
+        strataUnmount(from);
+    }
+    if (image) {
+        kernelPrint(isTrial ? "Drive: its new kernel is tried\n" : "Drive: its kernel goes on\n");
+        startOtherKernel(image, byteCount, isTrial);
+    }
+    driveStart = 0;
+    kernelPrint("Drive: there is no kernel to start\n");
+}
+
 static int useDrive(void) {
     if (!driveIsReady()) return 0;
     int status = readList();
     if (status < 0) { kernelPrint("Drive: its list of partitions is not one X51 knows: error %d\n", -status); return 0; }
     if (!findRoom()) return 0;
     if (!imageBytes && !mark.build[0]) { kernelPrint("Drive: X51 has room there, but no volume yet.\n"); return 0; }
-    letDriveBeWritten(room.first, room.count);
-    driveStart = room.first + ROOM_ALIGNMENT;
-    storageDevice.blockCount = room.count - ROOM_ALIGNMENT < MOST_VOLUME_BLOCKS ? room.count - ROOM_ALIGNMENT : MOST_VOLUME_BLOCKS;
+    useRoom();
     status = imageBytes ? bringSystem() : 0;
     if (status < 0) { kernelPrint("Drive: its volume cannot be used: error %d\n", -status); return 0; }
     kernelPrint("The volume is on the drive, %u MB.\n", (unsigned)(storageDevice.blockCount / 256));
@@ -347,7 +418,9 @@ int prepareStorage(void) {
         imageBlocks = (uint32_t)(head[1] / STRATA_BLOCK_SIZE);
     }
     int hasTree = openDeviceTree();
-    if (hasTree) { startSockets(); startDrive(); }      // a display behind Thunderbolt takes longest
+    int isStarter = hasTree && !imageBytes && startFlags & START_IS_STARTER;
+    if (isStarter) { startDrive(); startKernelOfDrive(); startSockets(); }
+    else if (hasTree) { startSockets(); startDrive(); }      // a display behind Thunderbolt takes longest
     startUsb();
     if (hasTree) { startEthernet(); startGpu(); startSound(); startFirstMonitor(); prepareNetwork(); }
     if (hasTree && useDrive()) return 0;

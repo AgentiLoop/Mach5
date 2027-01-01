@@ -11,6 +11,7 @@ address=$(ipconfig getifaddr en0 || ipconfig getifaddr en1) || { echo "This Mac 
 make -C X51 -j8 PROCESSOR=Arm64 BOARD=AppleM1 kernel > /dev/null
 rm -rf $folder; mkdir -p $folder
 cp $build/Kernel.img $folder/x51.bin
+printf '\001' | dd of=$folder/x51.bin bs=1 seek=32 conv=notrunc 2> /dev/null     # AppleM1.h START_IS_STARTER: it goes over to the drive's kernel, which updates replace
 [[ -f $back ]] && cp $back $folder/m1n1.bin || echo "without a way back: there is no $back" >&2
 (cd $folder && for file in *.bin; do echo "$file $(cksum < $file)"; done) > $folder/sums
 sed "s|@FROM@|http://$address:$port|" > $folder/install.sh <<'END'

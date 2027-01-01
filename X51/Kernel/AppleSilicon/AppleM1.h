@@ -60,6 +60,13 @@
 #define VOLUME_ALIGNMENT    0x4000
 #define VOLUME_MARK         0x656D756C6F563135  // "51Volume"
 
+// What the image's head has at these bytes, for whoever starts it.
+#define START_FLAGS         32
+#define START_SLOW_PLACE    40                  // where the slow processor the Mac began on waits to be told where to go; 0: nowhere yet
+#define START_SLOW_MAILBOX  48                  // it waits for this one, in the image iBoot has loaded
+#define START_IS_STARTER    1                   // ./m1boot.sh: it starts the kernel of the system on the drive, if there is one
+#define START_IS_TRIAL      2                   // a kernel nobody has kept yet; the watchdog runs
+
 #ifndef __ASSEMBLER__
 #include <stdint.h>
 typedef struct {
@@ -73,7 +80,8 @@ typedef struct {
 _Static_assert(sizeof(BootArguments) == BOOT_BYTES, "iBoot's layout");
 extern BootArguments bootArguments;     // Start.S
 extern int isGuest;                     // the same: a hypervisor runs this
-extern uint32_t slowIsWanted;           // the same: the slow processor the Mac began on waits for this
+extern uint64_t startFlags, slowPlace;  // the same
+void handOver(uint64_t image, uint64_t arguments) __attribute__((noreturn));       // the same: another kernel begins. Physical addresses
 extern uint64_t volumeAddress;          // where one would be behind the image
 
 // MemorySize.c
@@ -115,6 +123,7 @@ uint32_t readBluetoothHead(uint32_t offset);
 int giveRadioPower(void);               // 0: it does not. Sleeps
 
 // Board.c
+void startOtherKernel(uint8_t *image, uint32_t byteCount, int isTrial);      // in this one's place. The page before it is free, too
 int readRadioOwnAddress(uint8_t address[6]);    // 0: this Mac has no Wi-Fi
 void prepareNetwork(void);
 

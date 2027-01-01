@@ -44,8 +44,9 @@ void startOtherProcessors(int isAsked) {
         uint32_t nth = isSlow ? number - FAST_PROCESSORS : number;       // among its like
         if (isSlow && nth == 0) { // the Mac began on it, and it sleeps in Start.S, without a cache
             writeDevice(PROCESSORS_ADDRESS + 4, 1);
-            slowIsWanted = 1;
-            __asm__ volatile("dc civac, %0; dsb sy; sev" :: "r"(&slowIsWanted) : "memory");
+            volatile uint64_t *mailbox = kernelAddress(slowPlace);
+            *mailbox = start;
+            __asm__ volatile("dc civac, %0; dsb sy; sev" :: "r"(mailbox) : "memory");
             continue;
         }
         volatile uint64_t *place = kernelAddress((isSlow ? SLOW_START_ADDRESS : FAST_START_ADDRESS) + nth * FAST_START_STEP);
@@ -189,6 +190,54 @@ void endPanic(void) { stayStopped(); }      // the display is all there is to re
 void *memoryOverRestart(uint32_t byteCount) { (void)byteCount; return NULL; }
 void settleMemoryOverRestart(uint32_t byteCount) { (void)byteCount; }
 
+// MARK: - Another kernel, and a start on trial: the watchdog and the time end one that nobody keeps, and the next start is a usual one
+
+#define TRIAL_SECONDS           180u
+#define WATCHDOG_SECONDS        16u
+static int isTrial;
+static uint64_t trialEnd;
+
+static void feedWatchdog(void) {
+    writeDevice(WATCHDOG_LIMIT, WATCHDOG_SECONDS * (uint32_t)timeBaseFrequency());
+    writeDevice(WATCHDOG_COUNT, 0);
+    writeDevice(WATCHDOG_CONTROL, CONTROL_RESTARTS);
+}
+void tendTrial(void) {
+    static uint64_t fedAt;
+    if (!isTrial) return;
+    uint64_t now = readTimeBase();
+    if (now >= trialEnd || now - fedAt < timeBaseFrequency()) return;       // from its end on nobody feeds it
+    fedAt = now;
+    feedWatchdog();
+}
+int isTrialStart(uint32_t *secondsLeft) {
+    uint64_t now = readTimeBase();
+    *secondsLeft = isTrial && now < trialEnd ? (uint32_t)((trialEnd - now) / timeBaseFrequency()) : 0;
+    return isTrial;
+}
+void keepTrial(void) {
+    isTrial = 0;
+    writeDevice(WATCHDOG_CONTROL, 0);
+}
+void beginTrial(void) {
+    trialEnd = readTimeBase() + (uint64_t)TRIAL_SECONDS * timeBaseFrequency();
+    isTrial = 1;
+    feedWatchdog();
+}
+
+void startOtherKernel(uint8_t *image, uint32_t byteCount, int isOnTrial) {
+    uint8_t *arguments = image - PAGE_SIZE;
+    uint64_t flags = isOnTrial ? START_IS_TRIAL : 0;
+    memcpy(image + START_FLAGS, &flags, sizeof flags);
+    memcpy(image + START_SLOW_PLACE, &slowPlace, sizeof slowPlace);
+    memcpy(arguments, &bootArguments, sizeof bootArguments);        // with what the display shows by now
+    stopDrive();
+    if (isOnTrial) feedWatchdog();
+    for (uint8_t *line = arguments; line < image + byteCount; line += 64) __asm__ volatile("dc civac, %0" :: "r"(line) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+    handOver(physicalAddress(image), physicalAddress(arguments));
+}
+
 // MARK: - The network: over the cable, or over the Wi-Fi if there is no cable
 
 static int cableIsUp, radioIsUp;
@@ -222,9 +271,6 @@ void prepareNetwork(void) { cableHasChanged(0, 0); }    // until a network is jo
 
 uint32_t startSectorCount(void) { return 0; }
 int transferStartSectors(uint32_t firstSector, uint32_t sectorCount, void *memory, int isWrite) { (void)firstSector; (void)sectorCount; (void)memory; (void)isWrite; return -X51ErrorNotSupported; }
-int prepareTrial(void) { return -X51ErrorNotSupported; }
-int isTrialStart(uint32_t *secondsLeft) { *secondsLeft = 0; return 0; }
-void keepTrial(void) {}
 int askBoardFirmware(uint32_t tag, uint32_t *values, uint32_t valueCount) { (void)tag; (void)values; (void)valueCount; return -X51ErrorNotSupported; }
 
 int openFacet(void) { return -X51ErrorDevice; }
@@ -247,6 +293,7 @@ void initializeBoard(void) {
     tellMemorySize();
     if (isFastProcessor()) kernelPrint("Processor: a fast one, at %u MHz\n", (unsigned)processorMegahertz());
     initializeInterrupts();
+    if (startFlags & START_IS_TRIAL) beginTrial();
     handleInterrupt(CONSOLE_INTERRUPT, handleConsoleInterrupt);
     writeDevice(UART_CONTROL, CONTROL_LISTEN);
 }

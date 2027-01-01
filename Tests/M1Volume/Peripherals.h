@@ -7,6 +7,9 @@
 #define PAGE_SIZE 4096u
 #define VOLUME_ALIGNMENT 0x4000
 #define VOLUME_MARK 0x656D756C6F563135
+#define START_IS_STARTER 1
+extern uint64_t startFlags;
+void startOtherKernel(uint8_t *image, uint32_t byteCount, int isTrial);
 extern uint64_t volumeAddress;
 extern struct { uint64_t endOfData; } bootArguments;
 extern StrataDevice storageDevice;
