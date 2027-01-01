@@ -237,7 +237,7 @@ static void drawPixel(int column, int row, int pixels, double margin, uint8_t re
 #define LETTER_LEAN 0.20
 typedef struct { double width, lines[16][2]; } Letter;
 static const Letter name[] = {
-    { 0.92, { { 0,0 }, { 0.92,1 }, LINE_END, { 0.92,0 }, { 0,1 }, LINE_END, LINE_END } },
+    { 0.92, { { 0,0 }, { 0.92,1 }, LINE_END, { 0.92,0 }, { 0.65,0.294 }, LINE_END, { 0.27,0.706 }, { 0,1 }, LINE_END, LINE_END } },     // the second line is broken where the first crosses it
     { 0.84, { { 0.84,0 }, { 0,0 }, { 0,0.44 }, { 0.64,0.44 }, { 0.84,0.62 }, { 0.84,0.82 }, { 0.64,1 }, { 0,1 }, LINE_END, LINE_END } },
     { 0.28, { { 0,0.18 }, { 0.28,0 }, { 0.28,1 }, LINE_END, LINE_END } },
     { 0.30, { LINE_END } },         // a space
@@ -256,7 +256,7 @@ static double nameDistance(double x, double y) {    // to the middle of the near
     x -= LETTER_LEAN * (0.5 - y);
     for (size_t index = 0; index < NAME_LENGTH; x -= name[index++].width + LETTER_GAP) {
         const double (*line)[2] = name[index].lines;
-        for (; line[0][0] >= 0; line++) for (; line[1][0] >= 0; line++) {
+        for (; line[0][0] >= 0; line += 2) for (; line[1][0] >= 0; line++) {
             double dx = line[1][0] - line[0][0], dy = line[1][1] - line[0][1];
             double along = limited(((x - line[0][0]) * dx + (y - line[0][1]) * dy) / (dx * dx + dy * dy));
             nearest = fmin(nearest, hypot(x - line[0][0] - along * dx, y - line[0][1] - along * dy));
