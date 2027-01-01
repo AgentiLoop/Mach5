@@ -788,6 +788,7 @@ static void watchChips(void) {
         if (farUsbController(0)) return;
         areChipsReached = 0;                    // their link was lost
     }
+    if (secondMonitorState() == X51SecondComes) return;
     if (!(ways[0].state & PICTURE_IS_THERE && ways[1].state & PICTURE_IS_THERE && ways[1].in) && chipTurns++ < PICTURE_TURNS) return;
     chipAttempts++;
     const char *why = NULL;
