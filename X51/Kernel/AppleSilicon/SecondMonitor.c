@@ -121,7 +121,9 @@ static void answerCall(Talk *talk, uint32_t channel, const Envelope *asked, cons
 static int askPort(uint32_t way, uint32_t group, uint32_t what, const uint32_t *values, uint32_t byteCount) {
     const uint32_t first = port.channel;
     if (way) port.channel = port.otherChannel;
+    kernelPrint("Second monitor timing: %u ms uptime, way %u, port %u:%u begins\n", (unsigned)uptimeMilliseconds(), (unsigned)way, (unsigned)group, (unsigned)what);
     int isRight = call(&port, group, what, values, byteCount, byteCount, PORT_MILLISECONDS);
+    kernelPrint("Second monitor timing: %u ms uptime, way %u, port %u:%u returns %u\n", (unsigned)uptimeMilliseconds(), (unsigned)way, (unsigned)group, (unsigned)what, (unsigned)isRight);
     port.channel = first;
     return isRight;
 }
@@ -130,9 +132,12 @@ static int askPort(uint32_t way, uint32_t group, uint32_t what, const uint32_t *
 
 static int wakeFirmware(void) {
     static Talk *const all[] = { &display, &controllers, &port, &sound };
+    kernelPrint("Second monitor timing: %u ms uptime, firmware wake begins\n", (unsigned)uptimeMilliseconds());
     if (!givePower(POWER_FRONT) || !givePower(POWER_PROCESSOR)) return fail("no power");
     if (!openTable(FIRMWARE_TRANSLATION, ownTable) || !openTable(PICTURE_TRANSLATION, pictureTable)) return fail("it is not known how its firmware sees memory");
-    return startFirmware() && openTalks(all, sizeof all / sizeof *all);
+    int isReady = startFirmware() && openTalks(all, sizeof all / sizeof *all);
+    kernelPrint("Second monitor timing: %u ms uptime, firmware wake returns %u\n", (unsigned)uptimeMilliseconds(), (unsigned)isReady);
+    return isReady;
 }
 
 // The first monitor's picture, or its own, where what draws this one sees it. 0: it does not fit
@@ -156,14 +161,19 @@ static int showOnSecond(void) {
         memcpy(told, displaySaid(), sizeof told);
     }
     if (!(told[0] & 0xFF) || !told[1] || !told[2]) return lacks("it finds no screen");
+    kernelPrint("Second monitor timing: %u ms uptime, screen discovered, power request begins\n", (unsigned)uptimeMilliseconds());
     if (!askDisplay(AskPower, &on, 1, 5000)) return lacks("the screen does not go on");
+    kernelPrint("Second monitor timing: %u ms uptime, power request accepted\n", (unsigned)uptimeMilliseconds());
     listenFor(100);
     if (!chooseMode(&mode, width, height)) return 0;
     if (!mode.size.isUsable || !mode.color.isUsable) return lacks("the screen has not the size of the first monitor");
     uint64_t seen = shareGlass((uint64_t)bytesPerRow * height);
     if (!seen) return lacks("the first monitor's picture does not fit");
+    kernelPrint("Second monitor timing: %u ms uptime, mode request begins\n", (unsigned)uptimeMilliseconds());
     if (!askDisplay(AskMode, &mode, sizeof mode, 5000)) { listenFor(500); if (!askDisplay(AskMode, &mode, sizeof mode, 5000)) return lacks("the screen does not take the size"); }
+    kernelPrint("Second monitor timing: %u ms uptime, mode accepted, surface request begins\n", (unsigned)uptimeMilliseconds());
     if (!showSurface(seen, width, height, bytesPerRow)) return lacks("the screen does not take the picture");
+    kernelPrint("Second monitor timing: %u ms uptime, surface accepted (panel illumination not measured)\n", (unsigned)uptimeMilliseconds());
     kernelPrint("Second monitor: its screen has %u x %u, %u pictures a second\n", (unsigned)width, (unsigned)height, (unsigned)((mode.size.rate + 0x8000) >> 16));
     return 1;
 }
