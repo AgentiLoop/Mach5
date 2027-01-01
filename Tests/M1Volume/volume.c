@@ -78,6 +78,11 @@ static void makeList(void) {
 // MARK: - Starts
 
 static void *imageMemory(const char *path) {
+    if (!path) {                                            // a kernel without a volume behind it
+        static uint64_t nothing[VOLUME_ALIGNMENT / 8];
+        volumeAddress = (uint64_t)(uintptr_t)nothing; bootArguments.endOfData = volumeAddress;
+        return nothing;
+    }
     int file = open(path, O_RDONLY); struct stat s; fstat(file, &s);
     uint8_t *memory = mmap(NULL, (size_t)s.st_size + VOLUME_ALIGNMENT, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     if (file < 0 || read(file, memory + VOLUME_ALIGNMENT, (size_t)s.st_size) != s.st_size) { perror(path); exit(1); }
@@ -138,11 +143,14 @@ int main(int count, char **arguments) {
 
     WHOLE(begin(one, 0, "1", "", ""));                      // nobody gave it room: in memory, nothing on the drive
     CHECK(apple() == before && drive[(size_t)30658816 * 4096 + 256 * 4096] == 0);
+    WHOLE(imageMemory(NULL); CHECK(prepareStorage() == -X51ErrorNotFound));
     drive[(size_t)(30659072 + 9) * 4096] = 1;               // something is there
     WHOLE(CHECK(takeRoom() == -X51ErrorBusy));
     drive[(size_t)(30659072 + 9) * 4096] = 0;
     WHOLE(CHECK(takeRoom() == 0); CHECK(room.first == 30659072 && room.first + room.count == 59968512); CHECK(takeRoom() == -X51ErrorExists));
+    WHOLE(imageMemory(NULL); CHECK(prepareStorage() == -X51ErrorNotFound));     // room, but no volume in it
     WHOLE(begin(one, 1, "1", "", "kept"));
+    WHOLE(begin(NULL, 1, "1", "kept", ""));                // the kernel alone uses what is there
     WHOLE(begin(one, 1, "1", "kept", ""));
     WHOLE(begin(two, 1, "2", "kept", ""));                  // another system, the same /Home
     WHOLE(begin(one, 1, "1", "kept", ""));

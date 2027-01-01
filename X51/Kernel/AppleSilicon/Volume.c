@@ -5,6 +5,7 @@
 // says how far it goes. Every start holds that against the drive's list of partitions, and X51 writes nowhere else. If the
 // mark is there, the volume behind it is X51's: made at the first start, and given each new image's system, while /Home and all
 // else stays. Without it, or if anything is wrong, the image's volume in memory is used, and nothing written to it stays.
+// A kernel that came without a volume, as iBoot starts it by itself (./m1boot.sh), takes the one on the drive as it is.
 #include "Peripherals.h"
 
 // MARK: - In memory
@@ -327,10 +328,11 @@ static int useDrive(void) {
     int status = readList();
     if (status < 0) { kernelPrint("Drive: its list of partitions is not one X51 knows: error %d\n", -status); return 0; }
     if (!findRoom()) return 0;
+    if (!imageBytes && !mark.build[0]) { kernelPrint("Drive: X51 has room there, but no volume yet.\n"); return 0; }
     letDriveBeWritten(room.first, room.count);
     driveStart = room.first + ROOM_ALIGNMENT;
     storageDevice.blockCount = room.count - ROOM_ALIGNMENT < MOST_VOLUME_BLOCKS ? room.count - ROOM_ALIGNMENT : MOST_VOLUME_BLOCKS;
-    status = bringSystem();
+    status = imageBytes ? bringSystem() : 0;
     if (status < 0) { kernelPrint("Drive: its volume cannot be used: error %d\n", -status); return 0; }
     kernelPrint("The volume is on the drive, %u MB.\n", (unsigned)(storageDevice.blockCount / 256));
     return 1;
@@ -339,16 +341,17 @@ static int useDrive(void) {
 int prepareStorage(void) {
     const uint64_t *head = kernelAddress(volumeAddress);
     uint64_t end = bootArguments.endOfData;
-    if (volumeAddress + VOLUME_ALIGNMENT > end || head[0] != VOLUME_MARK || head[1] > end - volumeAddress - VOLUME_ALIGNMENT) {
-        kernelPrint("No volume came with this kernel.\n");
-        return -X51ErrorNotFound;
+    if (volumeAddress + VOLUME_ALIGNMENT > end || head[0] != VOLUME_MARK || head[1] > end - volumeAddress - VOLUME_ALIGNMENT) kernelPrint("No volume came with this kernel.\n");
+    else {
+        imageBytes = (uint8_t *)head + VOLUME_ALIGNMENT;
+        imageBlocks = (uint32_t)(head[1] / STRATA_BLOCK_SIZE);
     }
-    imageBytes = (uint8_t *)head + VOLUME_ALIGNMENT;
-    imageBlocks = (uint32_t)(head[1] / STRATA_BLOCK_SIZE);
     int hasTree = openDeviceTree();
     if (hasTree) startDrive();
     startUsb();
     if (hasTree) { startEthernet(); startGpu(); startSockets(); startSound(); startFirstMonitor(); prepareNetwork(); }
-    if (!hasTree || !useDrive()) useMemory();
+    if (hasTree && useDrive()) return 0;
+    if (!imageBytes) return -X51ErrorNotFound;
+    useMemory();
     return 0;
 }
