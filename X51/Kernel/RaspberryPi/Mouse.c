@@ -337,7 +337,7 @@ static void askForFingers(UsbReader *reader, Mouse *mouse) {
     if (mouse->hasReportNumbers && maker == MAKER_APPLE && (model == TRACKPAD_LIGHTNING || model == TRACKPAD_USB_C)) {
         mouse->hasFingers = askUsbDevice(reader->device, USB_REQUEST(0x21, 9), 0x0300 | FINGERS_REPORT, reader->interfaceNumber, setting, sizeof setting) == 0;
     }
-    tellUsb("USB: pointer %04x:%04x, %s\n", (unsigned)maker, (unsigned)model, mouse->hasFingers ? "tells its fingers" : mouse->wheel.bitCount ? "with a wheel" : "without a wheel");
+    tellUsb("USB: pointer %04x:%04x, interface %u, %s\n", (unsigned)maker, (unsigned)model, (unsigned)reader->interfaceNumber, mouse->hasFingers ? "tells its fingers" : mouse->wheel.bitCount ? "with a wheel" : "without a wheel");
 }
 
 int openMouse(UsbReader *reader, uint32_t subclass, uint32_t protocol, uint32_t descriptionLength) {
