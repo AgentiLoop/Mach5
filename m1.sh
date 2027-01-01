@@ -14,6 +14,14 @@ if [[ ${1:-} != kernel ]]; then
     cp -cR ${X51_ROOT:-X51/Build/Arm64/Root} $root
     mkdir -p $root/System/Firmware
     cp -L $from/atlantisb.{trx,clmb,txcb} $from/P-atlantisb_M-*.txt $root/System/Firmware/ || echo "without Wi-Fi: this macOS has no program for its chip" >&2
+    # The same for Bluetooth, which is in that chip: one for each maker of the board's antenna part, as the chip names them.
+    from=/usr/share/firmware/bluetooth
+    for maker letter in MUR m USI u; do
+        for kind in bin ptb; do
+            files=($from/BCM4378B1_*_AtlantisB_OS_${maker}_*.$kind(N))
+            (( $#files )) && cp -L $files[-1] $root/System/Firmware/atlantisb-bluetooth-$letter.$kind || echo "without Bluetooth: no $kind for $maker" >&2
+        done
+    done
     .build/release/Mach5 create-volume --from $root --image $build/Volume.img ${=X51_VOLUME_SIZE:---fit} > /dev/null
     python3 - $image.new $build/Volume.img <<'END'
 import os, shutil, struct, sys

@@ -73,6 +73,7 @@ static int waitForSingleUser(uint32_t milliseconds) {
 static void startServices(void) {
     int drivers = start("/System/Programs/driver", "driver", "start", 0, 0);
     start("/System/Programs/wifi", "wifi", "start", 0, 0);
+    start("/System/Programs/bluetooth", "bluetooth", "start", 0, 0);
     start("/System/Programs/remote", "remote", "start", 0, 0);
     start("/System/Programs/timekeeper", "timekeeper", "start", 0, 0);
     for (uint32_t begun = x51Milliseconds(); drivers > 0 && x51Milliseconds() - begun < 3000 && waitpid(drivers, NULL, WNOHANG) == 0;) x51Sleep(10);

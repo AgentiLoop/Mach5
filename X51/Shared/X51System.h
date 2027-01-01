@@ -176,7 +176,13 @@ enum X51NetworkOperation {
     X51NetworkGetRadio = 4,         // X51Radio: the Wi-Fi, if this computer has one
     X51NetworkScanRadio = 5,        // looks for networks and waits for them; then they are in X51Radio
     X51NetworkJoinRadio = 6,        // X51RadioNetwork: this one from now on; X51Radio tells what becomes of it
-    X51NetworkLeaveRadio = 7
+    X51NetworkLeaveRadio = 7,
+    X51BluetoothGet = 8,            // X51Bluetooth: if this computer has it
+    X51BluetoothScan = 9,           // looks for keyboards and mice that can be paired and waits; then they are in X51Bluetooth
+    X51BluetoothPair = 10,          // the address, 6 bytes: with this one. X51Bluetooth tells what becomes of it
+    X51BluetoothForget = 11,        // the address
+    X51BluetoothGetKeys = 12,       // X51BluetoothKeys: of those that are paired, to be kept for the next start
+    X51BluetoothSetKeys = 13        // the same: they can connect from now on
 };
 #define X51_LONGEST_RADIO_NAME      32
 #define X51_LONGEST_RADIO_PASSWORD  64
@@ -193,6 +199,22 @@ struct X51Radio {
     // How it is joined. channel 0: not known. gigahertz: the band, 2 (2.4) or 5; width: of the channel, in MHz
     uint32_t channel, gigahertz, width, megabits;
     int32_t signal;
+};
+
+#define X51_BLUETOOTH_LIMIT         16
+#define X51_BLUETOOTH_KEY_LIMIT     8
+enum X51BluetoothKind { X51BluetoothKeyboard = 1, X51BluetoothMouse = 2 };
+struct X51BluetoothDevice { uint8_t address[6], kind, isPaired; uint32_t isConnected; char name[40]; };
+struct X51Bluetooth {
+    uint32_t state, error;          // state: X51RadioOff, Starting, Idle or Failed; error: why, or why pairing failed the last time
+    uint32_t isPairing;
+    uint32_t code, codeDigits;      // codeDigits not 0: to be typed on the keyboard that is being paired, and then Return
+    uint32_t deviceCount;
+    struct X51BluetoothDevice devices[X51_BLUETOOTH_LIMIT];
+};
+struct X51BluetoothKeys {
+    uint32_t count;
+    struct { uint8_t address[6], kind, unused, key[16]; char name[40]; } keys[X51_BLUETOOTH_KEY_LIMIT];
 };
 
 // Terminals.

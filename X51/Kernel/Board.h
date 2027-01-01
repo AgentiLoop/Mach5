@@ -90,6 +90,10 @@ uint32_t receiveFrame(uint8_t *frame);              // its length, 0: none is wa
 void listenForFrames(void);         // framesHaveArrived is called once there are any, at once if there are
 int controlRadio(uint32_t operation, uintptr_t address);    // the X51Network...Radio operations
 
+#ifdef APPLE_SILICON
+int controlBluetooth(uint32_t operation, uintptr_t address);   // the X51Bluetooth... operations
+#endif
+
 // What boards hand to the rest (Devices.c, Display.c, Network.c).
 void framesHaveArrived(void);
 void cableHasChanged(int isPluggedIn, int isRadio);     // or the board's address; one that never says so has its cable plugged in

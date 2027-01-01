@@ -78,3 +78,11 @@ int openKeyboard(UsbReader *reader, uint32_t subclass, uint32_t protocol) {
     reader->leave = leaveKeyboard;
     return 0;
 }
+
+int openWirelessKeyboard(UsbReader *reader) {
+    reader->state = kernelAllocate(reader->stateSize = sizeof(Keyboard));
+    if (!reader->state) return -X51ErrorOutOfMemory;
+    reader->take = takeKeys;
+    reader->leave = leaveKeyboard;
+    return 0;
+}

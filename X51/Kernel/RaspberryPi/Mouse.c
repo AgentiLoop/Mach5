@@ -30,6 +30,15 @@
 #define SCROLL_START 8              // steps of the trackpad: so far two fingers go together before they scroll,
 #define POINT_START 24              // one goes beside a resting thumb before it points,
 #define CHANGE_WAY 48               // and the farthest goes before it is asked again which of the two it is
+#define MAGIC_MOUSE_REPORT 0x29u    // what Apple's mice without a wire send, the first and those since: a head, and then the fingers on them
+#define MAGIC_MOUSE_HEAD 6u
+#define MAGIC_MOUSE_2_REPORT 0x12u
+#define MAGIC_MOUSE_2_HEAD 14u
+#define TOUCH_BYTES 8u
+#define TOUCH_COMES 0x30u
+#define TOUCH_GOES_ON 0x40u
+#define TOUCH_START 40              // a millimeter: so far a finger goes on a mouse before it scrolls
+#define TOUCH_UNITS_PER_POINT 7
 #define SIZE_WITHOUT_DISPLAY_X 1280
 #define SIZE_WITHOUT_DISPLAY_Y 800
 
@@ -342,4 +351,72 @@ finished:
     if (description) kernelRelease(description, DESCRIPTION_LIMIT);
     if (status < 0 && mouse) kernelRelease(mouse, sizeof *mouse);
     return status;
+}
+
+// MARK: - Apple's mice without a wire: a finger that goes over them scrolls
+
+static void scrollByTouch(Mouse *mouse, const uint8_t *touches, uint32_t byteCount) {
+    Finger fingers[FINGER_LIMIT];
+    uint32_t count = 0;
+    int way = 0, farthest = 0;
+    for (const uint8_t *next = touches; next + TOUCH_BYTES <= touches + byteCount && count < FINGER_LIMIT; next += TOUCH_BYTES) {
+        uint32_t places = next[0] | (uint32_t)next[1] << 8 | (uint32_t)next[2] << 16, state = next[7] & 0xF0;
+        if (state != TOUCH_COMES && state != TOUCH_GOES_ON) continue;
+        Finger finger = { (next[6] << 2 | next[5] >> 6) & 15, signedBits(places, 0, 12), -signedBits(places, 12, 12), 0, 0 };
+        finger.startY = finger.y;
+        for (uint32_t index = 0; index < mouse->fingerCount; index++) {
+            const Finger *before = &mouse->fingers[index];
+            if (before->number != finger.number) continue;
+            finger.startY = before->startY;
+            if (sizeOf(finger.y - before->y) > sizeOf(way)) way = finger.y - before->y;
+            if (sizeOf(finger.y - finger.startY) > farthest) farthest = sizeOf(finger.y - finger.startY);
+        }
+        fingers[count++] = finger;
+    }
+    memcpy(mouse->fingers, fingers, count * sizeof *fingers);
+    mouse->fingerCount = count;
+    if (!count) { mouse->use = FingersUndecided; mouse->restPoints = mouse->restLines = 0; return; }
+    if (mouse->use != FingersScroll) {
+        if (farthest < TOUCH_START) return;
+        mouse->use = FingersScroll;
+    }
+    mouse->restPoints -= way;
+    int points = mouse->restPoints / TOUCH_UNITS_PER_POINT;
+    mouse->restPoints -= points * TOUCH_UNITS_PER_POINT;
+    if (!points) return;
+    mouse->restLines += points;
+    int lines = mouse->restLines / POINTS_PER_LINE;
+    mouse->restLines -= lines * POINTS_PER_LINE;
+    addInputEvent(X51InputScrolled, (uint32_t)points & 0xFFFF, (uint32_t)lines);
+}
+
+// Both kinds of report become one with the buttons in the first byte and the way in the last four.
+static void takeWirelessMovement(UsbReader *reader, const uint8_t *report, uint32_t byteCount) {
+    uint8_t plain[6] = { 0 };
+    uint32_t head;
+    if (byteCount >= MAGIC_MOUSE_2_HEAD && report[0] == MAGIC_MOUSE_2_REPORT) {
+        head = MAGIC_MOUSE_2_HEAD;
+        plain[0] = report[1] & 3;
+        memcpy(plain + 2, report + 2, 4);
+    } else if (byteCount >= MAGIC_MOUSE_HEAD && report[0] == MAGIC_MOUSE_REPORT) {
+        head = MAGIC_MOUSE_HEAD;
+        int32_t x = signedBits(report[1] | (report[3] >> 2 & 3u) << 8, 0, 10), y = signedBits(report[2] | (report[3] >> 4 & 3u) << 8, 0, 10);
+        plain[0] = report[3] & 3;
+        plain[2] = (uint8_t)x; plain[3] = (uint8_t)(x >> 8);
+        plain[4] = (uint8_t)y; plain[5] = (uint8_t)(y >> 8);
+    } else return;
+    takeMovement(reader, plain, sizeof plain);
+    scrollByTouch(reader->state, report + head, byteCount - head);
+}
+
+int openWirelessMouse(UsbReader *reader) {
+    Mouse *mouse = kernelAllocate(reader->stateSize = sizeof *mouse);
+    if (!mouse) return -X51ErrorOutOfMemory;
+    mouse->buttons = (Field){ 0, 2, 0, 1, 0, 0 };
+    mouse->x = (Field){ 16, 16, -32768, 32767, 0, 1 };
+    mouse->y = (Field){ 32, 16, -32768, 32767, 0, 1 };
+    reader->state = mouse;
+    reader->take = takeWirelessMovement;
+    reader->leave = leaveMouse;
+    return 0;
 }

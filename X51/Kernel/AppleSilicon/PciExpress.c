@@ -1,4 +1,4 @@
-// The way to the chips on PCI Express: the Wi-Fi's behind the first of three links, and in a Mac mini the controller of the USB-A
+// The way to the chips on PCI Express: the Wi-Fi's behind the first of three links, with Bluetooth in the same chip, and in a Mac mini the controller of the USB-A
 // sockets behind the second and Ethernet's behind the third. iBoot leaves them off. So this switches a link on and starts it,
 // gives the chip addresses, and lets it reach the memory its driver (RadioRings.c, UsbXhci.c, Ethernet.c) shares with it, and
 // nothing else, through Apple's address translation for devices.
@@ -295,18 +295,38 @@ int reachUsbControllers(void) {
 
 // MARK: - The Wi-Fi's chip
 
-static const Link radioLink = { 0, "arm-io/apcie/pci-bridge0", 150, 152, giveRadioPower, SEEN_BEHIND(RADIO_MEMORY), SEEN_BEHIND(RADIO_REGISTERS) };
+static const Link radioLink = { 0, "arm-io/apcie/pci-bridge0", 150, 152, giveRadioPower, SEEN_BEHIND(RADIO_MEMORY), SEEN_BEHIND(BLUETOOTH_MEMORY + 0xF00000) };
+static uint32_t radioLinkCount;
+static int radioLinkIsOpen, radioLinkIsBusy;
 
 uint32_t readRadioHead(uint32_t offset) { return readHead(LINK_BUS(&radioLink), 0, offset); }
 void writeRadioHead(uint32_t offset, uint32_t value) { writeHead(LINK_BUS(&radioLink), 0, offset, value); }
 void tellRadioTranslation(void) { tellTranslation(&radioLink, "Wi-Fi: the chip"); }
 
-int reachRadio(PhysicalAddress memory, uint32_t byteCount) {
+uint32_t radioLinkAge(void) { return radioLinkIsOpen && !radioLinkIsBusy ? radioLinkCount : 0; }
+
+// Wi-Fi and Bluetooth are one chip behind one link: whoever comes first opens it.
+static int openRadioLink(int isAnew) {
+    while (radioLinkIsBusy) sleepMilliseconds(5);
+    if (radioLinkIsOpen && !isAnew) return 1;
+    radioLinkIsBusy = 1;
+    radioLinkIsOpen = 0;
+    radioLinkCount++;
     changeRegister(LINK_START(&radioLink), 1, 0);       // it may have been in use
-    if (!startWires() || !startLink(&radioLink) || !openMemoryForChip(&radioLink, memory, byteCount, RADIO_SEES_MEMORY_AT)) return 0;
-    uint32_t identifier = openBehindLink(&radioLink);
-    kernelPrint("Wi-Fi: link %x, chip %x\n", readDevice(LINK_STATUS(&radioLink)), identifier);
-    if (identifier == ~0u) return 0;
+    if (startWires() && startLink(&radioLink)) {
+        uint32_t identifier = openBehindLink(&radioLink);
+        kernelPrint("Wi-Fi: link %x, chip %x\n", readDevice(LINK_STATUS(&radioLink)), identifier);
+        radioLinkIsOpen = identifier != ~0u;
+    }
+    radioLinkIsBusy = 0;
+    return radioLinkIsOpen;
+}
+
+int reachRadio(PhysicalAddress memory, uint32_t byteCount) {
+    static int wasReached;      // once more means that something went wrong
+    if (!openRadioLink(wasReached)) return 0;
+    wasReached = 1;
+    if (!openMemoryForChip(&radioLink, memory, byteCount, RADIO_SEES_MEMORY_AT)) return 0;
     writeRadioHead(HEAD_COMMAND, 0);
     giveAddress(&radioLink, HEAD_ADDRESSES, SEEN_BEHIND(RADIO_REGISTERS));
     giveAddress(&radioLink, HEAD_ADDRESSES + 8, SEEN_BEHIND(RADIO_MEMORY));
@@ -487,4 +507,37 @@ void closeTunnel(void) {
     writeDevice(TUNNEL_HELD, 1);
     changeRegister(TUNNEL_NO_RESET, 1, 0);
     writeDevice(POWER_OF(TUNNEL_POWER), readDevice(POWER_OF(TUNNEL_POWER)) & POWER_KEPT);
+}
+
+// MARK: - Bluetooth: the second function of the Wi-Fi's chip
+
+#define BLUETOOTH_HEAD          (CONFIGURATION(LINK_BUS(&radioLink), 0) + 0x1000)
+#define BLUETOOTH_CHIP          0x5F6914E4u
+#define EXPRESS_CONTROL         0x08u
+#define EXPRESS_BEGIN_ANEW      (1u << 15)
+
+uint32_t readBluetoothHead(uint32_t offset) { return readDevice(BLUETOOTH_HEAD + offset); }
+void writeBluetoothHead(uint32_t offset, uint32_t value) { writeDevice(BLUETOOTH_HEAD + offset, value); }
+
+int reachBluetooth(PhysicalAddress memory, uint32_t byteCount) {
+    if (!openRadioLink(0) || !openMemoryForChip(&radioLink, memory, byteCount, BLUETOOTH_SEES_MEMORY_AT)) return 0;
+    writeDevice(LINK_STREAMS(&radioLink) + 4, 1u << 31 | STREAM << 16 | LINK_BUS(&radioLink) << 8 | 1);
+    uint32_t identifier = askWho(BLUETOOTH_HEAD, 1000);
+    kernelPrint("Bluetooth: chip %x\n", identifier);
+    if (identifier != BLUETOOTH_CHIP) return 0;
+    uint32_t express = findExpressPart(BLUETOOTH_HEAD), age = radioLinkAge();
+    writeBluetoothHead(HEAD_COMMAND, 0);
+    if (express) writeBluetoothHead(express + EXPRESS_CONTROL, (readBluetoothHead(express + EXPRESS_CONTROL) & 0xFFFF) | EXPRESS_BEGIN_ANEW);
+    sleepMilliseconds(100);             // touched earlier it stops for good
+    if (!age || radioLinkAge() != age || askWho(BLUETOOTH_HEAD, 1000) != BLUETOOTH_CHIP || radioLinkAge() != age) return 0;
+    static const struct { uint32_t place, address; } parts[] = { { HEAD_ADDRESSES, SEEN_BEHIND(BLUETOOTH_REGISTERS) }, { HEAD_ADDRESSES + 8, SEEN_BEHIND(BLUETOOTH_MEMORY) } };
+    for (uint32_t index = 0; index < 2; index++) {
+        writeBluetoothHead(parts[index].place, ~0u);
+        uint32_t size = ~(readBluetoothHead(parts[index].place) & ~15u) + 1;
+        writeBluetoothHead(parts[index].place, parts[index].address);
+        if (readBluetoothHead(parts[index].place) & ADDRESS_IS_WIDE) writeBluetoothHead(parts[index].place + 4, 0);
+        if (!size || size > 0x1000000) { kernelPrint("Bluetooth: the chip wants %x bytes\n", size); return 0; }
+    }
+    writeBluetoothHead(HEAD_COMMAND, MAY_ANSWER | MAY_ASK | NO_LINE_INTERRUPTS);
+    return 1;
 }

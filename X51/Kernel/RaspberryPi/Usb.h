@@ -37,6 +37,9 @@ int tellUsbDevice(UsbDevice *device, const void *data, uint32_t byteCount);
 int openKeyboard(UsbReader *reader, uint32_t subclass, uint32_t protocol);
 int openMouse(UsbReader *reader, uint32_t subclass, uint32_t protocol, uint32_t descriptionLength);
 int openPad(UsbReader *reader, uint32_t kind, uint32_t subclass, uint32_t protocol, uint32_t descriptionLength);      // a game controller
+// The same for Apple's that are not on a wire: nobody asks them by USB, and their reports come without the number of a keyboard's, with that of a mouse's.
+int openWirelessKeyboard(UsbReader *reader);
+int openWirelessMouse(UsbReader *reader);
 void movePointerController(uint32_t *place, int32_t x, int32_t y, int32_t wheel, uint32_t buttons);  // of a mouse, which may be a trackball or a spinner in an arcade; place: 0 at first, and its own
 void nameController(UsbReader *reader, uint32_t place);
 void leaveController(uint32_t place);

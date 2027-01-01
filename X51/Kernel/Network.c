@@ -553,6 +553,11 @@ int controlNetwork(uint32_t operation, UserAddress address) {
         return copyToUser(address, &network, sizeof network);
     }
     if (operation >= X51NetworkGetRadio && operation <= X51NetworkLeaveRadio) return controlRadio(operation, address);
+#ifdef APPLE_SILICON
+    if (operation >= X51BluetoothGet && operation <= X51BluetoothSetKeys) return controlBluetooth(operation, address);
+#else
+    if (operation >= X51BluetoothGet && operation <= X51BluetoothSetKeys) return -X51ErrorNotSupported;
+#endif
     if (!network.isPresent) return -X51ErrorNoNetwork;
     if (operation == X51NetworkWait) {      // for an address, so many milliseconds
         uint64_t wakeTime = readTimeBase() + ticksFromMilliseconds((uint32_t)address);
