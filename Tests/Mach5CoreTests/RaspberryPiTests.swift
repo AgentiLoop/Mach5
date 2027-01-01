@@ -122,7 +122,7 @@ final class RaspberryPiTests: DesktopTestCase {
         let wanted = picture(mach5)
         // The Terminal with the pointer in it, the menu, and the dock without the corner of the Monitor above it, which goes on drawing,
         // and without the time on the Clock's icon, which QEMU's Pi does not know.
-        let places = [(x: 0, y: 0, width: 125, height: 122), (x: 140, y: 40, width: 740, height: 502), (x: 360, y: 700, width: 57, height: 100), (x: 417, y: 742, width: 72, height: 58), (x: 489, y: 700, width: 411, height: 100), (x: 900, y: 733, width: 20, height: 67)]
+        let places = [(x: 0, y: 0, width: 125, height: 122), (x: 140, y: 40, width: 740, height: 502), (x: 360, y: 742, width: 57, height: 58), (x: 417, y: 700, width: 483, height: 100), (x: 900, y: 733, width: 20, height: 67)]
 
         let process = Process(), monitor = Pipe()
         process.executableURL = URL(fileURLWithPath: Self.qemu)
@@ -223,11 +223,11 @@ final class RaspberryPiTests: DesktopTestCase {
         click(Self.dockSlots[5].x, Self.dockSlots[5].y)
         sleep(1)
         var settings = try corner(ofSettings: false)
-        click(settings.x + 286, settings.y + 56)
-        // From 1920 x 1080 on they are there with one pixel to a point, for more room, and with two, for more detail.
-        for (place, width, height, fineness) in [(10, 1920, 1080, 1), (11, 1920, 1080, 2), (1, 1024, 768, 1), (15, 2560, 1440, 2), (18, 3840, 2160, 1), (19, 3840, 2160, 2), (18, 3840, 2160, 1)] {
+        click(settings.x + 407, settings.y + 56)
+        // From 1920 x 1080 on they are there with one pixel to a point and with two, for the same room. QEMU has no glass larger than 3840 x 2560: a larger picture is shrunk to that.
+        for (place, width, height, fineness) in [(10, 1920, 1080, 1), (11, 3840, 2160, 2), (1, 1024, 768, 1), (15, 5120, 2880, 2), (18, 3840, 2160, 1)] {
             settings = try corner(ofSettings: false)
-            click(settings.x + 40 + place % 3 * 191, settings.y + 158 + place / 3 * 38)
+            click(settings.x + 40 + place % 3 * 271, settings.y + 158 + place / 3 * 38)
             size = (width, height)
             scale = fineness
             sleep(1)
@@ -235,15 +235,15 @@ final class RaspberryPiTests: DesktopTestCase {
             click(question.right - 178, question.bottom - 29)       // Keep
             XCTAssertTrue(try ask("attr /Home/.desktop/System").contains("displaySize: \(width) \(height) \(fineness)\n"))
             send(#"{"execute":"screendump","arguments":{"filename":"\#(screen.path)"}}"#, pause: 500_000)
-            XCTAssertTrue(try Data(contentsOf: screen).starts(with: Data("P6\n\(width) \(height)\n".utf8)))
+            XCTAssertTrue(try Data(contentsOf: screen).starts(with: Data("P6\n\(min(width, 3840)) \(min(height, 2560))\n".utf8)))
         }
         // It is kept: when the desktop starts again a click still finds the choice of two pixels to a point.
         _ = try ask("kill $(ps | grep windowserver | grep -v grep | while read number rest; do echo $number; done); sleep 4")
         for _ in 0..<40 { if try ask("windows").contains(" Settings\n") { break }; usleep(250_000) }
         sleep(2)
         settings = try corner(ofSettings: false)
-        click(settings.x + 286, settings.y + 56)
-        click(settings.x + 40 + 19 % 3 * 191, settings.y + 158 + 19 / 3 * 38)
+        click(settings.x + 407, settings.y + 56)
+        click(settings.x + 40 + 11 % 3 * 271, settings.y + 158 + 11 / 3 * 38)
         scale = 2
         sleep(1)
         let question = try corner(ofSettings: true)

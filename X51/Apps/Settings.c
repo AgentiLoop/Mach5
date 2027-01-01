@@ -67,6 +67,7 @@ static int hasSecond, lookedAt;         // lookedAt: the display whose sizes are
 static DisplaySize shownSizes[2], sizeBefore, triedSize;
 static int triedDisplay;
 static DisplaySize listedSize(int index) { return (DisplaySize){ (int)sizes.sizes[index].width, (int)sizes.sizes[index].height, (int)sizes.sizes[index].scale }; }
+static int hasFineSizes(void) { for (uint32_t index = 0; index < sizes.count; index++) if (sizes.sizes[index].scale == 2) return 1; return 0; }
 static int isSameSize(DisplaySize left, DisplaySize right) { return left.width == right.width && left.height == right.height && left.scale == right.scale; }
 static enum { TrialNone, TrialRequested, TrialAsking } trialState;
 static uint32_t trialEnd;
@@ -870,7 +871,7 @@ static void drawSettings(Window *shown) {
     case PageSound: drawSound(&shown->surface); break;
     case PageScreen:
         drawHeading(HEADING_TOP, !hasOwnSizes() ? "Screen size" : lookedAt ? "Screen size of the Thunderbolt display" : "Screen size of the HDMI display");
-        drawNote(NOTE_TOP, sizes.count && sizes.sizes[sizes.count - 1].scale == 2 ? "HiDPI draws everything with twice the detail, for Retina and 4K displays." : "You are asked to keep it, or it goes back.");
+        drawNote(NOTE_TOP, hasFineSizes() ? "HiDPI has the same room, and draws everything with twice the detail." : "You are asked to keep it, or it goes back.");
         if (!hasSecond) break;
         drawHeading(SECOND_TOP + 6, "Second display");
         drawHeading(SECOND_TOP + 42, "Main display");
@@ -976,9 +977,10 @@ static void switchStart(Window *shown, Button *button) {
 
 // MARK: - The size of the screen. One that cannot be used comes back by itself.
 
+// By the room there is, in points: with HiDPI each is two pixels each way.
 static const char *nameOfSize(DisplaySize size) {
     static char name[32];
-    snprintf(name, sizeof name, "%d x %d%s", size.width, size.height, size.scale == 2 ? " HiDPI" : "");
+    snprintf(name, sizeof name, "%d x %d%s", size.width / size.scale, size.height / size.scale, size.scale == 2 ? " HiDPI" : "");
     return name;
 }
 

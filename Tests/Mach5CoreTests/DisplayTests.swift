@@ -5,8 +5,8 @@ import XCTest
 /// The size of the screen, changed in Settings with the mouse.
 final class DisplayTests: DesktopTestCase {
     private static let sizes = [[1024, 640], [1280, 800], [1440, 900], [1680, 1050], [1920, 1200]]
-    /// Where in Settings those are, then 5120 x 2880, and a larger one that was added. Between them are the sizes that are there with and without HiDPI.
-    private static let places = [0, 1, 2, 3, 6, 11, 12]
+    /// Where in Settings those are, then 5120 x 2880, which is 2560 x 1440 HiDPI, and a larger one that was added. Between them are the sizes that are there with and without HiDPI.
+    private static let places = [0, 1, 2, 3, 6, 8, 9]
 
     private func size(_ computer: Mach5Computer) -> [Int] { [computer.display.width, computer.display.height] }
 
@@ -306,7 +306,7 @@ final class DisplayTests: DesktopTestCase {
             XCTAssertFalse($0.display.addSize(width: 9000, height: 5000, scale: 2))
             XCTAssertFalse($0.display.addSize(width: 2048, height: 1280, scale: 2))
         }
-        XCTAssertEqual(computer.display.sizes.map { [$0.width, $0.height, $0.scale] }, Self.sizes[..<4].map { $0 + [1] } + [[1920, 1080, 1], [1920, 1080, 2], [1920, 1200, 1], [2560, 1440, 1], [2560, 1440, 2], [3840, 2160, 1], [3840, 2160, 2], [5120, 2880, 2], [5760, 3240, 2]])
+        XCTAssertEqual(computer.display.sizes.map { [$0.width, $0.height, $0.scale] }, Self.sizes[..<4].map { $0 + [1] } + [[1920, 1080, 1], [3840, 2160, 2], [1920, 1200, 1], [2560, 1440, 1], [5120, 2880, 2], [5760, 3240, 2], [3840, 2160, 1]])
         try openSettings(computer)
         try choose(0, computer)
         try answer(1, computer)
@@ -364,11 +364,11 @@ final class DisplayTests: DesktopTestCase {
         XCTAssertFalse(computer.console.transcriptText.contains("panic"))
     }
 
-    /// 1080p, 1440p and 4K are there with one pixel to a point and with two, and the choice is kept.
+    /// 1080p and 1440p are there with one pixel to a point and with two, for the same room, and the choice is kept.
     func testTheUsualSizesHaveHiDPIToo() throws {
         let computer = try startedComputer()
         try openSettings(computer)
-        for (place, width, height, scale) in [(4, 1920, 1080, 1), (5, 1920, 1080, 2), (7, 2560, 1440, 1), (8, 2560, 1440, 2), (9, 3840, 2160, 1), (10, 3840, 2160, 2), (9, 3840, 2160, 1)] {
+        for (place, width, height, scale) in [(4, 1920, 1080, 1), (5, 3840, 2160, 2), (7, 2560, 1440, 1), (8, 5120, 2880, 2), (9, 3840, 2160, 1)] {
             try choose(place: place, computer)
             XCTAssertEqual([computer.display.width, computer.display.height, computer.display.scale], [width, height, scale])
             assertPictureReachesTheEdges(computer)
@@ -395,6 +395,19 @@ final class DisplayTests: DesktopTestCase {
         for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
         try computer.run(Mach5Computer.coreFrequency * 3)
         XCTAssertEqual([computer.display.width, computer.display.height, computer.display.scale], [5760, 3240, 2])
+    }
+
+    /// 2560 x 1440 HiDPI was 2560 x 1440 pixels once, with room for 1280 x 720 points.
+    func testAHiDPISizeKeptFromBeforeHasItsRoom() throws {
+        let computer = try startedComputer()
+        try openSettings(computer)
+        try choose(2, computer)
+        try answer(1, computer)
+        _ = try output(of: "attr /Home/.desktop/System displaySize '2560 1440 2'; sync", computer)
+        computer.console.type("shutdown -r\n")
+        for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
+        try computer.run(Mach5Computer.coreFrequency * 3)
+        XCTAssertEqual([computer.display.width, computer.display.height, computer.display.scale], [5120, 2880, 2])
     }
 
     /// More large windows than there is memory for: a program may end, the desktop does not.

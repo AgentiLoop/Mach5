@@ -19,13 +19,13 @@ public final class PrismDisplay: RegisterDevice {
     private var hasCopier = false
     /// After this the GPU does nothing more in the guest's memory, until the next draw list.
     func finishCopies() { if hasCopier { copier?.finish() } }
-    /// The sizes the display can have in pixels, smallest first, and how many pixels wide and
-    /// high a point should be drawn at each. Which one is used is taken up at the
+    /// The sizes the display can have in pixels, and how many pixels wide and high a point should
+    /// be drawn at each; by the points there is room for, smallest first. 2560 x 1440 HiDPI is 5120 x 2880. Which one is used is taken up at the
     /// next frame, with the picture's address and row length.
     public private(set) var sizes = [(width: 1024, height: 640, scale: 1), (width: 1280, height: 800, scale: 1), (width: 1440, height: 900, scale: 1),
-                                     (width: 1680, height: 1050, scale: 1), (width: 1920, height: 1080, scale: 1), (width: 1920, height: 1080, scale: 2),
-                                     (width: 1920, height: 1200, scale: 1), (width: 2560, height: 1440, scale: 1), (width: 2560, height: 1440, scale: 2),
-                                     (width: 3840, height: 2160, scale: 1), (width: 3840, height: 2160, scale: 2), (width: 5120, height: 2880, scale: 2)]
+                                     (width: 1680, height: 1050, scale: 1), (width: 1920, height: 1080, scale: 1), (width: 3840, height: 2160, scale: 2),
+                                     (width: 1920, height: 1200, scale: 1), (width: 2560, height: 1440, scale: 1), (width: 5120, height: 2880, scale: 2),
+                                     (width: 3840, height: 2160, scale: 1)]
     static let sizeAtPowerOn = 1
     private var sizeNumber = PrismDisplay.sizeAtPowerOn
     static let largestSize = (width: 6016, height: 3384)
@@ -90,7 +90,7 @@ public final class PrismDisplay: RegisterDevice {
         if sizes.contains(where: { $0.width == width && $0.height == height }) { return true }
         guard scale == 1 || scale == 2, width >= sizes[Self.sizeAtPowerOn].width * scale, height >= sizes[Self.sizeAtPowerOn].height * scale,
               width <= Self.largestSize.width, height <= Self.largestSize.height else { return false }
-        let place = sizes.firstIndex { ($0.width, $0.height) > (width, height) } ?? sizes.count
+        let place = sizes.firstIndex { ($0.width / $0.scale, $0.height / $0.scale) > (width / scale, height / scale) } ?? sizes.count
         sizes.insert((width: width, height: height, scale: scale), at: place)
         return true
     }

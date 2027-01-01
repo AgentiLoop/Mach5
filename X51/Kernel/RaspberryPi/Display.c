@@ -34,7 +34,8 @@
 #endif
 #define FINE_WIDTH              2560u       // from here on everything is drawn with twice the detail, unless somebody chooses otherwise
 #define FINE_HEIGHT             1600u
-#define CHOICE_WIDTH            1920u       // and from here on that can be chosen: the desktop still has room with half as many points
+#define LONGEST_PICTURE         5120u       // of one monitor: 2560 points with HiDPI, whatever the glass has
+#define CHOICE_WIDTH            1920u       // from here on each size is there with HiDPI too, for as many points
 #define CHOICE_HEIGHT           1080u
 #define USUAL_WIDTH             1280u
 #define USUAL_HEIGHT            800u
@@ -76,7 +77,7 @@ static const uint8_t *pictureBefore;        // the other one of the two that tak
 #ifdef APPLE_SILICON
 #define LONGEST_PART 7680u          // of a wide picture, in pixels: a monitor's 3840 points, drawn with the detail the other one has
 #else
-#define LONGEST_PART LARGEST_WIDTH
+#define LONGEST_PART LONGEST_PICTURE
 #endif
 typedef struct { uint32_t read[LONGEST_PART], stretched[2][LARGEST_WIDTH], made[LARGEST_WIDTH]; } __attribute__((aligned(8))) RowBuffers;
 static RowBuffers rowBuffers[PROCESSOR_LIMIT];     // each processor's own
@@ -1038,45 +1039,37 @@ void runDrawListAsleep(const struct X51DrawCommand *list, uint32_t commandCount)
 
 // MARK: - Start
 
-static void listSize(uint32_t width, uint32_t height) {
-    for (uint32_t scale = 1; scale <= (width >= CHOICE_WIDTH && height >= CHOICE_HEIGHT ? 2u : 1u); scale++) {
-        displaySizes.sizes[displaySizes.count].width = width;
-        displaySizes.sizes[displaySizes.count].height = height;
-        displaySizes.sizes[displaySizes.count++].scale = scale;
+// Adds it in its place, by the points it has room for, if it is not there and there is room for it. In pixels.
+static void addSize(uint32_t width, uint32_t height, uint32_t scale) {
+    uint32_t place = 0;
+    for (uint32_t index = 0; index < displaySizes.count; index++) {
+        uint32_t otherScale = displaySizes.sizes[index].scale, across = displaySizes.sizes[index].width * scale, down = displaySizes.sizes[index].height * scale;
+        if (displaySizes.sizes[index].width == width && displaySizes.sizes[index].height == height && otherScale == scale) return;
+        if (across < width * otherScale || (across == width * otherScale && (down < height * otherScale || (down == height * otherScale && otherScale < scale)))) place = index + 1;
     }
+    if (displaySizes.count == X51_DISPLAY_SIZE_LIMIT) return;
+    for (uint32_t index = displaySizes.count++; index > place; index--) displaySizes.sizes[index] = displaySizes.sizes[index - 1];
+    displaySizes.sizes[place].width = width;
+    displaySizes.sizes[place].height = height;
+    displaySizes.sizes[place].scale = scale;
 }
 
-typedef struct { uint32_t width, height; } Size;
-static uint32_t entriesOf(Size size) { return size.width >= CHOICE_WIDTH && size.height >= CHOICE_HEIGHT ? 2 : 1; }
-
-// Adds it in its place, by width and then height, if it is not there and there is room for it.
-static void addSize(Size *sizes, uint32_t *count, uint32_t width, uint32_t height) {
-    Size size = { width, height };
-    uint32_t place = 0, entries = entriesOf(size);
-    for (uint32_t index = 0; index < *count; index++) {
-        if (sizes[index].width == width && sizes[index].height == height) return;
-        if (sizes[index].width < width || (sizes[index].width == width && sizes[index].height < height)) place = index + 1;
-        entries += entriesOf(sizes[index]);
-    }
-    if (entries > X51_DISPLAY_SIZE_LIMIT) return;
-    for (uint32_t index = *count; index > place; index--) sizes[index] = sizes[index - 1];
-    sizes[place] = size;
-    ++*count;
+// With HiDPI there is room for just as many points, each of two pixels each way.
+static void addChoices(uint32_t width, uint32_t height) {
+    addSize(width, height, 1);
+    if (width >= CHOICE_WIDTH && height >= CHOICE_HEIGHT && width * 2 <= LONGEST_PICTURE) addSize(width * 2, height * 2, 2);
 }
 
 // The one the glass has, which is shown first, what else the monitor can be sent, and every size of these. The picture is made as large or small as the glass.
 static void listSizes(uint32_t width, uint32_t height) {
     static const uint16_t usual[][2] = { { 1024, 640 }, { 1024, 768 }, { 1280, 720 }, { 1280, 800 }, { 1280, 1024 }, { 1366, 768 }, { 1440, 900 }, { 1600, 900 }, { 1600, 1200 },
                                          { 1680, 1050 }, { 1920, 1080 }, { 1920, 1200 }, { 2560, 1440 }, { 2560, 1600 }, { 3840, 2160 } };
-    Size sizes[X51_DISPLAY_SIZE_LIMIT];
-    uint32_t count = 0;
-    addSize(sizes, &count, width, height);
-    for (uint32_t index = 0; index < monitorModeCount; index++) addSize(sizes, &count, monitorModes[index].width, monitorModes[index].height);
-    for (uint32_t index = 0; index < sizeof usual / sizeof usual[0]; index++) addSize(sizes, &count, usual[index][0], usual[index][1]);
-    for (uint32_t index = 0; index < count; index++) {
-        listSize(sizes[index].width, sizes[index].height);
-        if (sizes[index].width == width && sizes[index].height == height) shownSize = displaySizes.count - (width >= FINE_WIDTH && height >= FINE_HEIGHT ? 1 : entriesOf(sizes[index]));
-    }
+    uint32_t scale = width >= FINE_WIDTH && height >= FINE_HEIGHT ? 2 : 1;
+    addSize(width, height, scale);
+    addChoices(width, height);
+    for (uint32_t index = 0; index < monitorModeCount; index++) addChoices(monitorModes[index].width, monitorModes[index].height);
+    for (uint32_t index = 0; index < sizeof usual / sizeof usual[0]; index++) addChoices(usual[index][0], usual[index][1]);
+    while (displaySizes.sizes[shownSize].width != width || displaySizes.sizes[shownSize].height != height || displaySizes.sizes[shownSize].scale != scale) shownSize++;
 }
 
 #ifdef APPLE_SILICON

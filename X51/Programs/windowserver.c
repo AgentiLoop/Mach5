@@ -2483,8 +2483,8 @@ static void prepareDisplay(void) {
         if (number) sizes[1] = sizes[0];
         if (loadSetting("System", sizeSettings[number], size, sizeof size) > 0) {
             int width = (int)strtol(size, &end, 10), height = (int)strtol(end, &end, 10), scale = (int)strtol(end, NULL, 10);
-            // The same size may have become a finer one: that of a Mac's screen has.
-            int factor = scaleOfSize(width, height, scale) ? 1 : scaleOfSize(2 * width, 2 * height, 2) == 2 ? 2 : 0;
+            // The same size may have become a finer one: that of a Mac's screen has, and those with HiDPI, which had half the room once.
+            int own = scaleOfSize(width, height, scale), factor = own && (!scale || own == scale) ? 1 : scaleOfSize(2 * width, 2 * height, 2) == 2 ? 2 : own ? 1 : 0;
             if (factor) sizes[number] = (DisplayChoice){ factor * width, factor * height, scale };
         }
         sizes[number].scale = scaleOfSize(sizes[number].width, sizes[number].height, sizes[number].scale);

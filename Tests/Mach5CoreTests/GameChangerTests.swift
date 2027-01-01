@@ -40,7 +40,7 @@ final class GameChangerTests: DesktopTestCase {
         computer.display.pointerIsSeparate = true
         _ = try output(of: "/Apps/Settings & true", computer)
         try computer.run(Mach5Computer.coreFrequency)
-        for (width, height, scale) in [(2560, 1080, 1), (2560, 1440, 2)] {
+        for (width, height, scale) in [(2560, 1080, 1), (5120, 2880, 2)] {
             let settings = try window("Settings", computer)
             try showPage(.screen, of: settings, computer)
             let index = try XCTUnwrap(computer.display.sizes.firstIndex { $0.width == width && $0.height == height && $0.scale == scale })
