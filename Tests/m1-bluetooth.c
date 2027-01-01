@@ -75,7 +75,39 @@ void readPointerRoom(int *width, int *height) {}
 void movePointerController(uint32_t *place, int x, int y, int wheel, uint32_t pressed) {}
 void nameController(UsbReader *reader, uint32_t place) {}
 void leaveController(uint32_t place) {}
-int askUsbDevice(UsbDevice *device, uint32_t request, uint32_t value, uint32_t index, void *data, uint32_t byteCount) { CHECK(!"USB is asked"); return -1; }
+static UsbDevice cableUsb;
+static uint8_t cableHost[25] = { 0x35, 1, 1, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF };
+static int cableWrites, cableReads, cableError, cableBadAddress, cableBadReadback, cableIgnoresKey;
+int askUsbDevice(UsbDevice *device, uint32_t request, uint32_t value, uint32_t index, void *data, uint32_t byteCount) {
+    CHECK(device == &cableUsb && index == 0);
+    cableReads++;
+    if (cableError) return -X51ErrorDevice;
+    if (value == 0x0100) {
+        CHECK(byteCount == 18);
+        memset(data, 0, byteCount);
+        memcpy((uint8_t *)data + 8, "\xAC\x05\x65\x02", 4);
+    } else if (value == 0x0302) {
+        CHECK(request == USB_REQUEST(0x21, 9) && byteCount == 2);
+    } else if (value == 0x0334) {
+        CHECK(request == USB_REQUEST(0xA1, 1) && byteCount == 77);
+        memset(data, 0, byteCount);
+        ((uint8_t *)data)[0] = 0x34;
+        if (!cableBadAddress) memcpy((uint8_t *)data + 4, "\x16\x15\x14\x13\x12\x11", 6);
+    } else {
+        CHECK(value == 0x0335 && byteCount == 25);
+        if (request == USB_REQUEST(0x21, 9)) {
+            CHECK(!memcmp(data, "\x35\1\1", 3));
+            CHECK(!memcmp((uint8_t *)data + 3, "\x14\x98\x77\x0A\x0B\x0C", 6));
+            memcpy(cableHost, data, byteCount);
+            cableWrites++;
+        } else {
+            CHECK(request == USB_REQUEST(0xA1, 1));
+            memcpy(data, cableHost, byteCount);
+            if (cableBadReadback && cableWrites) ((uint8_t *)data)[3] ^= 1;
+        }
+    }
+    return 0;
+}
 
 static uint8_t program[358605], region[786], measured[1000];
 int openVolumeNode(const char *path, Location *location, StrataNodeInformation *information) {
@@ -233,7 +265,9 @@ static void obey(const uint8_t *bytes, uint32_t length) {
     case 0x040A: isRejected++; break;
     case 0x0406: if (far[who].isLinked) unlink_(who, 0x16); break;
     case 0x0411: eventFor(0x17, who, NULL, 0); break;
-    case 0x040B: CHECK(far[who].hasKey); endAuthentication(who, !memcmp(more + 6, far[who].key, 16)); break;
+    case 0x040B:
+        if (who == 1 && cableIgnoresKey) { EVENT(6, REASON_KEY_IS_MISSING, 0x41, 0); break; }
+        CHECK(far[who].hasKey); endAuthentication(who, !memcmp(more + 6, far[who].key, 16)); break;
     case 0x040C: far[who].isPairing = 1; far[who].hasKey = 0; eventFor(0x31, who, NULL, 0); break;
     case 0x042B:
         CHECK(more[6] == 1 && more[7] == 0 && more[8] == (who ? 4 : 5));
@@ -423,6 +457,118 @@ int sleepOn(const void *channel, int isInterruptible, uint64_t wakeTime) {
     return 1;
 }
 void sleepMilliseconds(uint32_t milliseconds) { now += milliseconds * 1000ull; }
+static void pumpCable(uint32_t milliseconds) {
+    uint32_t end = uptimeMilliseconds() + milliseconds;
+    while (!isDue(end)) {
+        takeFromBluetooth();
+        tendWishes();
+        tendCalls();
+        for (uint32_t index = 0; index < DEVICE_LIMIT; index++) if (devices[index].isThere) tendDevice(&devices[index]);
+        sendAll();
+        now += 4000;
+    }
+}
+
+static void testCable(void) {
+    isStarted = allowsCablePairing = 1;
+    Mouse wired = { .hasReportNumbers = 1 };
+    UsbReader reader = { .device = &cableUsb, .state = &wired };
+    askForFingers(&reader, &wired);
+    CHECK(wired.pairsByCable && wired.hasFingers);
+    for (int mode = 0; mode < 2; mode++) {
+        cableIgnoresKey = mode;
+        Device *device = findAddress(addresses[1]);
+        if (device && device->isConnected) { unlink_(1, 0x13); pumpCable(20); }
+        if (device) { device->hasKey = device->wantsCall = device->needsName = 0; }
+        wired.cableStatus = 0;
+        wired.cableTime = uptimeMilliseconds();
+        int writes = cableWrites, reads = cableReads;
+        isScanning = 1;
+        CHECK(pairBluetoothCable(&cableUsb) == 0 && cableReads == reads);
+        isScanning = 0;
+        cableBadAddress = 1;
+        CHECK(pairBluetoothCable(&cableUsb) == -X51ErrorInvalid && cableWrites == writes);
+        cableBadAddress = 0;
+        cableError = 1;
+        tendMouse(&reader);
+        CHECK(wired.cableStatus == -X51ErrorDevice && wired.hasFingers);
+        reads = cableReads;
+        tendMouse(&reader);
+        CHECK(cableReads == reads);
+        cableError = 0;
+        cableBadReadback = 1;
+        CHECK(pairBluetoothCable(&cableUsb) == -X51ErrorDevice);
+        device = findAddress(addresses[1]);
+        CHECK(device && !device->cable && !device->cablePending);
+        cableBadReadback = 0;
+        now += 5000000;
+        tendMouse(&reader);
+        CHECK(wired.cableStatus == 1 && device->cableReady && device->cable == &cableUsb);
+        CHECK(!memcmp(cableHost + 9, device->key, 16));
+        memcpy(far[1].key, cableHost + 9, 16);
+        far[1].hasKey = 1;
+        far[1].isPairing = 0;
+        far[1].key[0] ^= mode;       // firmware may keep its old key until radio pairing
+        forgetNewDevices();
+        CHECK(findAddress(addresses[1]) == device);
+        controlBluetooth(X51BluetoothGetKeys, (uintptr_t)&kept);
+        CHECK(kept.count == 1);
+        unsigned calls = ownLinks;
+        pumpCable(100);
+        CHECK(ownLinks == calls);
+        leaveMouse(&reader);
+        CHECK(!device->cable && device->cablePending);
+        tendWishes();
+        tendCalls();
+        CHECK(pairing == device && !calling && device->cablePairing);
+        endCall(device, REASON_NO_ANSWER);
+        tendCalls();
+        CHECK(!calling && pairing == device);    // the retry delay is not bypassed
+        pumpCable(1400);
+        CHECK(ownLinks == calls);
+        eventFor(4, 2, "\x0C\x02\x5A\x01", 4);
+        int rejected = isRejected;
+        pumpCable(6000);
+        CHECK(isRejected == rejected + 1 && device->isReady && device->isEncrypted && !pairing);
+        CHECK(!memcmp(device->key, far[1].key, 16));
+        controlBluetooth(X51BluetoothGetKeys, (uintptr_t)&kept);
+        CHECK(kept.count == 2);
+        uint32_t downs = buttonDowns, ups = buttonUps;
+        FAR(1, far[1].remote[1], 0xA1, 0x31, 1, 0, 0);
+        pumpCable(20);
+        FAR(1, far[1].remote[1], 0xA1, 0x31, 0, 0, 0);
+        pumpCable(20);
+        CHECK(buttonDowns == downs + 1 && buttonUps == ups + 1 && device->mouseTellsFingers);
+        int beforeX = pointerX;
+        uint32_t beforeScroll = scrolledPoints;
+        for (int gesture = 0; gesture < 2; gesture++) {
+            for (int sample = 0; sample < 20; sample++) {
+                uint8_t report[23] = { 0xA1, 0x31, 0, 0, 0 };
+                for (int finger = 0; finger <= gesture; finger++) {
+                    uint32_t places = (uint32_t)(100 + (gesture ? finger * 100 : sample * 16)) | ((uint32_t)(gesture ? sample * 16 : 100) & 0x1FFF) << 13 | 2u << 30;
+                    writeNumber(report + 5 + finger * 9, 4, places);
+                    report[13 + finger * 9] = (uint8_t)finger;
+                }
+                farSends(1, far[1].remote[1], report, 5 + (gesture + 1) * 9);
+                pumpCable(8);
+            }
+            FAR(1, far[1].remote[1], 0xA1, 0x31, 0, 0, 0);
+            pumpCable(120);
+        }
+        CHECK(pointerX > beforeX && scrolledPoints != beforeScroll);
+        unlink_(1, 0x13);
+        pumpCable(20);
+        cableIgnoresKey = 0;
+        device->hasKey = 0;
+        memset(device->key, 0, sizeof device->key);
+        CHECK(controlBluetooth(X51BluetoothSetKeys, (uintptr_t)&kept) == 0);
+        pumpCable(6000);
+        CHECK(device->isReady && device->isEncrypted && !pairing);
+    }
+    puts("Bluetooth cable: host replacement, USB errors, delays, both key modes, encrypted input, and saved-key reconnect: right");
+}
+
+
 
 int main(void) {
     arc4random_buf(program, sizeof program);
@@ -434,6 +580,7 @@ int main(void) {
     int how = setjmp(ended);
     if (!how) runBluetooth();
     CHECK(how == 1);
+    testCable();
     puts("Bluetooth: right");
     return 0;
 }
