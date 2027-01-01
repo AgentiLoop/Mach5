@@ -29,7 +29,7 @@
 </div>
 <img class="emblem" src="/emblem.webp" width="1024" height="1024" alt="The Mach5 icon: a mothership on its way round the globe" fetchpriority="high">
 </div>
-<figure><img src="/desktop.png" width="1280" height="800" alt="The X51 desktop on the Mach5, with a Terminal listing commands and processes" fetchpriority="high"><figcaption>X51 running on the Mach5.</figcaption></figure>
+<figure><a href="/next-web.webp"><img src="/next-web.webp" width="1440" height="900" alt="X51 with its dock at the right edge, torn-off Page and Edit menus at the left, and StrataSphere, Clock, Monitor and Terminal joined in the middle" fetchpriority="high"></a><figcaption>StrataSphere, X51’s own browser, on the first website, which was made on a NeXT computer. Clock, Monitor and Terminal have snapped to it, and its Page and Edit menus are torn off at the left.</figcaption></figure>
 <section id="stratasphere-3d"><h2>ARM64, with the Mac’s GPU behind it</h2>
 <p>The ARM64 Mach5 runs on Apple’s Hypervisor framework. Facet sends X51’s 3D work to Metal on the host GPU. StrataSphere, X51’s own web browser, uses that path for WebGL; native apps and emulators can use Facet3D directly, without OpenGL in between.</p>
 <p>Crazy Taxi already runs in StrataSphere on the Mac VM and on a real Raspberry Pi 5 with 4GB of RAM. On the Pi, X51’s own VideoCore VII driver and shader compiler do the 3D work, using Mesa’s MIT-licensed hardware description—not Metal or Mesa as a runtime.</p>
@@ -39,7 +39,6 @@
 </section>
 <section id="next"><h2>Arranged like a NeXT</h2>
 <p>The dock at the right, menus torn off at the left, and windows that snap together in between. It is all in X51’s settings and your hands: put the dock at any edge, drag a menu by its title to keep it, and drop a window beside another to join them. The code and the icons are X51’s own.</p>
-<figure><a href="/next-web.webp"><img src="/next-web.webp" width="1440" height="900" alt="X51 with its dock at the right edge, torn-off Page and Edit menus at the left, and StrataSphere, Clock, Monitor and Terminal joined in the middle" loading="lazy"></a><figcaption>StrataSphere, X51’s own browser, on the first website, which was made on a NeXT computer. Clock, Monitor and Terminal have snapped to it, and its Page and Edit menus are torn off at the left.</figcaption></figure>
 <figure><a href="/next-files.webp"><img src="/next-files.webp" width="1440" height="900" alt="X51 with a folder shown as columns above the Editor, Monitor and Clock, torn-off File and Edit menus at the left and the dock at the right" loading="lazy"></a><figcaption>Files with its folders as columns, and the volume’s history below them. The Editor, Monitor and Clock are joined to it.</figcaption></figure>
 <figure><a href="/next-code.webp"><img src="/next-code.webp" width="1440" height="900" alt="X51 with C source in the Editor, a turning 3D cube and a Terminal joined side by side, and three torn-off Editor menus at the left" loading="lazy"></a><figcaption>Cube.c in the Editor, compiled by X51’s own cc in the Terminal, and running above it in 3D on ARM64.</figcaption></figure>
 </section>
