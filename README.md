@@ -1,4 +1,4 @@
-<img src="Docs/icon.png" width="128" height="128" alt="A mothership on its way round the globe">
+<img src="Docs/x51-logo.png" width="320" height="320" alt="X51 OS: a mothership on its way round the globe, and the name below it">
 
 # Mach5 and X51
 
