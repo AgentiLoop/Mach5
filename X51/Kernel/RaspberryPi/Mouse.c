@@ -58,6 +58,10 @@ typedef struct {
     int leader;                               // the number of the finger that points
     int restX, restY;                         // less than a pointer point, in 256ths
     int restPoints, restLines;                // summed finger units, and points short of a line
+#ifdef APPLE_SILICON
+    int pairsByCable, cableStatus;
+    uint32_t cableTime;
+#endif
 } Mouse;
 
 static int pointerX = -1, pointerY; // of all mice; -1: not known yet
@@ -298,6 +302,14 @@ static void takeMovement(UsbReader *reader, const uint8_t *report, uint32_t byte
 
 static void tendMouse(UsbReader *reader) {
     Mouse *mouse = reader->state;
+#ifdef APPLE_SILICON
+    if (mouse->pairsByCable && mouse->cableStatus != 1 && (int32_t)(uptimeMilliseconds() - mouse->cableTime) >= 0) {
+        int status = pairBluetoothCable(reader->device);
+        if (status < 0 && status != mouse->cableStatus) kernelPrint("Bluetooth: trackpad cable pairing: error %d\n", -status);
+        mouse->cableStatus = status;
+        mouse->cableTime = uptimeMilliseconds() + (status < 0 ? 5000 : 1000);
+    }
+#endif
     if (!mouse->controllerPlace || mouse->isNamed) return;
     mouse->isNamed = 1;
     nameController(reader, mouse->controllerPlace);
@@ -305,6 +317,9 @@ static void tendMouse(UsbReader *reader) {
 
 static void leaveMouse(UsbReader *reader) {
     Mouse *mouse = reader->state;
+#ifdef APPLE_SILICON
+    if (mouse->pairsByCable) leaveBluetoothCable(reader->device);
+#endif
     leaveController(mouse->controllerPlace);
     for (uint32_t button = 0; button < BUTTON_LIMIT; button++) {
         if (mouse->pressed >> button & 1) addInputEvent(X51InputButtonUp, button | heldModifiers() << 8, (uint32_t)pointerX << 16 | (uint32_t)pointerY);
@@ -316,6 +331,9 @@ static void askForFingers(UsbReader *reader, Mouse *mouse) {
     uint8_t text[18], setting[2] = { FINGERS_REPORT, 1 };
     if (askUsbDevice(reader->device, USB_REQUEST(0x80, 6), 0x0100, 0, text, sizeof text) < 0) return;
     uint32_t maker = text[8] | (uint32_t)text[9] << 8, model = text[10] | (uint32_t)text[11] << 8;
+#ifdef APPLE_SILICON
+    mouse->pairsByCable = maker == MAKER_APPLE && model == TRACKPAD_LIGHTNING && reader->interfaceNumber == 0;
+#endif
     if (mouse->hasReportNumbers && maker == MAKER_APPLE && (model == TRACKPAD_LIGHTNING || model == TRACKPAD_USB_C)) {
         mouse->hasFingers = askUsbDevice(reader->device, USB_REQUEST(0x21, 9), 0x0300 | FINGERS_REPORT, reader->interfaceNumber, setting, sizeof setting) == 0;
     }
