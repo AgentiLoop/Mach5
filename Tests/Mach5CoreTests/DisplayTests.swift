@@ -358,7 +358,7 @@ final class DisplayTests: DesktopTestCase {
         try answer(1, computer)
         // The Terminal is still larger than it was then, in its own picture and the server's, and
         // Settings, which came back at two pixels to a point, has its six backdrops that fine.
-        let large = try window("Terminal", computer), backdrops = 6 * 152 * 72 * 4 * 3
+        let large = try window("Terminal", computer), backdrops = 6 * 258 * 72 * 4 * 3
         let growth = ((large.width * large.height - terminal.width * terminal.height) * 4 * 2 + backdrops) >> 20
         XCTAssertLessThanOrEqual(abs(try freeMegabytes(computer) + growth - atFirst), 2)
         XCTAssertFalse(computer.console.transcriptText.contains("panic"))

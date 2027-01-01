@@ -10,7 +10,10 @@
 #include "Toolkit.h"
 
 #define MARGIN 20
+#define WINDOW_WIDTH 840        // room for all ten tabs, also on the smallest screen
 #define WINDOW_HEIGHT 414
+#define COLUMN_WIDTH 258        // three columns with a gap between fill the window
+#define COLUMN_SPACING 271
 #define HEADING_TOP 58
 #define NOTE_TOP 80
 #define SWATCH_HEIGHT 72
@@ -33,10 +36,9 @@
 #define PLACE_SPACING 131
 #define OUTPUT_TOP 374          // below them, where the computer says what there is
 
-enum { PageLook = 1, PageWindows, PageSound, PageScreen, PageNetwork, PageRadio, PageTime, PageStartup, PageAbout };
-static const char *const pageNames[] = { "Look", "Windows", "Sound", "Screen", "Network", "Wi-Fi", "Time", "Startup", "About" };
-static int hasRadio, hasOwnClock;       // without them there are no pages for them, and those after are further left
-static int windowWidth = 600, columnWidth = 178, columnSpacing = 191;     // three columns with a gap between fill the window
+enum { PageLook = 1, PageWindows, PageSound, PageScreen, PageNetwork, PageRadio, PageBluetooth, PageTime, PageStartup, PageAbout };
+static const char *const pageNames[] = { "Look", "Windows", "Sound", "Screen", "Network", "Wi-Fi", "Bluetooth", "Time", "Startup", "About" };
+static int hasRadio, hasBluetooth, hasOwnClock;     // without them there are no pages for them, and those after are further left
 
 static Window *window;
 static Surface swatches[BACKDROP_COUNT];
@@ -72,7 +74,7 @@ static Surface emblem;
 static struct X51VolumeInformation volume;
 static struct X51NetworkInformation network;
 
-static int hasPage(int page) { return (page != PageRadio || hasRadio) && (page != PageTime || hasOwnClock); }
+static int hasPage(int page) { return (page != PageRadio || hasRadio) && (page != PageBluetooth || hasBluetooth) && (page != PageTime || hasOwnClock); }
 static int tabOf(int page) {
     int tab = page;
     for (int before = PageLook; before < page; before++) tab -= !hasPage(before);
@@ -246,7 +248,7 @@ static void choose(int index) {
 }
 
 static void chooseNetwork(int x, int y) {
-    if (x < MARGIN || x >= windowWidth - MARGIN || y < NETWORKS_TOP || y >= NETWORKS_TOP + NETWORK_ROWS * NETWORK_HEIGHT) return;
+    if (x < MARGIN || x >= WINDOW_WIDTH - MARGIN || y < NETWORKS_TOP || y >= NETWORKS_TOP + NETWORK_ROWS * NETWORK_HEIGHT) return;
     choose(firstFound + (y - NETWORKS_TOP) / NETWORK_HEIGHT);
 }
 
@@ -315,7 +317,7 @@ static void drawRadioState(void) {
 }
 
 static void drawRadio(const Surface *surface) {
-    int width = windowWidth - 2 * MARGIN, height = NETWORK_ROWS * NETWORK_HEIGHT;
+    int width = WINDOW_WIDTH - 2 * MARGIN, height = NETWORK_ROWS * NETWORK_HEIGHT;
     drawRadioState();
     fill(surface, MARGIN - 1, NETWORKS_TOP - 1, width + 2, height + 2, COLOR_EDGE)->cornerRadius = 7;
     fill(surface, MARGIN, NETWORKS_TOP, width, height, 0xFF121A26)->cornerRadius = 6;
@@ -345,6 +347,220 @@ static void drawRadio(const Surface *surface) {
     } else drawNote(PASSWORD_TOP + 5, !chosen ? "Choose a network to join it." : isJoined(chosen->name) ? "This is the network X51 is in." : "An open network: others can listen in.");
 }
 
+// MARK: - Bluetooth
+//
+// The program `bluetooth` does what takes time, and keeps the keys of what is paired; what goes wrong it tells in a pipe.
+
+enum BluetoothTask { BluetoothRests, BluetoothLooks, BluetoothPairs, BluetoothForgets };
+static struct X51Bluetooth bluetooth;
+static struct X51BluetoothDevice devices[X51_BLUETOOTH_LIMIT];  // those that are connected, then the others that are paired, then new ones
+static int deviceCount, firstDevice, hasChosenDevice, hasLookedForDevices;
+static uint8_t chosenDevice[6];
+static struct X51BluetoothDevice taskDevice;                    // which is paired with or forgotten
+static enum BluetoothTask runningBluetoothTask, nextBluetoothTask;
+static int bluetoothProcess, bluetoothSaidLength;
+static char bluetoothSaid[256], bluetoothTrouble[160];          // trouble: what went wrong the last time
+static Button *lookForDevicesButton, *pairButton, *forgetButton, *stopButton;
+
+static const struct X51BluetoothDevice *findChosenDevice(void) {
+    for (int index = 0; hasChosenDevice && index < deviceCount; index++) if (memcmp(devices[index].address, chosenDevice, 6) == 0) return &devices[index];
+    return NULL;
+}
+static int isPairing(void) { return bluetooth.isPairing || runningBluetoothTask == BluetoothPairs || nextBluetoothTask == BluetoothPairs; }
+
+static int compareDevices(const void *left, const void *right) {
+    const struct X51BluetoothDevice *one = left, *other = right;
+    int rank = (other->isConnected ? 2 : other->isPaired) - (one->isConnected ? 2 : one->isPaired), order = strcmp(one->name, other->name);
+    return rank ? rank : order ? order : memcmp(one->address, other->address, 6);
+}
+
+static void scrollDevicesTo(int first) {
+    int last = deviceCount > NETWORK_ROWS ? deviceCount - NETWORK_ROWS : 0;
+    firstDevice = first < 0 ? 0 : first > last ? last : first;
+}
+
+// As with the networks, the list stays while X51 looks again, until it is no longer than the new one.
+static void updateBluetooth(void) {
+    x51ControlNetwork(X51BluetoothGet, (uintptr_t)&bluetooth);
+    if (runningBluetoothTask != BluetoothLooks || (int)bluetooth.deviceCount >= deviceCount) {
+        deviceCount = (int)bluetooth.deviceCount;
+        memcpy(devices, bluetooth.devices, sizeof devices);
+    }
+    if (deviceCount) qsort(devices, (size_t)deviceCount, sizeof devices[0], compareDevices);
+    scrollDevicesTo(firstDevice);
+    const struct X51BluetoothDevice *chosen = findChosenDevice();
+    enum { Nowhere = -1 };
+    int page = tabOf(PageBluetooth), isBusy = isPairing();
+    pairButton->page = !isBusy && chosen && !chosen->isPaired ? page : Nowhere;
+    forgetButton->page = !isBusy && chosen && chosen->isPaired ? page : Nowhere;
+    stopButton->page = runningBluetoothTask == BluetoothPairs || nextBluetoothTask == BluetoothPairs ? page : Nowhere;
+    redrawWindow(window);
+}
+
+static void startNextBluetoothTask(void);
+
+static void hearBluetooth(int descriptor) {
+    char part[128];
+    int status = 0, count = (int)read(descriptor, part, sizeof part), room = (int)sizeof bluetoothSaid - 1 - bluetoothSaidLength;
+    if (count > 0) {            // a long list is no trouble, and need not be kept
+        if (count > room) count = room;
+        memcpy(bluetoothSaid + bluetoothSaidLength, part, (size_t)count);
+        bluetoothSaidLength += count;
+        return;
+    }
+    watchDescriptor(descriptor, NULL);
+    close(descriptor);
+    waitpid(bluetoothProcess, &status, 0);
+    bluetoothSaid[bluetoothSaidLength] = 0;
+    const char *trouble = strstr(bluetoothSaid, "bluetooth: ");
+    if (trouble && nextBluetoothTask == BluetoothRests) {
+        int isAboutDevice = runningBluetoothTask != BluetoothLooks;
+        trouble += 11;
+        snprintf(bluetoothTrouble, sizeof bluetoothTrouble, "%s%s%.*s", isAboutDevice ? taskDevice.name : "", isAboutDevice ? ": " : "", (int)strcspn(trouble, "\n"), trouble);
+    }
+    runningBluetoothTask = BluetoothRests;
+    startNextBluetoothTask();
+    updateBluetooth();
+}
+
+static void startNextBluetoothTask(void) {
+    static const char *const operations[] = { NULL, "scan", "pair", "forget" };
+    char address[18];
+    int output[2];
+    enum BluetoothTask task = nextBluetoothTask;
+    nextBluetoothTask = BluetoothRests;
+    if (task == BluetoothRests || pipe(output) < 0) return;
+    snprintf(address, sizeof address, "%02x:%02x:%02x:%02x:%02x:%02x", taskDevice.address[0], taskDevice.address[1], taskDevice.address[2], taskDevice.address[3], taskDevice.address[4], taskDevice.address[5]);
+    bluetoothProcess = fork();
+    if (bluetoothProcess == 0) {
+        dup2(output[1], 1);
+        dup2(output[1], 2);
+        close(output[0]); close(output[1]);
+        setpgid(0, 0);
+        signal(SIGPIPE, SIG_DFL);
+        execve("/System/Programs/bluetooth", (char *[]){ "bluetooth", (char *)operations[task], task == BluetoothLooks ? NULL : address, NULL }, environ);
+        _exit(1);
+    }
+    close(output[1]);
+    if (bluetoothProcess < 0) { close(output[0]); strcpy(bluetoothTrouble, "There is not enough memory."); return; }
+    bluetoothTrouble[0] = 0;
+    bluetoothSaidLength = 0;
+    runningBluetoothTask = task;
+    watchDescriptor(output[0], hearBluetooth);
+}
+
+// One at a time. What is asked for while X51 looks around is done after that.
+static void doWithBluetooth(enum BluetoothTask task) {
+    nextBluetoothTask = task;
+    if (runningBluetoothTask == BluetoothRests) startNextBluetoothTask();
+    updateBluetooth();
+}
+
+static void lookForDevices(Window *shown, Button *button) { if (runningBluetoothTask == BluetoothRests && !isPairing()) doWithBluetooth(BluetoothLooks); }
+static void pairDevice(Window *shown, Button *button) {
+    const struct X51BluetoothDevice *chosen = findChosenDevice();
+    if (!chosen || chosen->isPaired || isPairing() || runningBluetoothTask == BluetoothForgets) return;
+    taskDevice = *chosen;
+    doWithBluetooth(BluetoothPairs);
+}
+static void forgetDevice(Window *shown, Button *button) {
+    const struct X51BluetoothDevice *chosen = findChosenDevice();
+    if (!chosen || !chosen->isPaired || isPairing() || runningBluetoothTask == BluetoothForgets) return;
+    taskDevice = *chosen;
+    doWithBluetooth(BluetoothForgets);
+}
+// The program only waits for the pairing. To forget the device ends it.
+static void stopPairing(Window *shown, Button *button) {
+    if (runningBluetoothTask == BluetoothPairs) {
+        nextBluetoothTask = BluetoothForgets;
+        kill(bluetoothProcess, SIGTERM);
+    } else if (nextBluetoothTask == BluetoothPairs) nextBluetoothTask = BluetoothRests;
+    updateBluetooth();
+}
+
+static void chooseDevice(int index) {
+    if (index < 0 || index >= deviceCount) return;
+    hasChosenDevice = 1;
+    memcpy(chosenDevice, devices[index].address, 6);
+    if (!isPairing()) bluetoothTrouble[0] = 0;
+    if (index < firstDevice) scrollDevicesTo(index);
+    if (index >= firstDevice + NETWORK_ROWS) scrollDevicesTo(index - NETWORK_ROWS + 1);
+    updateBluetooth();
+}
+
+static void clickDevice(int x, int y) {
+    if (x < MARGIN || x >= WINDOW_WIDTH - MARGIN || y < NETWORKS_TOP || y >= NETWORKS_TOP + NETWORK_ROWS * NETWORK_HEIGHT) return;
+    chooseDevice(firstDevice + (y - NETWORKS_TOP) / NETWORK_HEIGHT);
+}
+
+// Whether the key was for this page.
+static int useBluetoothKey(uint32_t usage) {
+    const struct X51BluetoothDevice *chosen = findChosenDevice();
+    if (usage == 0x51 || usage == 0x52) { chooseDevice(!chosen ? 0 : (int)(chosen - devices) + (usage == 0x51 ? 1 : -1)); return 1; }
+    if (usage == 0x28 || usage == 0x58) { pairDevice(window, pairButton); return 1; }
+    return 0;
+}
+
+// The first time the page is seen X51 looks around.
+static void tendBluetooth(void) {
+    if (pageInSight() != PageBluetooth) return;
+    updateBluetooth();
+    if (hasLookedForDevices || runningBluetoothTask != BluetoothRests || isPairing()) return;
+    hasLookedForDevices = 1;
+    doWithBluetooth(BluetoothLooks);
+}
+
+static void drawBluetoothState(void) {
+    char title[128], note[200] = "";
+    int connected = 0, isOwn = runningBluetoothTask == BluetoothPairs || nextBluetoothTask == BluetoothPairs;
+    for (int index = 0; index < deviceCount; index++) connected += devices[index].isConnected != 0;
+    if (bluetooth.isPairing && bluetooth.codeDigits) {
+        snprintf(title, sizeof title, "Type %0*u on %s", (int)bluetooth.codeDigits, (unsigned)bluetooth.code, isOwn ? taskDevice.name : "the keyboard");
+        strcpy(note, "And then Return, on that keyboard.");
+    } else if (isPairing()) {
+        snprintf(title, sizeof title, "Pairing with %s", isOwn ? taskDevice.name : "a device");
+        strcpy(note, nextBluetoothTask == BluetoothPairs ? "As soon as X51 has looked around." : "This can take some seconds.");
+    } else if (bluetooth.state == X51RadioFailed) {
+        strcpy(title, "Bluetooth does not work");
+        snprintf(note, sizeof note, "%s", strerror((int)bluetooth.error));
+    } else {
+        if (bluetooth.state == X51RadioStarting) strcpy(title, "Bluetooth is starting");
+        else if (connected) snprintf(title, sizeof title, "%d connected", connected);
+        else strcpy(title, "Nothing is connected");
+        strcpy(note, runningBluetoothTask == BluetoothLooks ? "Looking for keyboards and mice" : "Something new is found after it is switched off and on again.");
+    }
+    int room = lookForDevicesButton->frame.x - MARGIN - 12;
+    drawText(&boldFont, &window->surface, MARGIN, 58, fittedText(&boldFont, title, room), COLOR_INK);
+    drawText(&smallFont, &window->surface, MARGIN, 82, fittedText(&smallFont, bluetoothTrouble[0] ? bluetoothTrouble : note, room), bluetoothTrouble[0] ? COLOR_ACCENT_WARM : COLOR_INK_QUIET);
+}
+
+static void drawBluetooth(const Surface *surface) {
+    int width = WINDOW_WIDTH - 2 * MARGIN, height = NETWORK_ROWS * NETWORK_HEIGHT;
+    drawBluetoothState();
+    fill(surface, MARGIN - 1, NETWORKS_TOP - 1, width + 2, height + 2, COLOR_EDGE)->cornerRadius = 7;
+    fill(surface, MARGIN, NETWORKS_TOP, width, height, 0xFF121A26)->cornerRadius = 6;
+    for (int row = 0; row < NETWORK_ROWS && firstDevice + row < deviceCount; row++) {
+        const struct X51BluetoothDevice *shown = &devices[firstDevice + row];
+        const char *state = shown->isConnected ? "Connected" : shown->isPaired ? "Not connected" : "New";
+        int top = NETWORKS_TOP + row * NETWORK_HEIGHT, middle = top + (NETWORK_HEIGHT - smallFont.cellHeight) / 2;
+        if (hasChosenDevice && memcmp(shown->address, chosenDevice, 6) == 0) fill(surface, MARGIN + 2, top + 2, width - 4, NETWORK_HEIGHT - 4, 0xFF2F5F96)->cornerRadius = 5;
+        if (shown->isConnected) {
+            drawLine(surface, MARGIN + 12, top + 15, MARGIN + 16, top + 19, 2, COLOR_ACCENT_WARM);
+            drawLine(surface, MARGIN + 16, top + 19, MARGIN + 24, top + 10, 2, COLOR_ACCENT_WARM);
+        }
+        drawText(&smallFont, surface, MARGIN + 34, middle, fittedText(&smallFont, shown->name, width - 290), COLOR_INK);
+        drawText(&smallFont, surface, MARGIN + width - 236, middle, shown->kind == X51BluetoothKeyboard ? "Keyboard" : "Mouse", COLOR_INK_QUIET);
+        drawText(&smallFont, surface, MARGIN + width - 20 - textWidth(&smallFont, state), middle, state, COLOR_INK_QUIET);
+    }
+    if (!deviceCount) drawText(&smallFont, surface, MARGIN + 34, NETWORKS_TOP + 7, runningBluetoothTask == BluetoothLooks || !hasLookedForDevices ? "Looking for keyboards and mice" : "No keyboard or mouse is in reach.", COLOR_INK_QUIET);
+    if (deviceCount > NETWORK_ROWS) {
+        int length = height * NETWORK_ROWS / deviceCount;
+        fill(surface, MARGIN + width - 7, NETWORKS_TOP + 3 + (height - 6 - length) * firstDevice / (deviceCount - NETWORK_ROWS), 4, length, 0xFF53647F)->cornerRadius = 2;
+    }
+    const struct X51BluetoothDevice *chosen = findChosenDevice();
+    drawNote(PASSWORD_TOP + 5, isPairing() ? "Keep it near until it is paired." : !chosen ? "Choose a keyboard or a mouse to pair with it." : chosen->isPaired ? "It connects by itself when it is used." : "New: it has to be paired once.");
+}
+
 // MARK: - The time. The program timekeeper sets the clock by a time server, and to the zone that is chosen here.
 
 #define SEARCH_LEFT 92
@@ -356,7 +572,7 @@ static int zoneCount, foundZoneCount, firstZone;
 static char chosenZone[X51_LONGEST_TIME_ZONE], zoneTrouble[96];
 static TextField search;
 
-static Rectangle searchFrame(void) { return (Rectangle){ SEARCH_LEFT, PASSWORD_TOP, windowWidth - MARGIN - SEARCH_LEFT, 28 }; }
+static Rectangle searchFrame(void) { return (Rectangle){ SEARCH_LEFT, PASSWORD_TOP, WINDOW_WIDTH - MARGIN - SEARCH_LEFT, 28 }; }
 
 // As people write it: New York for New_York.
 static const char *shownZone(const char *name) {
@@ -435,7 +651,7 @@ static void chooseZone(int row) {
 static void clickZone(int x, int y) {
     Rectangle frame = searchFrame();
     if (!isEmpty(intersection(frame, (Rectangle){ x, y, 1, 1 }))) { clickField(&search, frame, x); redrawWindow(window); return; }
-    if (x < MARGIN || x >= windowWidth - MARGIN || y < NETWORKS_TOP || y >= NETWORKS_TOP + NETWORK_ROWS * NETWORK_HEIGHT) return;
+    if (x < MARGIN || x >= WINDOW_WIDTH - MARGIN || y < NETWORKS_TOP || y >= NETWORKS_TOP + NETWORK_ROWS * NETWORK_HEIGHT) return;
     chooseZone(firstZone + (y - NETWORKS_TOP) / NETWORK_HEIGHT);
 }
 
@@ -455,7 +671,7 @@ static void tendTime(void) { if (pageInSight() == PageTime) redrawWindow(window)
 
 static void drawTime(const Surface *surface) {
     char text[200] = "No time server has answered yet.", server[160];
-    int width = windowWidth - 2 * MARGIN, height = NETWORK_ROWS * NETWORK_HEIGHT;
+    int width = WINDOW_WIDTH - 2 * MARGIN, height = NETWORK_ROWS * NETWORK_HEIGHT;
     time_t now = time(NULL);
     uint32_t universal = (uint32_t)now - (uint32_t)network.clockOffset;
     FILE *file = fopen(X51_TIME_SERVER_FILE, "r");
@@ -531,7 +747,7 @@ static void showSettings(void) {
 }
 
 static Rectangle swatchFrame(int index) {
-    return (Rectangle){ MARGIN + index % 3 * columnSpacing, SWATCH_TOP + index / 3 * SWATCH_SPACING, columnWidth, SWATCH_HEIGHT };
+    return (Rectangle){ MARGIN + index % 3 * COLUMN_SPACING, SWATCH_TOP + index / 3 * SWATCH_SPACING, COLUMN_WIDTH, SWATCH_HEIGHT };
 }
 
 static void drawLook(const Surface *surface) {
@@ -550,7 +766,7 @@ static void drawLook(const Surface *surface) {
 
 static void drawFact(int row, const char *label, const char *value) {
     int y = HEADING_TOP + 6 + row * 34;
-    if (row) fill(&window->surface, MARGIN, y - 9, windowWidth - 2 * MARGIN - (row == 1 && pageInSight() == PageAbout ? 76 : 0), 1, COLOR_PAPER_RAISED);
+    if (row) fill(&window->surface, MARGIN, y - 9, WINDOW_WIDTH - 2 * MARGIN - (row == 1 && pageInSight() == PageAbout ? 76 : 0), 1, COLOR_PAPER_RAISED);
     drawText(&boldFont, &window->surface, MARGIN, y, label, COLOR_INK);
     drawText(&smallFont, &window->surface, 150, y, value, COLOR_INK_QUIET);
 }
@@ -560,7 +776,7 @@ static void drawAbout(void) {
     uint32_t blocksPerMegabyte = volume.blockSize ? 1048576 / volume.blockSize : 1;
     snprintf(text, sizeof text, "%s %s", machine.systemName, machine.release);
     drawFact(0, "System", text);
-    if (emblem.memory) placeSurface(X51DrawBlend, &emblem, &window->surface, windowWidth - MARGIN - 64, HEADING_TOP - 3);     // beside the first two
+    if (emblem.memory) placeSurface(X51DrawBlend, &emblem, &window->surface, WINDOW_WIDTH - MARGIN - 64, HEADING_TOP - 3);     // beside the first two
     drawFact(1, "Computer", machine.machine);
     if (machine.processorMegahertz >= 1000) snprintf(text, sizeof text, "%u.%02u GHz", machine.processorMegahertz / 1000, machine.processorMegahertz % 1000 / 10);
     else if (machine.processorMegahertz) snprintf(text, sizeof text, "%u MHz", machine.processorMegahertz);
@@ -656,6 +872,7 @@ static void drawSettings(Window *shown) {
         break;
     case PageNetwork: drawNetwork(); break;
     case PageRadio: drawRadio(&shown->surface); break;
+    case PageBluetooth: drawBluetooth(&shown->surface); break;
     case PageTime: drawTime(&shown->surface); break;
     case PageStartup:
         drawHeading(HEADING_TOP, "Start with the desktop");
@@ -671,6 +888,7 @@ static void drawSettings(Window *shown) {
 
 static void scrollLists(Window *shown, int lines) {
     if (pageInSight() == PageRadio) scrollNetworksTo(firstFound + lines);
+    else if (pageInSight() == PageBluetooth) scrollDevicesTo(firstDevice + lines);
     else if (pageInSight() == PageTime) scrollZonesTo(firstZone + lines);
     else return;
     redrawWindow(shown);
@@ -696,6 +914,7 @@ static void followPointer(Window *shown, enum WindowMessageKind kind, int x, int
             redrawWindow(shown);
         } else chooseNetwork(x, y);
     }
+    if (kind == WindowButtonDown && button == 0 && pageInSight() == PageBluetooth) clickDevice(x, y);
     if (kind == WindowButtonDown && button == 0 && pageInSight() == PageTime) clickZone(x, y);
     if (kind == WindowButtonDown && button == 0 && pageInSight() == PageSound && isOnSlider(VOLUME_TOP, x, y)) isSettingVolume = 1;
     if (kind == WindowButtonDown && button == 0 && pageInSight() == PageWindows && isOnSlider(OPACITY_TOP, x, y)) isSettingOpacity = 1;
@@ -720,6 +939,7 @@ static void switchSound(Window *shown, Button *button) { changeNumber(soundKinds
 
 static void turnPage(Window *shown, uint32_t usage, uint32_t modifiers) {
     if (pageInSight() == PageRadio && useRadioKey(usage, modifiers)) return;
+    if (pageInSight() == PageBluetooth && useBluetoothKey(usage)) return;
     if (pageInSight() == PageTime && useTimeKey(usage, modifiers)) return;
     if (usage == 0x4F) showPage(shown, shown->page + 1);
     if (usage == 0x50) showPage(shown, shown->page - 1);
@@ -810,7 +1030,7 @@ static void lookForSecond(void) {
     for (int index = 0; index < 2; index++) mainButtons[index]->page = isThere ? tabOf(PageScreen) : -1;
     if (isThere == hasSecond) return;
     hasSecond = isThere;
-    resizeWindow(window, windowWidth, WINDOW_HEIGHT + (hasSecond ? SECOND_HEIGHT : 0));
+    resizeWindow(window, WINDOW_WIDTH, WINDOW_HEIGHT + (hasSecond ? SECOND_HEIGHT : 0));
 }
 // Only those that are there have a button, beside each other from the left.
 static void lookForOutputs(void) {
@@ -848,18 +1068,18 @@ int main(void) {
     hasRadio = x51ControlNetwork(X51NetworkGetRadio, (uintptr_t)&radio) == 0;
     x51ControlNetwork(X51NetworkGetInformation, (uintptr_t)&network);
     hasOwnClock = x51SetClock(0, 0, network.clockOffset) == 0;
-    if (hasRadio) { windowWidth = 660; columnWidth = 198; columnSpacing = 211; }
+    hasBluetooth = x51ControlNetwork(X51BluetoothGet, (uintptr_t)&bluetooth) == 0;
     if (startCount) qsort(names, (size_t)startCount, sizeof names[0], compareNames);
     for (int index = 0; index < BACKDROP_COUNT; index++) {
-        swatches[index] = createSurface(columnWidth, SWATCH_HEIGHT, 4);
+        swatches[index] = createSurface(COLUMN_WIDTH, SWATCH_HEIGHT, 4);
         if (!swatches[index].memory) { fprintf(stderr, "Settings: out of memory\n"); return 1; }
         drawBackdrop(&swatches[index], index);
     }
     finishDrawing();
     emblem = loadIcon("X51");
-    window = createWindow("Settings", windowWidth, WINDOW_HEIGHT, 0);
+    window = createWindow("Settings", WINDOW_WIDTH, WINDOW_HEIGHT, 0);
     rememberWindow(window, "");
-    window->x = 280;
+    window->x = 180;
     window->y = 90;
     window->draw = drawSettings;
     window->pointerEvent = followPointer;
@@ -876,20 +1096,28 @@ int main(void) {
     for (int index = 0; index < 3; index++) orderButtons[index] = addControl(PageWindows, ButtonChoice, CHOICES_LEFT + index * CHOICE_SPACING, 140, 98, orderLabels[index], index, chooseOrder);
     for (int index = 0; index < 4; index++) edgeButtons[index] = addControl(PageWindows, ButtonChoice, CHOICES_LEFT + index * 98, EDGE_TOP, 92, edgeLabels[index], index, chooseEdge);
     movement = addControl(PageWindows, ButtonSwitch, MARGIN, 222, 300, "Things glide into place", 0, switchMovement);
-    for (int index = 0; index < BEEP_COUNT; index++) beepButtons[index] = addControl(PageSound, ButtonChoice, MARGIN + index % 3 * columnSpacing, BEEP_TOP + index / 3 * 36, columnWidth, beepName(index), index, chooseBeep);
+    for (int index = 0; index < BEEP_COUNT; index++) beepButtons[index] = addControl(PageSound, ButtonChoice, MARGIN + index % 3 * COLUMN_SPACING, BEEP_TOP + index / 3 * 36, COLUMN_WIDTH, beepName(index), index, chooseBeep);
     for (int index = 0; index < SOUND_KIND_COUNT; index++) soundSwitches[index] = addControl(PageSound, ButtonSwitch, MARGIN, SOUNDS_TOP + index * 33, 400, soundKinds[index].label, index, switchSound);
     for (int index = 0; index < SOUND_OUTPUT_COUNT; index++) placeButtons[index] = addControl(PageSound, ButtonChoice, CHOICES_LEFT + index * PLACE_SPACING, OUTPUT_TOP, PLACE_SPACING - 3, soundPlaces[index].label, soundPlaces[index].output, choosePlace);
     remembering = addControl(PageStartup, ButtonSwitch, MARGIN, REMEMBER_TOP, 400, "Remember the desktop", 0, switchRemembering);
     for (int index = 0; index < startCount; index++) {
-        startSwitches[index] = addControl(PageStartup, ButtonSwitch, MARGIN + index % 3 * columnSpacing, GRID_TOP + index / 3 * 38, columnWidth, names[index], index, switchStart);
+        startSwitches[index] = addControl(PageStartup, ButtonSwitch, MARGIN + index % 3 * COLUMN_SPACING, GRID_TOP + index / 3 * 38, COLUMN_WIDTH, names[index], index, switchStart);
     }
     if (hasRadio) {
-        lookButton = addControl(PageRadio, ButtonPush, windowWidth - MARGIN - 110, 58, 110, "Look Again", 0, lookAgain);
-        leaveButton = addControl(PageRadio, ButtonPush, windowWidth - MARGIN - 206, 58, 90, "Leave", 0, leaveNetwork);
-        joinButton = addControl(PageRadio, ButtonPush, windowWidth - MARGIN - 100, PASSWORD_TOP, 100, "Join", 0, joinNetwork);
-        showButton = addControl(PageRadio, ButtonSwitch, windowWidth - MARGIN - 212, PASSWORD_TOP, 100, "Show", 0, showPassword);
+        lookButton = addControl(PageRadio, ButtonPush, WINDOW_WIDTH - MARGIN - 110, 58, 110, "Look Again", 0, lookAgain);
+        leaveButton = addControl(PageRadio, ButtonPush, WINDOW_WIDTH - MARGIN - 206, 58, 90, "Leave", 0, leaveNetwork);
+        joinButton = addControl(PageRadio, ButtonPush, WINDOW_WIDTH - MARGIN - 100, PASSWORD_TOP, 100, "Join", 0, joinNetwork);
+        showButton = addControl(PageRadio, ButtonSwitch, WINDOW_WIDTH - MARGIN - 212, PASSWORD_TOP, 100, "Show", 0, showPassword);
         updateRadio();
         repeatEvery(500, tendRadio);
+    }
+    if (hasBluetooth) {
+        lookForDevicesButton = addControl(PageBluetooth, ButtonPush, WINDOW_WIDTH - MARGIN - 110, 58, 110, "Look Again", 0, lookForDevices);
+        pairButton = addControl(PageBluetooth, ButtonPush, WINDOW_WIDTH - MARGIN - 100, PASSWORD_TOP, 100, "Pair", 0, pairDevice);
+        forgetButton = addControl(PageBluetooth, ButtonPush, WINDOW_WIDTH - MARGIN - 100, PASSWORD_TOP, 100, "Forget", 0, forgetDevice);
+        stopButton = addControl(PageBluetooth, ButtonPush, WINDOW_WIDTH - MARGIN - 100, PASSWORD_TOP, 100, "Stop", 0, stopPairing);
+        updateBluetooth();
+        repeatEvery(500, tendBluetooth);
     }
     if (hasOwnClock) {
         readZones();
@@ -902,7 +1130,7 @@ int main(void) {
     struct X51DisplayInformation display = readDisplay();
     shownSize = (DisplaySize){ (int)(display.width * display.scale), (int)(display.height * display.scale), (int)display.scale };
     for (uint32_t index = 0; index < sizes.count; index++) {
-        sizeButtons[index] = addControl(PageScreen, ButtonChoice, MARGIN + (int)index % 3 * columnSpacing, GRID_TOP + (int)index / 3 * 38, columnWidth, nameOfSize(listedSize((int)index)), (int)index, chooseSize);
+        sizeButtons[index] = addControl(PageScreen, ButtonChoice, MARGIN + (int)index % 3 * COLUMN_SPACING, GRID_TOP + (int)index / 3 * 38, COLUMN_WIDTH, nameOfSize(listedSize((int)index)), (int)index, chooseSize);
     }
     static const struct { const char *label; int displays; } seconds[] = { { "Same picture", DisplaysMirrored }, { "At the left", DisplaysSecondAtLeft }, { "At the right", DisplaysSecondAtRight } };
     for (int index = 0; index < 3; index++) secondButtons[index] = addControl(PageScreen, ButtonChoice, CHOICES_LEFT + index * 124, SECOND_TOP, 118, seconds[index].label, seconds[index].displays, chooseSecond);

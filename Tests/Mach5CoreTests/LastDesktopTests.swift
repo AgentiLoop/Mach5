@@ -45,7 +45,7 @@ final class LastDesktopTests: DesktopTestCase {
         try move("Home", toX: 500, y: 420, computer)
         try click(Self.dockSlots[5], computer)
         try computer.run(Mach5Computer.coreFrequency)
-        try move("Settings", toX: 340, y: 0, computer)
+        try move("Settings", toX: 40, y: 0, computer)
         try doubleClick(window("Monitor", computer).handle, computer)
         XCTAssertEqual(try window("Monitor", computer).height, 32)
         try click(window("Home", computer).handle, computer)

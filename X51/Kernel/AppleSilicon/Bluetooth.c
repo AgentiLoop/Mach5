@@ -879,7 +879,8 @@ int controlBluetooth(uint32_t operation, uintptr_t address) {
     if (operation != X51BluetoothScan && (status = copyFromUser(given, address, sizeof given)) < 0) return status;
     if ((status = start()) < 0) return status;
     if (operation == X51BluetoothScan) { wantsScan = 1; return waitWhile(looksAround); }
-    if (wantsPairing || wantsForgetting || (pairing && operation == X51BluetoothPair)) return -X51ErrorBusy;
+    if (wantsForgetting || ((pairing || wantsPairing) && operation == X51BluetoothPair)) return -X51ErrorBusy;
+    if (wantsPairing) { wantsPairing = 0; bluetooth.error = X51ErrorInterrupted; tellAll(); }        // it has not begun yet
     copyAddress(wantedAddress, given);
     if (!findAddress(wantedAddress)) return -X51ErrorNotFound;
     if (operation == X51BluetoothPair) { wantsPairing = 1; return waitWhile(beginsPairing); }

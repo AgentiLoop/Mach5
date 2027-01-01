@@ -114,12 +114,12 @@ class DesktopTestCase: XCTestCase {
     enum SettingsPage: Int { case look, windows, sound, screen, network, startup, about }
 
     func showPage(_ page: SettingsPage, of settings: ListedWindow, _ computer: Mach5Computer) throws {
-        let middles = [54, 130, 211, 286, 371, 458, 536]    // on each tab whichever is in front
+        let middles = [55, 170, 291, 407, 531, 658, 775]    // on each tab whichever is in front
         try click((settings.x + middles[page.rawValue], settings.y + 32 + 24), computer)
     }
 
     /// The middle of a control in the grid of three columns that the pages Screen and Startup have.
-    func gridPlace(_ index: Int, of settings: ListedWindow) -> (x: Int, y: Int) { (settings.x + 20 + index % 3 * 191 + 20, settings.y + 32 + 112 + index / 3 * 38 + 14) }
+    func gridPlace(_ index: Int, of settings: ListedWindow) -> (x: Int, y: Int) { (settings.x + 20 + index % 3 * 271 + 20, settings.y + 32 + 112 + index / 3 * 38 + 14) }
 
     func title(inFront computer: Mach5Computer) throws -> String? { try windows(computer).first(where: \.isFocused)?.title }
 

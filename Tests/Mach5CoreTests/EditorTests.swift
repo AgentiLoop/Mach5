@@ -272,7 +272,7 @@ final class EditorTests: DesktopTestCase {
         func press(_ x: Int, _ y: Int) throws { try click((settings.x + x, settings.y + 32 + y), computer) }
         func corner() -> [UInt8] { part(picture(computer), x: 1240, y: 300, width: 20, height: 20) }
         let harbour = corner()
-        try press(20 + 191 * 2 + 70, 120) // Moss
+        try press(20 + 271 * 2 + 70, 120) // Moss
         let moss = corner()
         XCTAssertNotEqual(moss, harbour)
 
@@ -319,7 +319,7 @@ final class EditorTests: DesktopTestCase {
         try press(0x4F, modifiers: 0, times: 4, computer)   // to About, where there is nothing to click
         let about = page()
         XCTAssertNotEqual(about, look)
-        for (x, y) in [(440, 120), (40, 312), (239, 74), (343, 154), (40, 236), (40, 126), (231, 126)] { try click((settings.x + x, settings.y + 32 + y), computer) }
+        for (x, y) in [(600, 120), (40, 312), (239, 74), (343, 154), (40, 236), (40, 126), (311, 126)] { try click((settings.x + x, settings.y + 32 + y), computer) }
         XCTAssertFalse(try output(of: "attr /Home/.desktop/System 2>&1", computer).contains(": 1"), "a control out of sight was used")
         XCTAssertEqual([computer.display.width, computer.display.height], [1280, 800])
         try press(0x50, modifiers: 0, times: 6, computer)   // back, and no further than the first
