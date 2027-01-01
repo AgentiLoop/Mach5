@@ -148,6 +148,30 @@ static uint64_t shareGlass(uint64_t byteCount) {
     for (uint64_t offset = 0; offset < byteCount; offset += DEVICE_PAGE) pictureTable[offset / DEVICE_PAGE] = (glass + offset) | ENTRY_WHOLE_PAGE | ENTRY_IS_THERE;
     return forgetTables(PICTURE_TRANSLATION) ? SEEN_FROM : 0;
 }
+// A screen in two halves is lit at once only in the size that uses both, and some seconds later in others. The display
+// processor makes the picture as large as that by itself. How it is asked is from m1n1, too (src/dcp_iboot.c).
+#define HALVES_WIDTH            5120u
+#define HALVES_HEIGHT           2880u
+enum { AskSwapBegin = 15, AskSwapLayer = 16, AskSwapEnd = 18 };
+typedef struct { uint32_t width, height, left, top; } Place;
+static int showEnlarged(uint64_t seen, uint32_t width, uint32_t height, uint32_t bytesPerRow) {
+    const Surface surface = { .planes = { { .address = seen, .bytesPerRow = bytesPerRow, .format = FORMAT_ROWS } }, .planeCount = 1, .width = width, .height = height, .format = FORMAT_TEN_BITS, .colors = COLORS_USUAL, .curve = CURVE_USUAL };
+    const uint32_t isWide = width * HALVES_HEIGHT >= height * HALVES_WIDTH, all[3] = { 0 };
+    const Place from = { width, height, 0, 0 };
+    Place to = { isWide ? HALVES_WIDTH : (width * HALVES_HEIGHT / height & ~1u), isWide ? (height * HALVES_WIDTH / width & ~1u) : HALVES_HEIGHT, 0, 0 };
+    to.left = (HALVES_WIDTH - to.width) / 2;
+    to.top = (HALVES_HEIGHT - to.height) / 2;
+    for (uint32_t more = 0; more <= 8; more += 8) {     // firmware from 13.3 on has 8 bytes more behind the surface
+        uint8_t layer[8 + sizeof surface + 8 + 2 * sizeof(Place) + 4] = { 0 };
+        memcpy(layer + 8, &surface, sizeof surface);
+        memcpy(layer + 8 + sizeof surface + more, &from, sizeof from);
+        memcpy(layer + 8 + sizeof surface + more + sizeof from, &to, sizeof to);
+        if (!askDisplay(AskSwapBegin, NULL, 0, PATIENCE_MILLISECONDS)) return 0;
+        int isRight = askDisplay(AskSwapLayer, layer, (uint32_t)sizeof layer - 8 + more, PATIENCE_MILLISECONDS);
+        if (askDisplay(AskSwapEnd, all, sizeof all, PATIENCE_MILLISECONDS) && isRight) return 1;
+    }
+    return 0;
+}
 static int connectHalf(uint32_t way);
 static int lacks(const char *what) { if (!trouble && !isLost) kernelPrint("Second monitor: %s\n", what); return 0; }       // another may be plugged in
 static int showOnSecond(void) {
@@ -165,16 +189,23 @@ static int showOnSecond(void) {
     if (!askDisplay(AskPower, &on, 1, 5000)) return lacks("the screen does not go on");
     kernelPrint("Second monitor timing: %u ms uptime, power request accepted\n", (unsigned)uptimeMilliseconds());
     listenFor(100);
-    if (!chooseMode(&mode, width, height)) return 0;
+    if (!chooseMode(&mode, HALVES_WIDTH, HALVES_HEIGHT)) return 0;
+    int isEnlarged = mode.size.isUsable && mode.color.isUsable;
+    if (!isEnlarged && !chooseMode(&mode, width, height)) return 0;
     if (!mode.size.isUsable || !mode.color.isUsable) return lacks("the screen has not the size of the first monitor");
     uint64_t seen = shareGlass((uint64_t)bytesPerRow * height);
     if (!seen) return lacks("the first monitor's picture does not fit");
     kernelPrint("Second monitor timing: %u ms uptime, mode request begins\n", (unsigned)uptimeMilliseconds());
     if (!askDisplay(AskMode, &mode, sizeof mode, 5000)) { listenFor(500); if (!askDisplay(AskMode, &mode, sizeof mode, 5000)) return lacks("the screen does not take the size"); }
     kernelPrint("Second monitor timing: %u ms uptime, mode accepted, surface request begins\n", (unsigned)uptimeMilliseconds());
-    if (!showSurface(seen, width, height, bytesPerRow)) return lacks("the screen does not take the picture");
+    if (isEnlarged && !showEnlarged(seen, width, height, bytesPerRow)) {
+        kernelPrint("Second monitor: the picture is not made larger\n");
+        if (!chooseMode(&mode, width, height) || !mode.size.isUsable || !askDisplay(AskMode, &mode, sizeof mode, 5000)) return lacks("the screen has not the size of the first monitor");
+        isEnlarged = 0;
+    }
+    if (!isEnlarged && !showSurface(seen, width, height, bytesPerRow)) return lacks("the screen does not take the picture");
     kernelPrint("Second monitor timing: %u ms uptime, surface accepted (panel illumination not measured)\n", (unsigned)uptimeMilliseconds());
-    kernelPrint("Second monitor: its screen has %u x %u, %u pictures a second\n", (unsigned)width, (unsigned)height, (unsigned)((mode.size.rate + 0x8000) >> 16));
+    kernelPrint("Second monitor: its screen has %u x %u, %u pictures a second\n", (unsigned)mode.size.width, (unsigned)mode.size.height, (unsigned)((mode.size.rate + 0x8000) >> 16));
     return 1;
 }
 
