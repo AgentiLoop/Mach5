@@ -16,11 +16,7 @@
 #include "DisplaySound.h"
 
 #define PICTURE_TABLES          2u              // 64 MB: 5120 x 2880 are 57
-// Two places it can see a picture at. The next one goes to the place that is not in use: it reads all the time, and may still
-// know what was at a place before. Rows of 1920 pixels read as ones of 5120 are the picture several times beside itself.
-#define PICTURE_PLACES          2u
-static uint64_t pictureTable[PICTURE_PLACES * PICTURE_TABLES * DEVICE_ENTRIES] __attribute__((aligned(0x4000)));
-static uint32_t picturePlace;
+static uint64_t pictureTable[PICTURE_TABLES * DEVICE_ENTRIES] __attribute__((aligned(0x4000)));
 static void answerCall(Talk *talk, uint32_t channel, const Envelope *asked, const uint8_t *bytes, uint32_t byteCount);
 static Talk controllers = { .post = PostControllers }, port = { .post = PostPorts, .service = "dcpdptx-port-epic", .answerCall = answerCall };
 
@@ -135,15 +131,11 @@ static int askPort(uint32_t way, uint32_t group, uint32_t what, const uint32_t *
 
 // MARK: - All of it
 
-static int openPictureTables(void) {
-    for (uint32_t number = 0; number < PICTURE_PLACES * PICTURE_TABLES; number++) if (!openTable(PICTURE_TRANSLATION, pictureTable + number * DEVICE_ENTRIES, number)) return 0;
-    return 1;
-}
 static int wakeFirmware(void) {
     static Talk *const all[] = { &display, &controllers, &port, &sound };
     kernelPrint("Second monitor timing: %u ms uptime, firmware wake begins\n", (unsigned)uptimeMilliseconds());
     if (!givePower(POWER_FRONT) || !givePower(POWER_PROCESSOR)) return fail("no power");
-    if (!openTable(FIRMWARE_TRANSLATION, ownTable, 0) || !openPictureTables()) return fail("it is not known how its firmware sees memory");
+    if (!openTable(FIRMWARE_TRANSLATION, ownTable, 0) || !openTable(PICTURE_TRANSLATION, pictureTable, 0) || !openTable(PICTURE_TRANSLATION, pictureTable + DEVICE_ENTRIES, 1)) return fail("it is not known how its firmware sees memory");
     int isReady = startFirmware() && openTalks(all, sizeof all / sizeof *all);
     kernelPrint("Second monitor timing: %u ms uptime, firmware wake returns %u\n", (unsigned)uptimeMilliseconds(), (unsigned)isReady);
     return isReady;
@@ -159,9 +151,8 @@ static int isSameShape(const SecondGlass *one, const SecondGlass *other) { retur
 static uint64_t shareGlass(const SecondGlass *glass) {
     uint64_t byteCount = (uint64_t)glass->bytesPerRow * glass->height;
     if (!glass->address || glass->address % DEVICE_PAGE || byteCount > PICTURE_TABLES * TABLE_REACHES) return 0;
-    uint64_t *entries = pictureTable + picturePlace * PICTURE_TABLES * DEVICE_ENTRIES;
-    for (uint64_t offset = 0; offset < byteCount; offset += DEVICE_PAGE) entries[offset / DEVICE_PAGE] = (glass->address + offset) | ENTRY_WHOLE_PAGE | ENTRY_IS_THERE;
-    return forgetTables(PICTURE_TRANSLATION) ? SEEN_FROM + picturePlace * PICTURE_TABLES * TABLE_REACHES : 0;
+    for (uint64_t offset = 0; offset < byteCount; offset += DEVICE_PAGE) pictureTable[offset / DEVICE_PAGE] = (glass->address + offset) | ENTRY_WHOLE_PAGE | ENTRY_IS_THERE;
+    return forgetTables(PICTURE_TRANSLATION) ? SEEN_FROM : 0;
 }
 // A screen in two halves is lit at once only in the size that uses both, and some seconds later in others. The display
 // processor makes the picture as large as that by itself. How it is asked is from m1n1, too (src/dcp_iboot.c).
@@ -194,16 +185,11 @@ static volatile int isNewShape;
 static void showNewShape(void) {        // by its own process, which is who talks to the firmware
     isNewShape = 0;
     const SecondGlass glass = wantedGlass();
-    picturePlace ^= 1;
     uint64_t seen = shareGlass(&glass);
     if (seen && showEnlarged(seen, glass.width, glass.height, glass.bytesPerRow)) {
         shownGlass = glass;
-        listenFor(50);                  // until it reads there: the place before may be used again then
         kernelPrint("Second monitor: it is given a picture of %u x %u\n", (unsigned)glass.width, (unsigned)glass.height);
-        return;
-    }
-    picturePlace ^= 1;                  // it reads on where it was
-    kernelPrint("Second monitor: it does not take a picture of %u x %u\n", (unsigned)glass.width, (unsigned)glass.height);
+    } else kernelPrint("Second monitor: it does not take a picture of %u x %u\n", (unsigned)glass.width, (unsigned)glass.height);
 }
 static int connectHalf(uint32_t way);
 static int lacks(const char *what) { if (!trouble && !isLost) kernelPrint("Second monitor: %s\n", what); return 0; }       // another may be plugged in
@@ -269,7 +255,7 @@ void giveSecondMonitor(const SecondGlass *glass) {
     ownGlass = wanted;
     if (!hasPicture) return;
     const SecondGlass next = wantedGlass();
-    if (!isEnlarged && isSameShape(&next, &shownGlass)) { isNewShape = 0; shareGlass(&next); }     // it reads on where it was, and finds the other one there
+    if (isSameShape(&next, &shownGlass)) { isNewShape = 0; shareGlass(&next); }     // it reads on where it was, and finds the other one there
     else isNewShape = 1;
 }
 void loseSecondMonitor(void) {
