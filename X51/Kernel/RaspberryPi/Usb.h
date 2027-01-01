@@ -40,6 +40,10 @@ int openPad(UsbReader *reader, uint32_t kind, uint32_t subclass, uint32_t protoc
 // The same for Apple's that are not on a wire: nobody asks them by USB, and their reports come without the number of a keyboard's, with that of a mouse's.
 int openWirelessKeyboard(UsbReader *reader);
 int openWirelessMouse(UsbReader *reader);
+#ifdef APPLE_SILICON
+int pairBluetoothCable(UsbDevice *device);      // USB process: 0 to try later, 1 prepared, or an error
+void leaveBluetoothCable(UsbDevice *device);    // no more USB requests; starts the radio handoff
+#endif
 void movePointerController(uint32_t *place, int32_t x, int32_t y, int32_t wheel, uint32_t buttons);  // of a mouse, which may be a trackball or a spinner in an arcade; place: 0 at first, and its own
 void nameController(UsbReader *reader, uint32_t place);
 void leaveController(uint32_t place);
