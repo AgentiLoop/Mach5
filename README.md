@@ -27,8 +27,6 @@ The desktop has windows that snap to each other and to the screen's edges and th
 
 X51's system code is C, with architecture-specific assembly for startup and processor transitions. The Mac host is Swift, and StrataSphere includes JavaScript bindings and third-party components such as QuickJS and libopus; see [Browser and StrataSphere](#browser-and-stratasphere) for their roles and licenses.
 
-<img width="1280" height="800" alt="image" src="https://github.com/user-attachments/assets/11d368dd-244f-49a8-a3fa-b679869dacde" />
-
 It can also be arranged like a NeXT: the dock at the right, menus torn off at the left, and windows joined in between.
 
 ![StrataSphere on the first website, with Clock, Monitor and Terminal joined to it, torn-off menus at the left and the dock at the right](Site/x51/public/next-web.webp)
