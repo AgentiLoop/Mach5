@@ -64,13 +64,15 @@ static const struct X51PointerImage *pointer;
 static int pointerX, pointerY;
 #ifdef APPLE_SILICON
 // With a second monitor there can be a picture that is wider than one: each monitor shows its part, and `picture` is where the first one's
-// begins, in rows that are as long as those of all of it. The second one has a glass of its own, just like the first.
+// begins, in rows that are as long as those of all of it. The second one has a glass of its own, as large as what it shows if it can be given that.
 static const uint8_t *widePicture;          // all of it, or NULL: there is only the one
 // The parts can be of different sizes: each is made as large as its glass, like a picture that is the only one.
 static int wideWidth, wideHeight, wideScale, mainPart;
 static Area firstPart, secondPart;
 static View second;
-static uint8_t *secondGlass;                // stays once it was needed
+static uint8_t *secondGlass;                // stays once it was needed, with room for the largest
+static int secondWidth, secondHeight;
+static uint32_t secondBytesPerRow;
 #endif
 static int isFlipping;              // the monitor is sent the picture itself: nothing goes to the glass
 static const uint8_t *pictureBefore;        // the other one of the two that take turns then, or NULL
@@ -325,7 +327,7 @@ static void stretchRow(const View *view, const uint8_t *shown, Area over, RowBuf
 }
 
 // From the picture at `shown`, with the pointer at `over` in it. The area is of the glass, and within the view's.
-static void bringRows(const View *view, const uint8_t *shown, Area over, uint8_t *to, Area area) {
+static void bringRows(const View *view, const uint8_t *shown, Area over, uint8_t *to, uint32_t bytesPerRow, Area area) {
     RowBuffers *buffers = &rowBuffers[processorNumber()];
     int count = area.right - area.left, left = area.left - view->area.left, stretched[2] = { -1, -1 };
     const uint8_t *before = picture;
@@ -349,11 +351,11 @@ static void bringRows(const View *view, const uint8_t *shown, Area over, uint8_t
                 from = buffers->made;
             }
         }
-        copyRow(to + (size_t)y * glass.bytesPerRow + (size_t)area.left * glass.bytesPerPixel, from, count);
+        copyRow(to + (size_t)y * bytesPerRow + (size_t)area.left * glass.bytesPerPixel, from, count);
     }
     __asm__ volatile("dsb sy" ::: "memory");
 }
-static void bringRowsToGlass(Area area) { bringRows(&first, picture, pointerArea(), glass.memory, area); }
+static void bringRowsToGlass(Area area) { bringRows(&first, picture, pointerArea(), glass.memory, glass.bytesPerRow, area); }
 
 // What of the glass shows a part of the picture. Between two of its pixels both are mixed, so it is a little more.
 static Area placeOnGlass(const View *view, Area area) {
@@ -434,8 +436,8 @@ static void bringToSecond(Area area) { // of all of the picture
     if (!widePicture) return;
     area = placeOnGlass(&second, moved(area, -secondPart.left, -secondPart.top));
     if (isNothing(area)) return;
-    bringRows(&second, startOfPart(secondPart), pointerIn(secondPart.left, secondPart.top), secondGlass, area);
-    settleRows(secondGlass, glass.bytesPerRow, area);
+    bringRows(&second, startOfPart(secondPart), pointerIn(secondPart.left, secondPart.top), secondGlass, secondBytesPerRow, area);
+    settleRows(secondGlass, secondBytesPerRow, area);
 }
 #else
 static Area onFirst(Area area) { return area; }
@@ -476,21 +478,22 @@ static void blacken(Area area) {
 }
 
 // The picture as large as the glass has room for, in its middle.
-static void placePicture(View *view, int width, int height) {
-    int frameWidth = glass.width, frameHeight = glass.height;
-    if (width * glass.height > height * glass.width) frameHeight = (height * glass.width + width / 2) / width;
-    else frameWidth = (width * glass.height + height / 2) / height;
-    if (glass.width - frameWidth < 4) frameWidth = glass.width;         // 1366 x 768 is not quite 16 to 9
-    if (glass.height - frameHeight < 4) frameHeight = glass.height;
-    int left = (glass.width - frameWidth) / 2, top = (glass.height - frameHeight) / 2;
+static void placeOn(int glassWidth, int glassHeight, View *view, int width, int height) {
+    int frameWidth = glassWidth, frameHeight = glassHeight;
+    if (width * glassHeight > height * glassWidth) frameHeight = (height * glassWidth + width / 2) / width;
+    else frameWidth = (width * glassHeight + height / 2) / height;
+    if (glassWidth - frameWidth < 4) frameWidth = glassWidth;         // 1366 x 768 is not quite 16 to 9
+    if (glassHeight - frameHeight < 4) frameHeight = glassHeight;
+    int left = (glassWidth - frameWidth) / 2, top = (glassHeight - frameHeight) / 2;
     view->width = width;
     view->height = height;
     view->area = (Area){ left, top, left + frameWidth, top + frameHeight };
-    view->isStretched = width != glass.width || height != glass.height;
+    view->isStretched = width != glassWidth || height != glassHeight;
     view->isWhole = frameWidth % width == 0 && frameHeight % height == 0;
     view->stepX = (width << 16) / frameWidth;
     view->stepY = (height << 16) / frameHeight;
 }
+static void placePicture(View *view, int width, int height) { placeOn(glass.width, glass.height, view, width, height); }
 
 static void blackenAround(void) {
     Area all = wholeGlass(), shown = first.area;
@@ -560,7 +563,7 @@ void showPicture(uintptr_t address, uint32_t bytesPerRow, uint32_t sizeNumber) {
     blackenAround();
     bringToGlass(wholePicture());
 #ifdef APPLE_SILICON
-    giveSecondMonitor(0);
+    giveSecondMonitor(NULL);
 #endif
 }
 void hidePicture(void) {
@@ -569,7 +572,7 @@ void hidePicture(void) {
     leaveWide();
     blacken(wholeGlass());
 #ifdef APPLE_SILICON
-    giveSecondMonitor(0);
+    giveSecondMonitor(NULL);
 #endif
 }
 
@@ -577,19 +580,33 @@ void hidePicture(void) {
 int canShowWide(void) { return glass.memory && glass.isDeep && secondMonitorShows(); }
 static int isUsablePart(uint32_t width, uint32_t height) { return width >= SMALLEST_WIDTH / 2 && width <= LONGEST_PART && height >= SMALLEST_HEIGHT / 2 && height <= LONGEST_PART; }
 #define DEVICE_PAGES 4u                     // what gives it to the monitor has pages four times as large
+// Just what it shows, so that nothing has to be stretched here: what is smaller than the monitor it makes as large by itself. 0: no memory
+static int makeSecondGlass(uint32_t width, uint32_t height) {
+    static uint64_t room;
+    uint32_t mostWidth, mostHeight;
+    secondMonitorTakes(&mostWidth, &mostHeight);
+    int isLarger = width > mostWidth || height > mostHeight, isSmaller = width < (uint32_t)glass.width || height < (uint32_t)glass.height;
+    secondWidth = !secondMonitorEnlarges() || isSmaller ? glass.width : isLarger ? (int)mostWidth : (int)width;
+    secondHeight = !secondMonitorEnlarges() || isSmaller ? glass.height : isLarger ? (int)mostHeight : (int)height;
+    secondBytesPerRow = secondWidth == glass.width ? glass.bytesPerRow : ((uint32_t)secondWidth * 4 + 127) & ~127u;
+    uint64_t needed = (uint64_t)secondBytesPerRow * (uint32_t)secondHeight, most = (uint64_t)mostWidth * 4 * mostHeight;
+    if (needed <= room) return 1;
+    if (most < needed) most = needed;
+    PhysicalAddress memory = allocatePictureMemory((uint32_t)((most + PAGE_SIZE - 1) / PAGE_SIZE) + DEVICE_PAGES);
+    if (!memory) return 0;
+    secondGlass = kernelAddress((memory + DEVICE_PAGES * PAGE_SIZE - 1) & ~(PhysicalAddress)(DEVICE_PAGES * PAGE_SIZE - 1));
+    room = most;
+    return 1;
+}
 int showWidePicture(uintptr_t address, uint32_t bytesPerRow, const struct X51DisplayWide *wide) {
     if (!canShowWide()) return 0;
     for (int index = 0; index < 2; index++) if (!isUsablePart(wide->parts[index].width, wide->parts[index].height)) return 0;
-    if (!secondGlass) {
-        uint8_t *memory = allocatePageRow((glass.bytesPerRow * (uint32_t)glass.height + PAGE_SIZE - 1) / PAGE_SIZE + 2 * DEVICE_PAGES);
-        if (!memory) return 0;
-        secondGlass = memory + (-physicalAddress(memory) & (DEVICE_PAGES * PAGE_SIZE - 1));
-    }
     stopMessages();
     picture = NULL;
     leaveWide();
+    if (!makeSecondGlass(wide->parts[1].width, wide->parts[1].height)) return 0;
     placePicture(&first, (int)wide->parts[0].width, (int)wide->parts[0].height);
-    placePicture(&second, (int)wide->parts[1].width, (int)wide->parts[1].height);
+    placeOn(secondWidth, secondHeight, &second, (int)wide->parts[1].width, (int)wide->parts[1].height);
     wideWidth = (int)wide->ground.width;
     wideHeight = (int)wide->ground.height;
     wideScale = (int)wide->ground.scale;
@@ -600,11 +617,11 @@ int showWidePicture(uintptr_t address, uint32_t bytesPerRow, const struct X51Dis
     widePicture = kernelAddress(address);
     picture = startOfPart(firstPart);
     blackenAround();
-    memset(secondGlass, 0, (size_t)glass.bytesPerRow * (size_t)glass.height);
-    settleRows(secondGlass, glass.bytesPerRow, wholeGlass());
+    memset(secondGlass, 0, (size_t)secondBytesPerRow * (size_t)secondHeight);
+    settleRows(secondGlass, secondBytesPerRow, (Area){ 0, 0, secondWidth, secondHeight });
     bringToGlass(wholePicture());
     bringToSecond(secondPart);
-    giveSecondMonitor(physicalAddress(secondGlass));
+    giveSecondMonitor(&(SecondGlass){ physicalAddress(secondGlass), (uint32_t)secondWidth, (uint32_t)secondHeight, secondBytesPerRow });
     return 1;
 }
 #endif
@@ -854,19 +871,21 @@ static void runOneHere(const struct X51DrawCommand *command) { // the glass come
 }
 
 static int giveGlass(Area area, int isSecond) { // all of it is new, so a little more to the left does no harm
+    int width = isSecond ? secondWidth : glass.width;
+    uint32_t bytesPerRow = isSecond ? secondBytesPerRow : glass.bytesPerRow;
     area.left &= ~31;
-    area.right = area.right + 31 < glass.width ? (area.right + 31) & ~31 : glass.width;
+    area.right = area.right + 31 < width ? (area.right + 31) & ~31 : width;
     uint32_t *words = chipCommands();
     if (!words) return 0;
     Area over = isSecond ? pointerIn(secondPart.left, secondPart.top) : pointerArea();
     const uint8_t *from = isSecond ? startOfPart(secondPart) : picture;
     uint64_t to = isSecond ? CHIP_MEMORY + physicalAddress(secondGlass) - MEMORY_START : CHIP_GLASS;
-    uint32_t width = (uint32_t)(area.right - area.left), height = (uint32_t)(area.bottom - area.top);
-    const uint32_t made[16] = { 0, width | height << 16, (glass.isDeep ? ChipGlassDeep : ChipGlass) | 255u << 8, width | height << 16, 0, 0,
+    uint32_t across = (uint32_t)(area.right - area.left), down = (uint32_t)(area.bottom - area.top);
+    const uint32_t made[16] = { 0, across | down << 16, (glass.isDeep ? ChipGlassDeep : ChipGlass) | 255u << 8, across | down << 16, 0, 0,
         (uint32_t)(physicalAddress(from) - MEMORY_START) + (uint32_t)area.top * pictureBytesPerRow + (uint32_t)area.left * 4, pictureBytesPerRow, 0, 0, pointer ? pointer->size : 0, 0, 0,
         (uint32_t)(over.left - area.left), (uint32_t)(over.top - area.top), pointer ? (uint32_t)(physicalAddress(pointer->pixels) - MEMORY_START) : 0 };
     memcpy(words, made, sizeof made);
-    return chipDraw(to + (uint64_t)area.top * glass.bytesPerRow + (uint32_t)area.left * 4, glass.bytesPerRow, width, height, 1, 1);
+    return chipDraw(to + (uint64_t)area.top * bytesPerRow + (uint32_t)area.left * 4, bytesPerRow, across, down, 1, 1);
 }
 
 // The monitor reads the glass all the time, line after line. If that is changed where the line is, what is above it is still the old picture
@@ -941,7 +960,7 @@ static void serveSecond(void) {             // which line that monitor is at is 
     if (!isNothing(area)) {
         Area over = pointerIn(0, 0);
         const struct X51PointerImage *above = pointer;
-        int isDone = isForChip(&second) && chipDraws() && physicalAddress(secondGlass) + (uint64_t)glass.bytesPerRow * (uint32_t)glass.height - MEMORY_START <= endOfPictures()
+        int isDone = isForChip(&second) && chipDraws() && physicalAddress(secondGlass) + (uint64_t)secondBytesPerRow * (uint32_t)secondHeight - MEMORY_START <= endOfPictures()
             && giveGlass(moved(area, -secondPart.left, -secondPart.top), 1) && chipAwait();
         if (!isDone) bringAside(area, 1);
         else if (pointer != above || pointerIn(0, 0).left != over.left || pointerIn(0, 0).top != over.top) { bringToSecond(over); bringToSecond(pointerIn(0, 0)); }

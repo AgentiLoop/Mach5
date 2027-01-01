@@ -158,8 +158,11 @@ const char *thunderboltName(void);              // of what is plugged in; NULL: 
 void startSecondMonitor(void);
 int secondMonitorListens(uint32_t way, uint32_t farPort);      // there is a screen, or its other half, behind that port: may the way to it be opened?
 void tellSecondMonitor(uint32_t way);   // that it is there
-int secondMonitorShows(void);            // it has a picture, of the size of the first one's
-void giveSecondMonitor(uint64_t glass); // what it shows from now on, of that size and with rows as long; 0: the same as the first
+int secondMonitorShows(void);            // it has a picture
+typedef struct { uint64_t address; uint32_t width, height, bytesPerRow; } SecondGlass;
+void secondMonitorTakes(uint32_t *width, uint32_t *height);     // the largest glass it can be given
+int secondMonitorEnlarges(void);         // by itself, one that is smaller; else it has to be of that size
+void giveSecondMonitor(const SecondGlass *glass);       // what it shows from now on; NULL: the same as the first
 void loseSecondMonitor(void);           // it is gone. Afterwards Thunderbolt and its wires may be put to rest
 
 // Gpu.c

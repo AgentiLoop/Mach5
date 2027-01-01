@@ -11,12 +11,12 @@ enum { PostDisplay = 0x23, PostControllers = 0x24, PostSound = 0x29, PostPorts =
 enum { RingHello = 0x80, RingStarted = 0x86, RingWantsMemory = 0x89, RingToIt = 0x8A, RingFromIt = 0x8B, RingHasMemory = 0xA1, RingWritten = 0xA2, RingStart = 0xA3 };
 #define RING_LETTER(kind)       ((uint64_t)(kind) << 48)
 
-static int openTable(PhysicalAddress translation, uint64_t *own) {
+static int openTable(PhysicalAddress translation, uint64_t *own, uint32_t number) {      // each reaches on where the one before ends
     uint32_t told = readDevice(translation + TRANSLATE_TABLE);
     if (!(told & TABLE_IS_THERE)) return 0;
     PhysicalAddress address = (uint64_t)(told & ~TABLE_IS_THERE) << 12;
     mapGlass(address, address + DEVICE_PAGE);
-    uint64_t *entry = (uint64_t *)kernelAddress(address) + SEEN_FROM / TABLE_REACHES, wanted = physicalAddress(own) | ENTRY_IS_THERE;
+    uint64_t *entry = (uint64_t *)kernelAddress(address) + SEEN_FROM / TABLE_REACHES + number, wanted = physicalAddress(own) | ENTRY_IS_THERE;
     if (*entry & ENTRY_IS_THERE && *entry != wanted) return 0;
     *entry = wanted;
     return 1;

@@ -333,12 +333,15 @@ void clearVideoMemory(PhysicalAddress physical, uint32_t pages) {
     struct X51DrawCommand *drawList = drawLists[processorNumber()].commands;
     memset(drawList, 0, sizeof *drawList);
     drawList->operation = X51DrawFill;
-    drawList->destinationShare = addressForBoard(physical);
     drawList->destinationBytesPerRow = PAGE_SIZE;
     drawList->destinationWidth = drawList->clipWidth = PAGE_SIZE / 4;
-    drawList->destinationHeight = drawList->clipHeight = (int16_t)pages;    // at most 96 MB: 24576
     drawList->opacity = 255;
-    runDrawList(drawList, 1);
+    for (uint32_t done = 0, count; done < pages; done += count) {
+        count = pages - done < 16384 ? pages - done : 16384;        // a height has 16 bits
+        drawList->destinationShare = addressForBoard(physical + (PhysicalAddress)done * PAGE_SIZE);
+        drawList->destinationHeight = drawList->clipHeight = (int16_t)count;
+        runDrawList(drawList, 1);
+    }
 }
 
 void frameHasStarted(void) { wakeSleepers(&displayOwner); }

@@ -15,7 +15,8 @@
 #define OWN_SOUND               thunderboltSound
 #include "DisplaySound.h"
 
-static uint64_t pictureTable[DEVICE_ENTRIES] __attribute__((aligned(0x4000)));
+#define PICTURE_TABLES          2u              // 64 MB: 5120 x 2880 are 57
+static uint64_t pictureTable[PICTURE_TABLES * DEVICE_ENTRIES] __attribute__((aligned(0x4000)));
 static void answerCall(Talk *talk, uint32_t channel, const Envelope *asked, const uint8_t *bytes, uint32_t byteCount);
 static Talk controllers = { .post = PostControllers }, port = { .post = PostPorts, .service = "dcpdptx-port-epic", .answerCall = answerCall };
 
@@ -134,18 +135,23 @@ static int wakeFirmware(void) {
     static Talk *const all[] = { &display, &controllers, &port, &sound };
     kernelPrint("Second monitor timing: %u ms uptime, firmware wake begins\n", (unsigned)uptimeMilliseconds());
     if (!givePower(POWER_FRONT) || !givePower(POWER_PROCESSOR)) return fail("no power");
-    if (!openTable(FIRMWARE_TRANSLATION, ownTable) || !openTable(PICTURE_TRANSLATION, pictureTable)) return fail("it is not known how its firmware sees memory");
+    if (!openTable(FIRMWARE_TRANSLATION, ownTable, 0) || !openTable(PICTURE_TRANSLATION, pictureTable, 0) || !openTable(PICTURE_TRANSLATION, pictureTable + DEVICE_ENTRIES, 1)) return fail("it is not known how its firmware sees memory");
     int isReady = startFirmware() && openTalks(all, sizeof all / sizeof *all);
     kernelPrint("Second monitor timing: %u ms uptime, firmware wake returns %u\n", (unsigned)uptimeMilliseconds(), (unsigned)isReady);
     return isReady;
 }
 
 // The first monitor's picture, or its own, where what draws this one sees it. 0: it does not fit
-static PhysicalAddress ownGlass;        // 0: it shows the first one's
-static uint64_t shareGlass(uint64_t byteCount) {
-    PhysicalAddress glass = ownGlass ? ownGlass : bootArguments.glassAddress;
-    if (!glass || glass % DEVICE_PAGE || byteCount > TABLE_REACHES) return 0;
-    for (uint64_t offset = 0; offset < byteCount; offset += DEVICE_PAGE) pictureTable[offset / DEVICE_PAGE] = (glass + offset) | ENTRY_WHOLE_PAGE | ENTRY_IS_THERE;
+static SecondGlass ownGlass;            // address 0: it shows the first one's
+static SecondGlass wantedGlass(void) {
+    if (ownGlass.address) return ownGlass;
+    return (SecondGlass){ bootArguments.glassAddress, (uint32_t)bootArguments.glassWidth, (uint32_t)bootArguments.glassHeight, (uint32_t)bootArguments.glassBytesPerRow };
+}
+static int isSameShape(const SecondGlass *one, const SecondGlass *other) { return one->width == other->width && one->height == other->height && one->bytesPerRow == other->bytesPerRow; }
+static uint64_t shareGlass(const SecondGlass *glass) {
+    uint64_t byteCount = (uint64_t)glass->bytesPerRow * glass->height;
+    if (!glass->address || glass->address % DEVICE_PAGE || byteCount > PICTURE_TABLES * TABLE_REACHES) return 0;
+    for (uint64_t offset = 0; offset < byteCount; offset += DEVICE_PAGE) pictureTable[offset / DEVICE_PAGE] = (glass->address + offset) | ENTRY_WHOLE_PAGE | ENTRY_IS_THERE;
     return forgetTables(PICTURE_TRANSLATION) ? SEEN_FROM : 0;
 }
 // A screen in two halves is lit at once only in the size that uses both, and some seconds later in others. The display
@@ -154,14 +160,16 @@ static uint64_t shareGlass(uint64_t byteCount) {
 #define HALVES_HEIGHT           2880u
 enum { AskSwapBegin = 15, AskSwapLayer = 16, AskSwapEnd = 18 };
 typedef struct { uint32_t width, height, left, top; } Place;
+static int isEnlarged;                  // it is lit in that size
 static int showEnlarged(uint64_t seen, uint32_t width, uint32_t height, uint32_t bytesPerRow) {
+    static uint32_t more;               // firmware from 13.3 on has 8 bytes more behind the surface
     const Surface surface = { .planes = { { .address = seen, .bytesPerRow = bytesPerRow, .format = FORMAT_ROWS } }, .planeCount = 1, .width = width, .height = height, .format = FORMAT_TEN_BITS, .colors = COLORS_USUAL, .curve = CURVE_USUAL };
     const uint32_t isWide = width * HALVES_HEIGHT >= height * HALVES_WIDTH, all[3] = { 0 };
     const Place from = { width, height, 0, 0 };
     Place to = { isWide ? HALVES_WIDTH : (width * HALVES_HEIGHT / height & ~1u), isWide ? (height * HALVES_WIDTH / width & ~1u) : HALVES_HEIGHT, 0, 0 };
     to.left = (HALVES_WIDTH - to.width) / 2;
     to.top = (HALVES_HEIGHT - to.height) / 2;
-    for (uint32_t more = 0; more <= 8; more += 8) {     // firmware from 13.3 on has 8 bytes more behind the surface
+    for (uint32_t turn = 0; turn < 2; turn++, more ^= 8) {
         uint8_t layer[8 + sizeof surface + 8 + 2 * sizeof(Place) + 4] = { 0 };
         memcpy(layer + 8, &surface, sizeof surface);
         memcpy(layer + 8 + sizeof surface + more, &from, sizeof from);
@@ -172,10 +180,22 @@ static int showEnlarged(uint64_t seen, uint32_t width, uint32_t height, uint32_t
     }
     return 0;
 }
+static SecondGlass shownGlass;          // what it was last asked to show
+static volatile int isNewShape;
+static void showNewShape(void) {        // by its own process, which is who talks to the firmware
+    isNewShape = 0;
+    const SecondGlass glass = wantedGlass();
+    uint64_t seen = shareGlass(&glass);
+    if (seen && showEnlarged(seen, glass.width, glass.height, glass.bytesPerRow)) {
+        shownGlass = glass;
+        kernelPrint("Second monitor: it is given a picture of %u x %u\n", (unsigned)glass.width, (unsigned)glass.height);
+    } else kernelPrint("Second monitor: it does not take a picture of %u x %u\n", (unsigned)glass.width, (unsigned)glass.height);
+}
 static int connectHalf(uint32_t way);
 static int lacks(const char *what) { if (!trouble && !isLost) kernelPrint("Second monitor: %s\n", what); return 0; }       // another may be plugged in
 static int showOnSecond(void) {
-    uint32_t width = (uint32_t)bootArguments.glassWidth, height = (uint32_t)bootArguments.glassHeight, bytesPerRow = (uint32_t)bootArguments.glassBytesPerRow, told[3] = { 0 };
+    const uint32_t width = (uint32_t)bootArguments.glassWidth, height = (uint32_t)bootArguments.glassHeight, bytesPerRow = (uint32_t)bootArguments.glassBytesPerRow;
+    uint32_t told[3] = { 0 };
     const uint8_t on = 1;
     Mode mode;
     for (uint32_t turn = 0; turn < 750 && !((told[0] & 0xFF) && told[1] && told[2]); turn++) {     // it does not know at once, and only when both halves are there
@@ -190,10 +210,13 @@ static int showOnSecond(void) {
     kernelPrint("Second monitor timing: %u ms uptime, power request accepted\n", (unsigned)uptimeMilliseconds());
     listenFor(100);
     if (!chooseMode(&mode, HALVES_WIDTH, HALVES_HEIGHT)) return 0;
-    int isEnlarged = mode.size.isUsable && mode.color.isUsable;
+    isEnlarged = mode.size.isUsable && mode.color.isUsable;
     if (!isEnlarged && !chooseMode(&mode, width, height)) return 0;
     if (!mode.size.isUsable || !mode.color.isUsable) return lacks("the screen has not the size of the first monitor");
-    uint64_t seen = shareGlass((uint64_t)bytesPerRow * height);
+    ownGlass = (SecondGlass){ 0 };      // until both displays are arranged anew
+    isNewShape = 0;
+    shownGlass = wantedGlass();
+    uint64_t seen = shareGlass(&shownGlass);
     if (!seen) return lacks("the first monitor's picture does not fit");
     kernelPrint("Second monitor timing: %u ms uptime, mode request begins\n", (unsigned)uptimeMilliseconds());
     if (!askDisplay(AskMode, &mode, sizeof mode, 5000)) { listenFor(500); if (!askDisplay(AskMode, &mode, sizeof mode, 5000)) return lacks("the screen does not take the size"); }
@@ -221,10 +244,19 @@ void tellSecondMonitor(uint32_t way) { isTold[way] = 1; }
 static volatile int hasPicture, hasFailed;      // failed: this screen gets none
 int secondMonitorShows(void) { return hasPicture && !isLost; }
 int secondMonitorState(void) { return secondMonitorShows() ? X51SecondShows : !hasEnded && !hasFailed && socketMayHaveScreen() ? X51SecondComes : X51SecondIsNone; }
-void giveSecondMonitor(uint64_t glass) {
-    if (glass == ownGlass) return;
-    ownGlass = glass;
-    if (hasPicture) shareGlass(bootArguments.glassBytesPerRow * bootArguments.glassHeight);     // it reads on where it was, and finds the other one there
+int secondMonitorEnlarges(void) { return isEnlarged; }
+void secondMonitorTakes(uint32_t *width, uint32_t *height) {
+    *width = isEnlarged ? HALVES_WIDTH : (uint32_t)bootArguments.glassWidth;
+    *height = isEnlarged ? HALVES_HEIGHT : (uint32_t)bootArguments.glassHeight;
+}
+void giveSecondMonitor(const SecondGlass *glass) {
+    const SecondGlass wanted = glass ? *glass : (SecondGlass){ 0 };
+    if (wanted.address == ownGlass.address && isSameShape(&wanted, &ownGlass)) return;
+    ownGlass = wanted;
+    if (!hasPicture) return;
+    const SecondGlass next = wantedGlass();
+    if (isSameShape(&next, &shownGlass)) { isNewShape = 0; shareGlass(&next); }     // it reads on where it was, and finds the other one there
+    else isNewShape = 1;
 }
 void loseSecondMonitor(void) {
     isLost = 1;
@@ -260,6 +292,7 @@ static void runSecondMonitor(void) {
     if (wakeFirmware()) while (!trouble) {      // its firmware waits for its letters to be read
         if (isLost) { hasPicture = hasFailed = 0; loseSound(); letGo(); isShown = 0; addInputEvent(X51InputMonitorsChanged, 0, 0); inputWasAdded(); }
         if (!isShown && connectHalf(0) && hasPlugged[0]) { isShown = 1; hasPicture = showOnSecond(); hasFailed = !hasPicture; addInputEvent(X51InputMonitorsChanged, 0, 0); inputWasAdded(); }
+        if (isNewShape && hasPicture && !isLost) showNewShape();
         tendSound();
         listenFor(10);
     }

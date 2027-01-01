@@ -33,7 +33,7 @@ static int showAgain(void) {
 static void runFirstMonitor(void) {
     static Talk *const all[] = { &display, &sound };
     int isThere = 0;
-    if (!openTable(FIRMWARE_TRANSLATION, ownTable)) fail("it is not known how its firmware sees memory");
+    if (!openTable(FIRMWARE_TRANSLATION, ownTable, 0)) fail("it is not known how its firmware sees memory");
     else if (startFirmware()) openTalks(all, sizeof all / sizeof *all);
     for (uint32_t since = LOOK_MILLISECONDS; !trouble; since += 10) {
         if (since >= LOOK_MILLISECONDS) {

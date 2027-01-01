@@ -259,8 +259,9 @@ static PhysicalAddress findVideoMemory(uint32_t byteCount) {
     return found;
 }
 
+#define LARGEST_SHARE (256u << 20)     // one picture for two displays of 3840 x 2160 points, two pixels to a point, is 253 MB
 int createShare(uint32_t byteCount, uint32_t kind, Share **result) {
-    if (byteCount == 0 || byteCount > 96u << 20 || kind > X51ShareVideo) return -X51ErrorInvalid;
+    if (byteCount == 0 || byteCount > LARGEST_SHARE || kind > X51ShareVideo) return -X51ErrorInvalid;
     Share *share = kernelAllocate(sizeof *share);
     if (!share) return -X51ErrorOutOfMemory;
     share->byteCount = (uint32_t)ROUND_UP_TO_PAGE(byteCount);
