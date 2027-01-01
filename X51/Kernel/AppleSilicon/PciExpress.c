@@ -515,6 +515,8 @@ void closeTunnel(void) {
 #define BLUETOOTH_CHIP          0x5F6914E4u
 #define EXPRESS_CONTROL         0x08u
 #define EXPRESS_BEGIN_ANEW      (1u << 15)
+#define HEAD_SUBSYSTEM          0x88u
+#define SUBSYSTEM_IS_HELD       (1u << 11)      // what is behind the chip's half is in reset, and to read from it is an error that stops X51
 
 uint32_t readBluetoothHead(uint32_t offset) { return readDevice(BLUETOOTH_HEAD + offset); }
 void writeBluetoothHead(uint32_t offset, uint32_t value) { writeDevice(BLUETOOTH_HEAD + offset, value); }
@@ -527,9 +529,13 @@ int reachBluetooth(PhysicalAddress memory, uint32_t byteCount) {
     if (identifier != BLUETOOTH_CHIP) return 0;
     uint32_t express = findExpressPart(BLUETOOTH_HEAD), age = radioLinkAge();
     writeBluetoothHead(HEAD_COMMAND, 0);
-    if (express) writeBluetoothHead(express + EXPRESS_CONTROL, (readBluetoothHead(express + EXPRESS_CONTROL) & 0xFFFF) | EXPRESS_BEGIN_ANEW);
+    uint32_t control = express ? readBluetoothHead(express + EXPRESS_CONTROL) & 0xFFFF & ~EXPRESS_BEGIN_ANEW : 0;
+    if (express) writeBluetoothHead(express + EXPRESS_CONTROL, control | EXPRESS_BEGIN_ANEW);
     sleepMilliseconds(100);             // touched earlier it stops for good
     if (!age || radioLinkAge() != age || askWho(BLUETOOTH_HEAD, 1000) != BLUETOOTH_CHIP || radioLinkAge() != age) return 0;
+    if (express) writeBluetoothHead(express + EXPRESS_CONTROL, control);      // the bit reads as 0 by now, but only this lets go of the chip's half
+    sleepMilliseconds(100);
+    if (radioLinkAge() != age || !waitForRegister(BLUETOOTH_HEAD + HEAD_SUBSYSTEM, SUBSYSTEM_IS_HELD, 0, "Bluetooth stays in reset")) return 0;
     static const struct { uint32_t place, address; } parts[] = { { HEAD_ADDRESSES, SEEN_BEHIND(BLUETOOTH_REGISTERS) }, { HEAD_ADDRESSES + 8, SEEN_BEHIND(BLUETOOTH_MEMORY) } };
     for (uint32_t index = 0; index < 2; index++) {
         writeBluetoothHead(parts[index].place, ~0u);
