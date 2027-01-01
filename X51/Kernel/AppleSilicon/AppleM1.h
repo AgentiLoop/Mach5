@@ -19,10 +19,12 @@
 #define WATCHDOG_2_CONTROL  0x23D2B8008         // of a second one
 #define FAST_START_ADDRESS  0x211050000         // where the first of the fast processors, number 4, begins; the others' follow
 #define FAST_START_STEP     0x100000
+#define SLOW_START_ADDRESS  0x210050000         // the same of the slow ones, numbers 0 to 3
 #define START_BITS          0xFFFFFFFF000       // of what is there; above them is which processor it is
-#define FIRST_FAST          4                   // what the board calls that one; X51 counts from there
-#define PROCESSORS_ADDRESS  0x23B754000         // +4: a bit for each processor that interrupts may reach; +12: which fast ones start
+#define FIRST_FAST          4                   // what the board calls that one; X51 counts from there, and the slow ones after the fast
+#define PROCESSORS_ADDRESS  0x23B754000         // +4: a bit for each processor that interrupts may reach; +8 and +12: which slow and fast ones start
 #define FAST_CLOCK_ADDRESS  0x211E20020         // of the fast processors together: which of the steps their clock is at
+#define SLOW_CLOCK_ADDRESS  0x210E20020         // and of the slow ones
 #define WIRES_START         0x380000000         // a gigabyte with what is behind the back left USB-C socket
 #define FAR_CHIPS_START     0x480000000         // a gigabyte with the registers of chips in a Thunderbolt device
 #define PCI_DEVICES_START   0x680000000         // a gigabyte with PCI Express's own registers, and one with those of chips behind it
@@ -68,6 +70,7 @@ typedef struct {
 _Static_assert(sizeof(BootArguments) == BOOT_BYTES, "iBoot's layout");
 extern BootArguments bootArguments;     // Start.S
 extern int isGuest;                     // the same: a hypervisor runs this
+extern uint32_t slowIsWanted;           // the same: the slow processor the Mac began on waits for this
 extern uint64_t volumeAddress;          // where one would be behind the image
 
 // MemorySize.c

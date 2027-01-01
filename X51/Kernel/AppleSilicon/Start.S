@@ -69,6 +69,19 @@
     isb
     .endm
 
+    // And a slow one (src/chickens/icestorm.c there, the same license).
+    .macro prepareSlow
+    change  s3_0_c15_c4_1, 0x100000000800, 0x0
+    change  s3_0_c15_c5_0, 0x2000000000000000, 0x0
+    change  s3_0_c15_c9_1, 0x0, 0x20
+    change  s3_0_c15_c10_1, 0x2000100000000, 0x0
+    change  s3_0_c15_c1_2, 0x618000, 0x100
+    mov     x0, #2
+    msr     s3_4_c15_c10_4, x0
+    change  s3_5_c15_c4_0, 0xC, 0
+    isb
+    .endm
+
     .section .header, "ax"
 imageStart:
     b       start
@@ -267,7 +280,10 @@ sleep:
     orr     x0, x0, #(2 << 24)
     msr     SLEEP_SETTINGS, x0
     isb
-6:  wfi
+6:  ldr     x1, =PHYSICAL(slowIsWanted)     // once the kernel runs it can use this one, too
+    ldr     w0, [x1]
+    cbnz    w0, otherStart
+    wfe
     b       6b
     .ltorg
 
@@ -292,15 +308,22 @@ fastStart:
     .ltorg
 
     .balign 4096
-    .globl  otherFastStart
-otherFastStart:                 // the fast ones after it, when the kernel runs
+    .globl  otherStart
+otherStart:                     // all after it, when the kernel runs
     msr     daifset, #15
     mrs     x0, CurrentEL
     cmp     x0, #(2 << 2)
     b.ne    8f
+    mrs     x0, mpidr_el1
+    tbz     x0, #8, 10f
     prepareFast
-8:  mrs     x19, mpidr_el1
-    and     x19, x19, #0xFF
+    b       8f
+10: prepareSlow
+8:  mrs     x0, mpidr_el1
+    and     x19, x0, #0xFF
+    tbnz    x0, #8, 11f
+    add     x19, x19, #4        // the slow ones are numbered after the fast
+11:
     ic      iallu
     dsb     sy
     isb
@@ -319,6 +342,10 @@ fastIsHere:
     .space  4
 slowGoesOn:                     // right behind it
     .space  4
+    .globl  slowIsWanted
+    .balign 64
+slowIsWanted:                   // alone in its piece of the cache: it is read without one
+    .space  64
     .globl  isGuest
 isGuest:                        // a hypervisor is below: m1n1's
     .space  4

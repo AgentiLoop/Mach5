@@ -6,7 +6,12 @@
 #include <stdint.h>
 
 #define PROCESSOR_NAME "Arm64"
+#ifdef APPLE_SILICON
+#define PROCESSOR_LIMIT 8u
+#define FAST_PROCESSORS 4u      // the first so many; those after them are slow
+#else
 #define PROCESSOR_LIMIT 4u
+#endif
 #define KERNEL_BASE 0xFFFFFF8000000000u
 // The most memory the kernel's mapping covers: Start.S on the Raspberry Pi and the M1, Map.S on the Mach5.
 #if defined RASPBERRY_PI || defined APPLE_SILICON

@@ -120,6 +120,7 @@ static void freeName(uint32_t name) { // by the thread, when Facet has forgotten
 // MARK: - The thread
 
 static void *runWork(void *nothing) {
+    x51KeepTime(1);         // every picture waits for this
     for (;;) {
         pthread_mutex_lock(&lock);
         while (!firstWork) pthread_cond_wait(&changed, &lock);

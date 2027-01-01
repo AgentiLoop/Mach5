@@ -49,7 +49,7 @@ void doBands(BandWork work, void *context, int count) {
     offer->isInList = 1;
     unlockOffer(offer);
     tellOthers();
-    for (uint32_t number = 0; number < PROCESSOR_LIMIT; number++) if (number != own && !__atomic_load_n(&isHelping[number], __ATOMIC_RELAXED) && processorIsIdle(number)) interruptProcessor(number);
+    for (uint32_t number = 0; number < FAST_PROCESSORS; number++) if (number != own && !__atomic_load_n(&isHelping[number], __ATOMIC_RELAXED) && processorIsIdle(number)) interruptProcessor(number);
     while (doOneBand(offer, 1)) {}
     // What others are still at. Sleeps until one of them writes there.
     __asm__ volatile("sevl; 1: wfe; ldaxr %w0, [%1]; cbnz %w0, 1b" : "=&r"(busy) : "r"(&offer->busyCount) : "memory");

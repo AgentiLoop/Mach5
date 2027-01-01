@@ -27,7 +27,8 @@ static void setBit(PhysicalAddress registers, uint32_t number) { writeDevice(reg
 
 void handleInterrupt(uint32_t number, InterruptHandler handler) {
     handlers[number] = handler;
-    writeDevice(TARGET + number * 4, 1u << (readDevice(WHO_AM_I) & 31));
+    uint32_t own = readDevice(WHO_AM_I) & 31;
+    writeDevice(TARGET + number * 4, 1u << (processorIsSlow(processorNumber()) ? FIRST_FAST : own));       // a slow one would keep the kernel from the others for longer
     setBit(LET_THROUGH, number);
 }
 
@@ -46,7 +47,7 @@ void prepareProcessorInterrupts(void) { // each has these registers for itself
     writeDevice(CALL_TAKEN, ALL_CALLS);
     writeDevice(CALL_LET_THROUGH, CALL_OF_OTHERS);
 }
-void interruptProcessor(uint32_t number) { writeDevice(CALL_SEND, 1u << (FIRST_FAST + number)); }
+void interruptProcessor(uint32_t number) { writeDevice(CALL_SEND, 1u << (number + FIRST_FAST) % PROCESSOR_LIMIT); }
 
 void initializeInterrupts(void) {
     uint32_t count = readDevice(INFORMATION) & 0xFFFF;

@@ -1,5 +1,5 @@
 // An M1 Mac as the kernel's board: the serial console, time, and a restart. The volume is in Volume.c.
-// There are no drivers yet for the Mac's own keyboard, and the four slow processors rest. Of USB
+// There are no drivers yet for the Mac's own keyboard. Of USB
 // there are a Mac mini's USB-A sockets (PciExpress.c).
 #include "Radio.h"
 
@@ -13,6 +13,8 @@ const char boardName[] = BOARD_NAME, boardHostName[] = "mac";
 #define CLOCK_STEP              0x1Full
 #define CLOCK_STEP_AGAIN        (15ull << 12)
 #define STEP_FAST               12u             // those above it are for one processor alone, and not for long
+#define STEP_SLOW               5u              // their fastest
+static const uint16_t slowSteps[] = { 0, 600, 972, 1332, 1704, 2064, 0, 0 };
 static const uint16_t fastSteps[] = { 0, 600, 828, 1056, 1284, 1500, 1728, 1956, 2184, 2388, 2592, 2772, 2988, 3096, 3144, 3204 };
 
 static int isFastProcessor(void) {
@@ -21,30 +23,38 @@ static int isFastProcessor(void) {
     return (place >> 8 & 0xFF) == 1;
 }
 uint32_t processorMegahertz(void) {
-    return isFastProcessor() ? fastSteps[*(volatile uint64_t *)kernelAddress(FAST_CLOCK_ADDRESS) & 15] : 0;
+    return isFastProcessor() ? fastSteps[*(volatile uint64_t *)kernelAddress(FAST_CLOCK_ADDRESS) & 15] : slowSteps[*(volatile uint64_t *)kernelAddress(SLOW_CLOCK_ADDRESS) & 7];
+}
+static void setClock(PhysicalAddress address, uint32_t step) {
+    volatile uint64_t *clock = kernelAddress(address);
+    *clock = (*clock & ~(CLOCK_STEP | CLOCK_STEP_AGAIN)) | CLOCK_SET | step << 12 | step;
+    uint64_t limit = readTimeBase() + timeBaseFrequency() / 1000;
+    while (*clock & CLOCK_CHANGES && readTimeBase() < limit) {}
 }
 void startOtherProcessors(int isAsked) {
-    extern uint8_t otherFastStart[];            // Start.S
+    extern uint8_t otherStart[];                // Start.S
     static int areStarted;
     (void)isAsked;
     if (areStarted || !isFastProcessor()) return;
     areStarted = 1;
-    PhysicalAddress start = physicalAddress(otherFastStart);
+    PhysicalAddress start = physicalAddress(otherStart);
+    setClock(SLOW_CLOCK_ADDRESS, STEP_SLOW);
     for (uint32_t number = 1; number < PROCESSOR_LIMIT; number++) {
-        volatile uint64_t *place = kernelAddress(FAST_START_ADDRESS + number * FAST_START_STEP);
+        int isSlow = processorIsSlow(number);
+        uint32_t nth = isSlow ? number - FAST_PROCESSORS : number;       // among its like
+        if (isSlow && nth == 0) { // the Mac began on it, and it sleeps in Start.S, without a cache
+            writeDevice(PROCESSORS_ADDRESS + 4, 1);
+            slowIsWanted = 1;
+            __asm__ volatile("dc civac, %0; dsb sy; sev" :: "r"(&slowIsWanted) : "memory");
+            continue;
+        }
+        volatile uint64_t *place = kernelAddress((isSlow ? SLOW_START_ADDRESS : FAST_START_ADDRESS) + nth * FAST_START_STEP);
         *place = start;
         __asm__ volatile("dsb sy" ::: "memory");
         if ((*place & START_BITS) != start) { kernelPrint("Processor %u is kept by somebody else\n", (unsigned)number); continue; }
-        writeDevice(PROCESSORS_ADDRESS + 4, 1u << (FIRST_FAST + number));
-        writeDevice(PROCESSORS_ADDRESS + 12, 1u << number);
+        writeDevice(PROCESSORS_ADDRESS + 4, 1u << (isSlow ? nth : FIRST_FAST + nth));
+        writeDevice(PROCESSORS_ADDRESS + (isSlow ? 8 : 12), 1u << nth);
     }
-}
-static void raiseClock(void) {
-    volatile uint64_t *clock = kernelAddress(FAST_CLOCK_ADDRESS);
-    if (!isFastProcessor()) return;
-    *clock = (*clock & ~(CLOCK_STEP | CLOCK_STEP_AGAIN)) | CLOCK_SET | STEP_FAST << 12 | STEP_FAST;
-    uint64_t limit = readTimeBase() + timeBaseFrequency() / 1000;
-    while (*clock & CLOCK_CHANGES && readTimeBase() < limit) {}
 }
 
 uint32_t startHoldMilliseconds(void) { return 3000; }
@@ -232,10 +242,10 @@ void finishClipboard(void) {}
 // MARK: - Start
 
 void initializeBoard(void) {
-    raiseClock();
+    if (isFastProcessor()) setClock(FAST_CLOCK_ADDRESS, STEP_FAST);
     startDisplay();
     tellMemorySize();
-    if (processorMegahertz()) kernelPrint("Processor: a fast one, at %u MHz\n", (unsigned)processorMegahertz());
+    if (isFastProcessor()) kernelPrint("Processor: a fast one, at %u MHz\n", (unsigned)processorMegahertz());
     initializeInterrupts();
     handleInterrupt(CONSOLE_INTERRUPT, handleConsoleInterrupt);
     writeDevice(UART_CONTROL, CONTROL_LISTEN);

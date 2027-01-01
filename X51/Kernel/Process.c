@@ -100,23 +100,48 @@ int processorIsIdle(uint32_t number) {
 // Has a processor that is idle see to the line, best this one. 0: they are all busy.
 static int findProcessor(void) {
     uint32_t own = processorNumber(), number = own;
-    if (!isFree(own)) for (number = 0; number < PROCESSOR_LIMIT && !isFree(number); number++) {}
+    if (!isFree(own) || processorIsSlow(own)) for (number = 0; number < PROCESSOR_LIMIT && !isFree(number); number++) {}       // the fast ones come first
     if (number == PROCESSOR_LIMIT) return 0;
     processors[number].willLook = 1;
     if (number != own) interruptProcessor(number);
     return 1;
 }
 
+// MARK: Slow processors, where there are some. They take what the fast ones have no time for, and give it back as soon as one has.
+
+static int fastIsFree(void) {
+    for (uint32_t number = 0; number < FAST_PROCESSORS; number++) if (isFree(number)) return 1;
+    return 0;
+}
+// Whether there is a thread in the line for this processor: a slow one leaves those for which a fast one is on its way.
+static int hasReady(uint32_t own) {
+    const Thread *thread = firstReady;
+    if (processorIsSlow(own)) for (uint32_t number = 0; number < FAST_PROCESSORS && thread; number++) if (processors[number].willLook) thread = thread->nextReady;
+    return thread != NULL;
+}
+static int canMove(const ProcessorState *processor) { return processor->isPresent && processor->running != &processor->idle && processor->running->process->addressSpace; }
+// A fast one that has nothing to do asks for a thread of a slow one, best one that has to be on time.
+static void askSlowOnes(void) {
+    uint32_t chosen = PROCESSOR_LIMIT;
+    for (uint32_t number = FAST_PROCESSORS; number < PROCESSOR_LIMIT; number++) {
+        if (!canMove(&processors[number]) || processors[number].wantsReschedule) continue;
+        if (chosen == PROCESSOR_LIMIT || (processors[number].running->keepsTime && !processors[chosen].running->keepsTime)) chosen = number;
+    }
+    if (chosen == PROCESSOR_LIMIT) return;
+    processors[chosen].wantsReschedule = RescheduleTurnIsOver;
+    interruptProcessor(chosen);
+}
+
 // For one ahead when all are busy: a processor whose thread is not, best this one, has to give it up. 0: there is none.
 static int takeProcessor(void) {
     uint32_t own = processorNumber(), number = own;
     ProcessorState *processor = thisProcessor();
-    if (isAhead(processor->running) || processor->wantsReschedule) {
-        for (number = 0; number < PROCESSOR_LIMIT; number++) {
+    if (isAhead(processor->running) || processor->wantsReschedule || processorIsSlow(own)) {
+        for (number = 0; number < FAST_PROCESSORS; number++) {
             processor = &processors[number];
             if (number != own && processor->isPresent && processor->running != &processor->idle && !processor->wantsReschedule && !isAhead(processor->running)) break;
         }
-        if (number == PROCESSOR_LIMIT) return 0;
+        if (number == FAST_PROCESSORS) return 0;
     }
     processor->wantsReschedule = RescheduleForWoken;
     if (number != own) interruptProcessor(number);
@@ -125,6 +150,7 @@ static int takeProcessor(void) {
 
 static void addReady(Thread *thread, int goesFirst) {
     putInLine(thread, goesFirst);
+    if (FAST_PROCESSORS < PROCESSOR_LIMIT && isAhead(thread) && !fastIsFree() && takeProcessor()) return;
     if (findProcessor() || (isAhead(thread) && takeProcessor())) return;
     if (goesFirst && !thisProcessor()->wantsReschedule) thisProcessor()->wantsReschedule = RescheduleForWoken;
 }
@@ -136,7 +162,7 @@ enum Reschedule requestedReschedule(void) { return thisProcessor()->wantsResched
 // belongs: in the line, asleep, or finished.
 static void switchToNext(void) {
     ProcessorState *processor = thisProcessor();
-    Thread *previous = currentThread, *next = firstReady;
+    Thread *previous = currentThread, *next = hasReady(processorNumber()) ? firstReady : NULL;
     processor->wantsReschedule = RescheduleNot;
     processor->willLook = 0;
     if (next) {
@@ -164,6 +190,12 @@ static void switchToNext(void) {
 
 void yieldProcessor(enum Reschedule reason) {
     ProcessorState *processor = thisProcessor();
+    if (processorIsSlow(processorNumber()) && canMove(processor) && fastIsFree()) {
+        putInLine(currentThread, 1);
+        findProcessor();
+        switchToNext();
+        return;
+    }
     if (!firstReady) { processor->wantsReschedule = RescheduleNot; return; }
     if (currentThread != &processor->idle) {
         if (isAhead(currentThread) && !isAhead(firstReady)) { processor->wantsReschedule = RescheduleNot; return; }     // peers still take turns
@@ -175,6 +207,7 @@ void yieldProcessor(enum Reschedule reason) {
             putInLine(currentThread, 1);
             woken->nextReady = firstReady;
             firstReady = woken;
+            if (FAST_PROCESSORS < PROCESSOR_LIMIT) findProcessor();     // a slow one for whoever makes way
         } else putInLine(currentThread, 0);
     }
     switchToNext();
@@ -183,8 +216,10 @@ void yieldProcessor(enum Reschedule reason) {
 void runIdleLoop(void) {
     for (;;) {
         thisProcessor()->willLook = 0;
-        if (firstReady) switchToNext();
-        else if (!helpWithDrawing()) waitForInterrupt();
+        uint32_t own = processorNumber();
+        if (hasReady(own)) { switchToNext(); continue; }
+        if (FAST_PROCESSORS < PROCESSOR_LIMIT && !processorIsSlow(own)) askSlowOnes();
+        if (processorIsSlow(own) || !helpWithDrawing()) waitForInterrupt();       // a slow one's band would be waited for
     }
 }
 

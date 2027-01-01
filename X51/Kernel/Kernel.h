@@ -230,6 +230,10 @@ void wakeSleepers(const void *channel);
 void wakeExpiredSleepers(uint64_t now);
 uint64_t nextWakeTime(void);    // of all who sleep; 0: nobody wants to be woken
 void wakeAt(uint64_t time);     // somebody does, then
+#ifndef FAST_PROCESSORS
+#define FAST_PROCESSORS PROCESSOR_LIMIT      // they are all alike
+#endif
+static inline int processorIsSlow(uint32_t number) { return number >= FAST_PROCESSORS; }
 enum Reschedule { RescheduleNot, RescheduleForWoken, RescheduleTurnIsOver };
 void yieldProcessor(enum Reschedule reason);
 void endTurn(void);             // of the running process

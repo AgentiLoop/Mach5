@@ -228,4 +228,8 @@ kernelOtherStart:
     .balign 16
     .space 16384
 bootStackEnd:
+#ifdef APPLE_SILICON
+    .space 7 * 16384
+#else
     .space 3 * 16384
+#endif
