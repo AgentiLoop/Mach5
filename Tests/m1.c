@@ -48,6 +48,7 @@ static uint32_t readRegister(uint64_t address) {
     }
     if (address >= 0x23B100000 && address < 0x23B108000) return 0;
     if (address == 0x211050000) return 0;
+    if (address == 0x210E20020) return 0;       // the slow processors' clock: at no step that is known
     fprintf(stderr, "m1: nothing to read at %llx\n", address);
     exit(3);
 }
