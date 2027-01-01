@@ -75,26 +75,34 @@ static void makeKey(uint8_t key[32]) {
     authenticate(Hash256, (const uint8_t *)system.serialNumber, sizeof system.serialNumber, "X51 Bluetooth", 13, key);
 }
 
-static int keep(void) {
+static int keep(const struct X51BluetoothKeys *keys) {
     Kept kept;
     uint8_t key[32];
+    char temporary[96];
     memset(&kept, 0, sizeof kept);
-    int status = x51ControlNetwork(X51BluetoothGetKeys, (uintptr_t)&kept.keys);
-    if (status < 0) return status;
-    if (mkdir("/Home/.desktop", 0755) == 0 && getuid() == 0) chown("/Home/.desktop", DESKTOP_USER, DESKTOP_USER);     // before the first desktop
+    kept.keys = *keys;
+    if (mkdir("/Home/.desktop", 0755) == 0 && getuid() == 0) chown("/Home/.desktop", DESKTOP_USER, DESKTOP_USER);
     memcpy(kept.mark, keptMark, sizeof kept.mark);
-    status = x51Random(kept.nonce, sizeof kept.nonce);
-    if (status < 0) return status;
+    int status = x51Random(kept.nonce, sizeof kept.nonce);
+    if (status < 0) { memset(&kept, 0, sizeof kept); return status; }
     makeKey(key);
     seal(key, kept.nonce, kept.mark, sizeof kept.mark, (uint8_t *)&kept.keys, sizeof kept.keys, kept.tag);
-    int file = open(KEPT ".new", O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    if (file < 0) return -X51ErrorAccessDenied;
+    memset(key, 0, sizeof key);
+    snprintf(temporary, sizeof temporary, KEPT ".%d.new", (int)getpid());
+    int file = open(temporary, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (file < 0) { memset(&kept, 0, sizeof kept); return -X51ErrorAccessDenied; }
     int isWritten = write(file, &kept, sizeof kept) == (int)sizeof kept;
-    close(file);
-    return isWritten && rename(KEPT ".new", KEPT) == 0 ? 0 : -X51ErrorNoSpace;
+    if (close(file) < 0) isWritten = 0;
+    memset(&kept, 0, sizeof kept);
+    if (isWritten && rename(temporary, KEPT) == 0) return 0;
+    unlink(temporary);
+    return -X51ErrorNoSpace;
 }
 static int keepOrSay(void) {
-    int status = keep();
+    struct X51BluetoothKeys keys;
+    int status = x51ControlNetwork(X51BluetoothGetKeys, (uintptr_t)&keys);
+    if (status == 0) status = keep(&keys);
+    memset(&keys, 0, sizeof keys);
     if (status < 0) fprintf(stderr, "bluetooth: it could not be kept for the next start: %s\n", strerror(-status));
     return status < 0;
 }
@@ -102,18 +110,40 @@ static int keepOrSay(void) {
 static int start(void) {
     Kept kept;
     struct X51Bluetooth state;
+    struct X51BluetoothKeys saved = { 0 }, keys;
     uint8_t key[32];
     if (readState(&state) < 0) return 0;
     int file = open(KEPT, O_RDONLY), length = file < 0 ? -1 : (int)read(file, &kept, sizeof kept);
     if (file >= 0) close(file);
-    if (length < 0) return 0;
-    makeKey(key);
-    if (length != (int)sizeof kept || memcmp(kept.mark, keptMark, sizeof kept.mark) != 0
-        || !unseal(key, kept.nonce, kept.mark, sizeof kept.mark, (uint8_t *)&kept.keys, sizeof kept.keys, kept.tag)) {
-        fprintf(stderr, "bluetooth: what was kept is another computer's; pair again\n");
-        return 1;
+    if (length >= 0) {
+        makeKey(key);
+        int valid = length == (int)sizeof kept && memcmp(kept.mark, keptMark, sizeof kept.mark) == 0
+            && unseal(key, kept.nonce, kept.mark, sizeof kept.mark, (uint8_t *)&kept.keys, sizeof kept.keys, kept.tag);
+        memset(key, 0, sizeof key);
+        if (valid && kept.keys.count <= X51_BLUETOOTH_KEY_LIMIT) {
+            if (kept.keys.count && x51ControlNetwork(X51BluetoothSetKeys, (uintptr_t)&kept.keys) < 0) {
+                memset(&kept, 0, sizeof kept);
+                return 1;
+            }
+            saved = kept.keys;
+        } else fprintf(stderr, "bluetooth: what was kept is another computer's; pair again\n");
     }
-    return kept.keys.count && x51ControlNetwork(X51BluetoothSetKeys, (uintptr_t)&kept.keys) < 0;
+    memset(&kept, 0, sizeof kept);
+    // init starts this in its own process. Cable pairing has no waiting command to save its key.
+    int lastError = 0;
+    for (;;) {
+        x51Sleep(1000);
+        if (readState(&state) < 0) return 1;
+        if (state.isPairing || state.state == X51RadioStarting || state.state == X51RadioFailed) continue;
+        int status = x51ControlNetwork(X51BluetoothGetKeys, (uintptr_t)&keys);
+        if (status == 0 && memcmp(&keys, &saved, sizeof keys)) {
+            status = keep(&keys);
+            if (status == 0) saved = keys;
+        }
+        memset(&keys, 0, sizeof keys);
+        if (status < 0 && status != lastError) fprintf(stderr, "bluetooth: it could not be kept for the next start: %s\n", strerror(-status));
+        lastError = status;
+    }
 }
 
 static int pair(const char *wanted) {
