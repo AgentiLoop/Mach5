@@ -700,7 +700,7 @@ static const char *openPictureWay(uint32_t which) {
     uint32_t said = roomFor(ROOM_FOR_SAID, 1);
     const Hop hops[] = {
         { 0, in, PICTURE_NUMBER, lanePort, LINK_PICTURE_NUMBER(which), HOP_RANK(1u), 0, 1 },
-        { lanePort, farPort, LINK_PICTURE_NUMBER(which), out, PICTURE_NUMBER, HOP_RANK(1u), 0, 0 },
+        { lanePort, farPort, LINK_PICTURE_NUMBER(which), out, PICTURE_NUMBER, HOP_RANK(1u) | 1u << 23 | which << 12, 0, 0 },
         { 0, in, SAID_NUMBER, lanePort, LINK_SAID_NUMBER(which), HOP_RANK(2u) | HOP_WAITS_IN | HOP_WAITS_OUT, said, 1 },
         { lanePort, farPort, LINK_SAID_NUMBER(which), out, SAID_NUMBER, HOP_RANK(2u) | HOP_WAITS_IN, 1, 0 },
         { lanePort, out, SAID_NUMBER, farPort, LINK_ANSWER_NUMBER(which), HOP_RANK(2u) | HOP_WAITS_IN | HOP_WAITS_OUT, 1, isFarUsb4 },
@@ -726,7 +726,31 @@ static const char *openPictureWay(uint32_t which) {
 }
 #define PICTURE_LOOKS           500u            // 20 ms apart: after that there is no hurry any more
 static uint32_t pictureLooks;
+// Diagnostic only: receiving packets is not proof that the panel shows a picture.
+static void countPicturePackets(void) {
+    static uint64_t began, next, beforeTime[WAYS];
+    static uint32_t before[WAYS];
+    uint64_t now = readTimeBase();
+    if (!isLinked || !ways[0].in) return;
+    if (!began) began = now;
+    if (now - began >= ticksFromMilliseconds(45000) || now < next) return;
+    next = now + ticksFromMilliseconds(500);
+    for (uint32_t which = 0; which < WAYS; which++) {
+        if (!ways[which].in) continue;
+        uint32_t packets = 0;
+        if (!ask(PacketRead, lanePort, 3, far.words[1] >> 8 & 0x3F, 3 * which, &packets, 1)) {
+            kernelPrint("Picture counter: way %u read failed (%x)\n", (unsigned)which + 1, (unsigned)refusal);
+            continue;
+        }
+        now = readTimeBase();
+        uint32_t elapsed = beforeTime[which] ? (uint32_t)((now - beforeTime[which]) / ticksFromMilliseconds(1)) : 0;
+        kernelPrint("Picture counter: %u ms, way %u, total %u, delta %u in %u ms\n", (unsigned)(now / ticksFromMilliseconds(1)), (unsigned)which + 1, (unsigned)packets, (unsigned)(beforeTime[which] ? packets - before[which] : 0), (unsigned)elapsed);
+        before[which] = packets;
+        beforeTime[which] = now;
+    }
+}
 static void watchPicture(void) {
+    countPicturePackets();
     for (uint32_t which = 0; which < WAYS && isLinked; which++) {
         Way *way = &ways[which];
         uint32_t state, both;
