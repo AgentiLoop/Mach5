@@ -635,7 +635,7 @@ static void tendCalls(void) {
     if (pairing && !pairing->isConnected && pairing->wantsCall && isDue(pairing->nextStep)) { callDevice(pairing); return; }
     for (uint32_t index = 0; index < DEVICE_LIMIT; index++) {
         Device *device = &devices[index];
-        if (!device->isThere || device->cable || device->isConnected) continue;
+        if (!device->isThere || device->cable || device == pairing || device->isConnected) continue;
         if (device->wantsCall && device->hasKey) { callDevice(device); return; }
         if (device->needsName) {
             uint8_t more[4] = { device->scanRepetition, 0, 0, 0 };
