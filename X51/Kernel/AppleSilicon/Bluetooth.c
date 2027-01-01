@@ -73,6 +73,8 @@ typedef struct {
     uint8_t data[BLUETOOTH_DATA_BYTES];     // of a packet that comes in parts
     uint32_t dataLength, dataWanted, unacknowledged;
     UsbReader reader;
+    UsbDevice *cable;
+    uint8_t cableReady, cablePending, cableKey, cablePairing;
     uint8_t light, mouseTellsFingers;
     uint32_t attempts, mouseAttempts, nextStep;     // milliseconds
 } Device;
@@ -86,6 +88,8 @@ static int isStarted, wantsScan, isScanning, isCallingName, listens, hasInput;
 static uint32_t pairingEnd, dataCredits, commandCredits, signalNumber;
 static uint8_t wantedAddress[6];
 static int wantsPairing, wantsForgetting;
+static int allowsCablePairing;
+static uint8_t ownAddress[6];
 
 static struct { uint32_t length; uint8_t bytes[BLUETOOTH_COMMAND_BYTES]; } *commands;
 static uint32_t firstCommand, commandCount;
@@ -178,7 +182,7 @@ static Device *addDevice(const uint8_t address[6]) {
     return NULL;
 }
 static void forgetNewDevices(void) {
-    for (uint32_t index = 0; index < DEVICE_LIMIT; index++) if (devices[index].isNew && !devices[index].isConnected && &devices[index] != calling && &devices[index] != pairing) devices[index].isThere = devices[index].isNew = 0;
+    for (uint32_t index = 0; index < DEVICE_LIMIT; index++) if (devices[index].isNew && !devices[index].cable && !devices[index].cablePending && !devices[index].isConnected && &devices[index] != calling && &devices[index] != pairing) devices[index].isThere = devices[index].isNew = 0;
 }
 
 static void tellAll(void) { notifyStream(&bluetooth); wakeSleepers(&bluetooth); }
@@ -187,6 +191,7 @@ static void endPairing(int error) {
     Device *device = pairing;
     if (!device) return;
     pairing = NULL;
+    device->cableKey = device->cablePairing = 0;
     bluetooth.isPairing = bluetooth.codeDigits = 0;
     bluetooth.error = (uint32_t)-error;
     if (error) {
@@ -216,7 +221,10 @@ static void loseLink(Device *device) {
     memset(device->channels, 0, sizeof device->channels);
     device->isConnected = device->isAuthenticated = device->isEncrypted = 0;
     device->dataLength = device->dataWanted = device->unacknowledged = device->attempts = 0;
-    if (device == pairing) endPairing(-X51ErrorConnectionLost);
+    if (device == pairing && device->cablePairing && !isDue(pairingEnd)) {
+        device->wantsCall = 1;
+        after(device, 1500);
+    } else if (device == pairing) endPairing(-X51ErrorConnectionLost);
 }
 
 static void openReader(Device *device) {
@@ -366,7 +374,7 @@ static void takePacket(Device *device, uint32_t own, const uint8_t *bytes, uint3
         if (bytes[1] != KEYBOARD_REPORT) return;
         device->reader.take(&device->reader, bytes + 2, length - 2);
     } else {
-        if (bytes[1] == 0x12 || bytes[1] == 0x29) device->mouseTellsFingers = 1;
+        if (bytes[1] == 0x12 || bytes[1] == 0x29 || bytes[1] == 0x31) device->mouseTellsFingers = 1;
         device->reader.take(&device->reader, bytes + 1, length - 1);
     }
     hasInput = 1;
@@ -407,7 +415,10 @@ static void callDevice(Device *device) {
 
 static void endCall(Device *device, uint32_t reason) {        // it did not become a link
     if (calling == device) calling = NULL;
-    if (device == pairing) endPairing(reason == REASON_NO_ANSWER ? -X51ErrorTimedOut : -X51ErrorRefused);
+    if (device == pairing && device->cablePairing && !isDue(pairingEnd)) {
+        device->wantsCall = 1;
+        after(device, 1500);
+    } else if (device == pairing) endPairing(reason == REASON_NO_ANSWER ? -X51ErrorTimedOut : -X51ErrorRefused);
 }
 
 static void showCode(uint32_t code, uint32_t digits) {
@@ -418,7 +429,7 @@ static void showCode(uint32_t code, uint32_t digits) {
 
 static void answerCall(const uint8_t *event) {          // an address, a class, and what kind of link
     Device *device = findAddress(event);
-    if (device && event[9] == 1 && (device->hasKey || device == pairing)) {
+    if (device && !device->cable && event[9] == 1 && (device->hasKey || device == pairing)) {
         device->isOurCall = 0;
         commandFor(CommandAccept, event, &(uint8_t){ 0 }, 1);       // and X51 leads
     } else commandFor(CommandReject, event, &(uint8_t){ REASON_NOT_KNOWN }, 1);
@@ -427,12 +438,12 @@ static void answerCall(const uint8_t *event) {          // an address, a class, 
 static void addFound(const uint8_t *found) {            // an address, how it listens, two unused, a class, a clock
     uint32_t class = readNumber(found + 9, 3);
     if ((class & CLASS_KINDS) != CLASS_PERIPHERAL || !(class & (CLASS_KEYBOARD | CLASS_POINTER))) return;
-    if (!(class & CLASS_KEYBOARD) && class & CLASS_POINTER_KINDS) return;
+    if (!(class & CLASS_KEYBOARD) && (class & CLASS_POINTER_KINDS) && (class & CLASS_POINTER_KINDS) != 0x14) return;
     Device *device = findAddress(found);
     if (!device) {
         if (!(device = addDevice(found))) return;
         device->isNew = device->needsName = 1;
-        formatText(device->name, sizeof device->name, "%s", class & CLASS_KEYBOARD ? "Keyboard" : "Mouse");
+        formatText(device->name, sizeof device->name, "%s", class & CLASS_KEYBOARD ? "Keyboard" : (class & CLASS_POINTER_KINDS) == 0x14 ? "Trackpad" : "Mouse");
     }
     device->kind = class & CLASS_KEYBOARD ? X51BluetoothKeyboard : X51BluetoothMouse;
     device->scanRepetition = found[6];
@@ -507,6 +518,12 @@ void takeBluetoothEvent(const uint8_t *event, uint32_t length) {
         if (!(device = findHandle(readNumber(event + 1, 2) & 0xFFF)) || device->isEncrypted) break;
         if (!event[0]) { device->isAuthenticated = 1; commandOn(CommandEncrypt, device, 1); after(device, 5000); break; }
         if (event[0] == 0x23 || event[0] == 0x2A) { after(device, 1000); break; }       // the device does the same just now
+        if (device == pairing && device->cableKey && (event[0] == REASON_KEY_IS_WRONG || event[0] == REASON_KEY_IS_MISSING)) {
+            device->cableKey = device->hasKey = 0;    // some firmware takes the host address but makes its key by radio
+            memset(device->key, 0, sizeof device->key);
+            after(device, 0);
+            break;
+        }
         kernelPrint("Bluetooth: %s does not prove who it is: %x\n", device->name, event[0]);
         if (device == pairing) endPairing(-X51ErrorAccessDenied); else hangUp(device);
         break;
@@ -546,7 +563,7 @@ void takeBluetoothEvent(const uint8_t *event, uint32_t length) {
         break;
     case EventWantsKey:
         device = findAddress(event);
-        if (device && device->hasKey && device != pairing) commandFor(CommandKeyIs, event, device->key, 16);
+        if (device && device->hasKey && (device != pairing || device->cableKey)) commandFor(CommandKeyIs, event, device->key, 16);
         else commandFor(CommandNoKey, event, NULL, 0);
         break;
     case EventNewKey:
@@ -615,10 +632,10 @@ static void tendDevice(Device *device) {
 static void tendCalls(void) {
     if (pairing && isDue(pairingEnd)) endPairing(-X51ErrorTimedOut);
     if (calling || isScanning) return;
-    if (pairing && !pairing->isConnected && pairing->wantsCall) { callDevice(pairing); return; }
+    if (pairing && !pairing->isConnected && pairing->wantsCall && isDue(pairing->nextStep)) { callDevice(pairing); return; }
     for (uint32_t index = 0; index < DEVICE_LIMIT; index++) {
         Device *device = &devices[index];
-        if (!device->isThere || device->isConnected) continue;
+        if (!device->isThere || device->cable || device->isConnected) continue;
         if (device->wantsCall && device->hasKey) { callDevice(device); return; }
         if (device->needsName) {
             uint8_t more[4] = { device->scanRepetition, 0, 0, 0 };
@@ -637,6 +654,21 @@ static int hasNewName(void) {       // one is still to be asked for
 }
 
 static void tendWishes(void) {
+    if (!pairing && !wantsPairing && !wantsForgetting && !calling && !isScanning) {
+        for (uint32_t index = 0; index < DEVICE_LIMIT; index++) {
+            Device *device = &devices[index];
+            if (!device->isThere || !device->cablePending) continue;
+            device->cablePending = 0;
+            pairing = device;
+            bluetooth.isPairing = 1;
+            bluetooth.error = 0;
+            pairingEnd = uptimeMilliseconds() + PAIRING_MILLISECONDS;
+            device->hasKey = device->cableKey = device->cablePairing = device->wantsCall = 1;
+            after(device, 500);
+            tellAll();
+            break;
+        }
+    }
     if (wantsScan && !isScanning && !calling && !pairing) {
         static const uint8_t everybody[5] = { 0x33, 0x8B, 0x9E, INQUIRY_LENGTH, 0 };
         wantsScan = 0;
@@ -648,6 +680,7 @@ static void tendWishes(void) {
         Device *device = findAddress(wantedAddress);
         if (device == pairing) endPairing(-X51ErrorInterrupted);
         if (device) {
+            device->cableReady = device->cablePending = device->cableKey = device->cablePairing = 0;
             device->hasKey = device->wantsCall = 0;
             device->isNew = 1;
             memset(device->key, 0, sizeof device->key);
@@ -661,6 +694,7 @@ static void tendWishes(void) {
         wantsPairing = 0;
         bluetooth.error = 0;
         if (!device) bluetooth.error = X51ErrorNotFound;
+        else if (device->cable) bluetooth.error = X51ErrorBusy;
         else if (device->isReady) {}
         else if (device->isConnected) {     // as what it was; once more without that
             device->hasKey = 0;
@@ -674,6 +708,7 @@ static void tendWishes(void) {
             pairingEnd = uptimeMilliseconds() + PAIRING_MILLISECONDS;
             device->hasKey = device->needsName = 0;
             device->wantsCall = 1;
+            after(device, 0);
         }
         tellAll();
     }
@@ -734,6 +769,7 @@ static int startChip(void) {
     if (status == 0) status = commandAndWait(CommandSizes, NULL, 0);
     if (status == 0) dataCredits = readNumber(awaitedAnswer + 3, 2);
     if (status == 0) status = commandAndWait(CommandOwnAddress, NULL, 0);
+    if (status == 0) memcpy(ownAddress, awaitedAnswer, sizeof ownAddress);
     if (status == 0) kernelPrint("Bluetooth: this is %02x:%02x:%02x:%02x:%02x:%02x, with room for %u packets\n", awaitedAnswer[5], awaitedAnswer[4], awaitedAnswer[3], awaitedAnswer[2], awaitedAnswer[1], awaitedAnswer[0], (unsigned)dataCredits);
     if (status == 0) status = commandAndWait(CommandEvents, events, sizeof events);
     if (status == 0) status = commandAndWait(CommandSimplePairing, &(uint8_t){ 1 }, 1);
@@ -798,6 +834,69 @@ static int start(void) {
 
 static void copyAddress(uint8_t to[6], const uint8_t from[6]) { for (uint32_t index = 0; index < 6; index++) to[index] = from[5 - index]; }     // people write the first byte first
 
+// Only the USB process calls these. The physical cable authorizes this device, not strangers found by radio.
+int pairBluetoothCable(UsbDevice *usb) {
+    if (!allowsCablePairing) return 0;       // init has not opened Bluetooth yet; its files may not be mounted
+    int status = start();
+    if (status < 0) return status;
+    if (bluetooth.state != X51RadioIdle || pairing || wantsPairing || wantsForgetting || calling || isScanning) return 0;
+    uint8_t report[77] = { 0 }, host[25] = { 0 }, check[25] = { 0 }, address[6], key[16] = { 0 };
+    status = askUsbDevice(usb, USB_REQUEST(0xA1, 1), 0x0334, 0, report, sizeof report);
+    if (status < 0) return status;
+    if (report[0] != 0x34 || !memcmp(report + 4, (uint8_t[6]){ 0 }, 6) || !memcmp(report + 4, (uint8_t[6]){ 255, 255, 255, 255, 255, 255 }, 6)) return -X51ErrorInvalid;
+    copyAddress(address, report + 4);
+    if (!memcmp(address, ownAddress, 6)) return -X51ErrorInvalid;
+    Device *device = findAddress(address);
+    if (device && (device->cable || device->cablePending)) return device->cable == usb && device->cableReady ? 1 : 0;
+    if (device && device->isConnected) { hangUp(device); return 0; }
+    status = askUsbDevice(usb, USB_REQUEST(0xA1, 1), 0x0335, 0, host, sizeof host);
+    if (status < 0) return status;
+    if (host[0] != 0x35) return -X51ErrorInvalid;
+    for (uint32_t index = 0; index < sizeof key; index += 4) {
+        uint32_t word;
+        if (!readRandomWord(&word)) { memset(key, 0, sizeof key); return -X51ErrorDevice; }
+        writeNumber(key + index, 4, word);
+    }
+    device = findAddress(address);       // USB requests sleep
+    if (pairing || wantsPairing || wantsForgetting || calling || isScanning || (device && (device->isConnected || device->cable || device->cablePending))) { memset(key, 0, sizeof key); return 0; }
+    if (!device && !(device = addDevice(address))) { memset(key, 0, sizeof key); return -X51ErrorOutOfMemory; }
+    device->cable = usb;
+    device->isNew = 1;
+    device->needsName = device->wantsCall = 0;
+    device->kind = X51BluetoothMouse;
+    device->scanRepetition = 1;
+    device->clockOffset = 0;
+    copyText(device->name, "Magic Trackpad", sizeof device->name);
+    copyAddress(host + 3, ownAddress);
+    memcpy(host + 9, key, sizeof key);    // USB and HCI carry the key least-significant byte first
+    status = askUsbDevice(usb, USB_REQUEST(0x21, 9), 0x0335, 0, host, sizeof host);
+    if (status == 0) status = askUsbDevice(usb, USB_REQUEST(0xA1, 1), 0x0335, 0, check, sizeof check);
+    if (status == 0 && (check[0] != 0x35 || memcmp(check + 3, host + 3, 6))) status = -X51ErrorDevice;
+    if (status == 0) {
+        memcpy(device->key, key, sizeof key);
+        device->hasKey = 0;
+        device->cableReady = 1;
+        kernelPrint("Bluetooth: Magic Trackpad is prepared; unplug its USB cable to pair\n");
+    } else device->cable = NULL;
+    memset(key, 0, sizeof key);
+    memset(host, 0, sizeof host);
+    memset(check, 0, sizeof check);
+    tellAll();
+    return status < 0 ? status : 1;
+}
+
+void leaveBluetoothCable(UsbDevice *usb) {
+    if (!devices) return;
+    for (uint32_t index = 0; index < DEVICE_LIMIT; index++) {
+        Device *device = &devices[index];
+        if (device->cable != usb) continue;
+        device->cable = NULL;
+        device->cablePending = device->cableReady;
+        device->cableReady = 0;
+    }
+    wakeSleepers(&bluetoothChannel);
+}
+
 static int waitWhile(int (*goesOn)(void)) {
     uint64_t limit = readTimeBase() + ticksFromMilliseconds(40000);
     wakeSleepers(&bluetoothChannel);
@@ -834,7 +933,7 @@ static int getKeys(uintptr_t address) {
     memset(&keys, 0, sizeof keys);
     for (uint32_t index = 0; index < DEVICE_LIMIT && keys.count < X51_BLUETOOTH_KEY_LIMIT; index++) {
         const Device *device = &devices[index];
-        if (!device->isThere || !device->hasKey || device == pairing) continue;
+        if (!device->isThere || !device->hasKey || device == pairing || device->cable || device->cablePending) continue;
         copyAddress(keys.keys[keys.count].address, device->address);
         keys.keys[keys.count].kind = device->kind;
         memcpy(keys.keys[keys.count].key, device->key, 16);
@@ -855,7 +954,7 @@ static int setKeys(uintptr_t address) {
         if (keys.keys[index].kind != X51BluetoothKeyboard && keys.keys[index].kind != X51BluetoothMouse) return -X51ErrorInvalid;
         copyAddress(own, keys.keys[index].address);
         Device *device = findAddress(own);
-        if (device && (device->hasKey || device == pairing)) continue;
+        if (device && (device->hasKey || device == pairing || device->cable || device->cablePending)) continue;
         if (!device && !(device = addDevice(own))) return -X51ErrorOutOfMemory;
         device->kind = keys.keys[index].kind;
         device->scanRepetition = 1;
@@ -872,6 +971,7 @@ static int setKeys(uintptr_t address) {
 int controlBluetooth(uint32_t operation, uintptr_t address) {
     int status = begin();
     if (status < 0) return status;
+    allowsCablePairing = 1;
     if (operation == X51BluetoothGet) return getState(address);
     if (operation == X51BluetoothGetKeys) return getKeys(address);
     if (operation == X51BluetoothSetKeys) return setKeys(address);
