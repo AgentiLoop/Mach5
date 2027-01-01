@@ -394,6 +394,20 @@ static void scrollByTouch(Mouse *mouse, const uint8_t *touches, uint32_t byteCou
 static void takeWirelessMovement(UsbReader *reader, const uint8_t *report, uint32_t byteCount) {
     uint8_t plain[6] = { 0 };
     uint32_t head;
+    if (report && byteCount >= 4 && report[0] == 0x31) {     // the Lightning trackpad: the same fingers, a shorter head
+        if ((byteCount - 4) % FINGER_BYTES) return;
+        uint8_t fingers[FINGERS_START + FINGER_LIMIT * FINGER_BYTES] = { FINGERS_REPORT };
+        uint32_t count = (byteCount - 4) / FINGER_BYTES;
+        if (count > FINGER_LIMIT) count = FINGER_LIMIT;
+        fingers[1] = report[1];
+        memcpy(fingers + FINGERS_START, report + 4, count * FINGER_BYTES);
+        Mouse *mouse = reader->state;
+        mouse->hasFingers = mouse->hasReportNumbers = 1;
+        mouse->buttons = (Field){ 8, 1, 0, 1, FINGERS_REPORT, 0 };
+        mouse->x = mouse->y = (Field){ 0 };
+        takeMovement(reader, fingers, FINGERS_START + count * FINGER_BYTES);
+        return;
+    }
     if (byteCount >= MAGIC_MOUSE_2_HEAD && report[0] == MAGIC_MOUSE_2_REPORT) {
         head = MAGIC_MOUSE_2_HEAD;
         plain[0] = report[1] & 3;
