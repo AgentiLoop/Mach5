@@ -51,13 +51,27 @@ static void takeLines(void) {
 
 // Gives whoever looks so long to read what was said while X51 started, ten dots in that time,
 // and to press Cmd-S, which may be held since before. Other keys do nothing. 1: only a shell is wanted.
+// A second display that is on its way is waited for, and then has what was said for a while too, before the desktop.
+#define SECOND_DISPLAY_LIMIT 8000u      // milliseconds since the first dot
+#define SECOND_DISPLAY_SHOWS 2000u
 static int waitForSingleUser(uint32_t milliseconds) {
-    int isWanted = 0;
+    int isWanted = 0, hasSecond = 0;
+    uint32_t end = milliseconds;
     say("Starting the desktop. Hold Cmd-S for single-user mode ");
     for (uint32_t start = x51Milliseconds(), dots = 0; !isWanted;) {
-        uint32_t waited = x51Milliseconds() - start, next = dots < 10 ? milliseconds / 10 * dots : milliseconds;
-        if (waited >= milliseconds) break;
-        if (waited >= next) { say("."); dots++; continue; }
+        uint32_t waited = x51Milliseconds() - start, next = waited + 100;
+        int second = x51ControlDisplay(X51DisplaySecondState, 0);
+        if (second == X51SecondShows && !hasSecond) {
+            hasSecond = 1;
+            if (end < waited + SECOND_DISPLAY_SHOWS) end = waited + SECOND_DISPLAY_SHOWS;
+        }
+        if (waited >= end && (second != X51SecondComes || hasSecond || waited >= SECOND_DISPLAY_LIMIT)) break;
+        if (dots < 10) {
+            uint32_t dot = milliseconds / 10 * dots;
+            if (waited >= dot) { say("."); dots++; continue; }
+            if (dot < next) next = dot;
+        }
+        if (waited < end && end < next) next = end;
         struct X51PollEntry console = { 0, X51_POLL_READ, 0 };
         char typed[16];
         if (x51Poll(&console, 1, (int)(next - waited)) <= 0) continue;

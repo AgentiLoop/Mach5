@@ -904,4 +904,6 @@ int hurryPicture(void) {
     return 1;
 }
 
+int deviceMayHaveScreen(void) { return !(ways[0].isTried && !ways[0].in); }
+
 const char *thunderboltName(void) { return !isLinked ? NULL : far.name[0] ? far.name : "a device without a name"; }

@@ -124,6 +124,7 @@ uint64_t findGlassSeen(uint64_t glass, uint64_t *byteCount);     // where the di
 
 // Sockets.c: the USB-C sockets
 void startSockets(void);
+int socketMayHaveScreen(void);          // behind Thunderbolt. 0: there is none, or nothing comes of it
 
 // Wires.c: those of the back left one, and Thunderbolt. Both sleep
 const char *giveWiresToThunderbolt(int isTurned);       // NULL, or what went wrong
@@ -139,6 +140,7 @@ int preparePictureClock(void);          // for a picture through Thunderbolt. 0:
 #define CABLE_IS_THUNDERBOLT (1u << 10)         // 2 or 3; else USB4
 const char *startThunderbolt(uint32_t cable);   // NULL, or what went wrong
 const char *tendThunderbolt(void);              // the same, now and then
+int deviceMayHaveScreen(void);                  // what is plugged in, as far as is known yet
 int hurryPicture(void);                         // in between, every 20 ms: 0 when no screen is on its way
 void stopThunderbolt(void);
 const char *thunderboltName(void);              // of what is plugged in; NULL: nothing answers

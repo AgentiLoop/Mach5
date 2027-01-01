@@ -67,6 +67,7 @@ int controlDisplay(uint32_t operation, UserAddress argument) {
     case X51DisplayHasSecond:
         for (uint32_t number = 0; number < sizes.count; number++) if (sizes.sizes[number].width == argument >> 16 && sizes.sizes[number].height == (argument & 0xFFFF)) return canShowWide(number);
         return 0;
+    case X51DisplaySecondState: return secondMonitorState();
 #endif
     case X51DisplayGetSizes: return copyToUser(argument, &sizes, sizeof sizes);
     case X51DisplayWaitForFrame:

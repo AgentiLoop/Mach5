@@ -178,8 +178,9 @@ int secondMonitorListens(uint32_t way, uint32_t farPort) {
     return listens[way];
 }
 void tellSecondMonitor(uint32_t way) { isTold[way] = 1; }
-static volatile int hasPicture;
+static volatile int hasPicture, hasFailed;      // failed: this screen gets none
 int secondMonitorShows(void) { return hasPicture && !isLost; }
+int secondMonitorState(void) { return secondMonitorShows() ? X51SecondShows : !hasEnded && !hasFailed && socketMayHaveScreen() ? X51SecondComes : X51SecondIsNone; }
 void giveSecondMonitor(uint64_t glass) {
     if (glass == ownGlass) return;
     ownGlass = glass;
@@ -217,8 +218,8 @@ static void letGo(void) {               // so that all begins anew with the next
 static void runSecondMonitor(void) {
     int isShown = 0;
     if (wakeFirmware()) while (!trouble) {      // its firmware waits for its letters to be read
-        if (isLost) { hasPicture = 0; loseSound(); letGo(); isShown = 0; addInputEvent(X51InputMonitorsChanged, 0, 0); inputWasAdded(); }
-        if (!isShown && connectHalf(0) && hasPlugged[0]) { isShown = 1; hasPicture = showOnSecond(); addInputEvent(X51InputMonitorsChanged, 0, 0); inputWasAdded(); }
+        if (isLost) { hasPicture = hasFailed = 0; loseSound(); letGo(); isShown = 0; addInputEvent(X51InputMonitorsChanged, 0, 0); inputWasAdded(); }
+        if (!isShown && connectHalf(0) && hasPlugged[0]) { isShown = 1; hasPicture = showOnSecond(); hasFailed = !hasPicture; addInputEvent(X51InputMonitorsChanged, 0, 0); inputWasAdded(); }
         tendSound();
         listenFor(10);
     }

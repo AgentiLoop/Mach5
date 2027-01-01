@@ -36,6 +36,9 @@ static const char *controllerTrouble, *deviceName;
 static const char *startThunderbolt(uint32_t cable) { assert(wiresAre && !cableGiven); cableGiven = cable; return controllerTrouble; }
 static const char *tendThunderbolt(void) { return cableGiven ? controllerTrouble : NULL; }
 static int hurryPicture(void) { return 0; }
+static int isScreenless;
+static int deviceMayHaveScreen(void) { return !isScreenless; }
+int socketMayHaveScreen(void);
 static void stopThunderbolt(void) { cableGiven = 0; }
 static const char *thunderboltName(void) { return deviceName; }
 #include "../X51/Kernel/AppleSilicon/Sockets.c"
@@ -120,8 +123,9 @@ int main(void) {
 
     assert(cableOf(0x06010083) == 0x413);       // what the real mini's back left socket said on 2026-12-31
     assert(cableOf(0x06010087) == 0x41F && cableOf(0x06110087) == 0x417 && cableOf(0x02010001) == 0x401 && cableOf(0x06800003) == 0x13);
-    chips[0].state = 1; chips[0].agreed = 0x06010083; look(&sockets[0]); setWires(); assert(cableGiven == 0x413 && wiresAre == 2);
-    controllerTrouble = "no link"; setWires(); assert(!cableGiven && wiresAre == 2); setWires(); assert(!cableGiven && givenCount == 3);
+    chips[0].state = 1; chips[0].agreed = 0x06010083; look(&sockets[0]); assert(!socketMayHaveScreen()); setWires(); assert(cableGiven == 0x413 && wiresAre == 2);
+    assert(socketMayHaveScreen()); isScreenless = 1; assert(!socketMayHaveScreen()); isScreenless = 0;
+    controllerTrouble = "no link"; setWires(); assert(!socketMayHaveScreen() && !cableGiven && wiresAre == 2); setWires(); assert(!cableGiven && givenCount == 3);
     controllerTrouble = NULL; chips[0].state = 0; look(&sockets[0]); setWires(); assert(!wiresAre);
     deviceName = "UltraFine 5K"; position = 0;
     int all = readSockets(NULL, &(DeviceRequest){ (uint8_t *)bytes, 255, &position, 0 });

@@ -134,8 +134,12 @@ static uint32_t cableOf(uint32_t agreed) {
     if (agreed & AGREED_ACTIVE_CABLE && !(agreed & AGREED_LINK_TRAINING)) cable |= CABLE_LISTENS_BOTH_WAYS;
     return cable | CABLE_IS_THUNDERBOLT;
 }
+static int isLooking, isThunderboltUsed;      // looking: what is in the sockets is not known yet
+int socketMayHaveScreen(void) { return isLooking || (isThunderboltUsed && deviceMayHaveScreen()); }
+
 static void endThunderbolt(const char *trouble) {
     if (!trouble) return;
+    isThunderboltUsed = 0;
     kernelPrint("Thunderbolt: %s\n", trouble);
     stopThunderbolt();
 }
@@ -144,11 +148,12 @@ static void setWires(void) {            // as the back left socket is now
     uint32_t wanted = thunderboltOf(&sockets[0]);
     if (wanted == given) { endThunderbolt(tendThunderbolt()); return; }
     given = wanted;
+    isThunderboltUsed = wanted != 0;
     stopThunderbolt();
     takeWiresBack();
     if (!wanted) return;
     const char *trouble = giveWiresToThunderbolt((wanted & AGREED_TURNED) != 0);
-    if (trouble) takeWiresBack();
+    if (trouble) { isThunderboltUsed = 0; takeWiresBack(); }
     kernelPrint("USB-C: back left: %s%s\n", trouble ? "its wires are not Thunderbolt's: " : "its wires are Thunderbolt's", trouble ? trouble : "");
     if (!trouble) endThunderbolt(startThunderbolt(cableOf(sockets[0].agreed)));
 }
@@ -158,7 +163,7 @@ static void watchSockets(void) {
     char text[128];
     writeDevice(BUS_POWER, (readDevice(BUS_POWER) & 0xEFFFFCF0u) | 0xF);
     for (uint32_t waited = 0; (readDevice(BUS_POWER) & 0xF0) != 0xF0; waited++) {
-        if (waited == PATIENCE_MILLISECONDS) { kernelPrint("USB-C: no power for its bus\n"); endKernelProcess(); }
+        if (waited == PATIENCE_MILLISECONDS) { kernelPrint("USB-C: no power for its bus\n"); isLooking = 0; endKernelProcess(); }
         sleepMilliseconds(1);
     }
     for (int isFirst = 1, isPublished = 0;; isFirst = 0) {
@@ -169,6 +174,7 @@ static void watchSockets(void) {
             if (sockets[index].state & STATE_PLUG && readChipBytes(sockets[index].place, CHIP_OTHER_END, other, sizeof other) && other[1])
                 kernelPrint("USB-C: %s: maker %02x%02x, product %02x%02x\n", sockets[index].name, other[3], other[2], other[13], other[12]);
         }
+        isLooking = 0;
         setWires();
         if (!isPublished && volumeIsMounted()) {
             isPublished = 1;
@@ -183,4 +189,4 @@ static void watchSockets(void) {
     }
 }
 
-void startSockets(void) { startKernelProcess("USB-C", watchSockets); }
+void startSockets(void) { isLooking = 1; startKernelProcess("USB-C", watchSockets); }

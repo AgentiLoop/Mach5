@@ -65,6 +65,7 @@ uint32_t readDisplaySizes(struct X51DisplaySizes *sizes);   // which it has now;
 void showPicture(uintptr_t address, uint32_t bytesPerRow, uint32_t sizeNumber);    // until hidden, with what is drawn in it later
 #ifdef APPLE_SILICON
 int canShowWide(uint32_t sizeNumber);        // there is a second monitor, and both have just that size
+int secondMonitorState(void);                // X51SecondDisplay
 int showWidePicture(uintptr_t address, uint32_t bytesPerRow, uint32_t sizeNumber, const struct X51DisplayWide *wide);     // 0: it cannot; then what was shown stays
 #endif
 void hidePicture(void);
