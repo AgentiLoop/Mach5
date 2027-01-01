@@ -347,9 +347,9 @@ int prepareStorage(void) {
         imageBlocks = (uint32_t)(head[1] / STRATA_BLOCK_SIZE);
     }
     int hasTree = openDeviceTree();
-    if (hasTree) startDrive();
+    if (hasTree) { startSockets(); startDrive(); }      // a display behind Thunderbolt takes longest
     startUsb();
-    if (hasTree) { startEthernet(); startGpu(); startSockets(); startSound(); startFirstMonitor(); prepareNetwork(); }
+    if (hasTree) { startEthernet(); startGpu(); startSound(); startFirstMonitor(); prepareNetwork(); }
     if (hasTree && useDrive()) return 0;
     if (!imageBytes) return -X51ErrorNotFound;
     useMemory();

@@ -733,7 +733,6 @@ static void watchPicture(void) {
         if (!way->in && !way->isTried) {
             if (which && !ways[0].in) return;
             if (!(way->out = findScreen(which ? ways[0].out : 0, &way->outPart))) return;
-            if (!hasMonitor) { hasMonitor = 1; startSecondMonitor(); }
             if (!secondMonitorListens(which, way->out)) return;     // it must hear that something is plugged in, or the screen stays silent
             way->isTried = 1;
             const char *why = openPictureWay(which);
@@ -856,6 +855,7 @@ const char *startThunderbolt(uint32_t cable) {
         change(groups[index].place + setting->place, (uint32_t)setting->mask, (uint32_t)setting->value);
     if (!openMemoryForRings() || !startRings()) return trouble;
     ringsRun = 1;
+    if (!hasMonitor) { hasMonitor = 1; startSecondMonitor(); }      // its firmware wakes while the link comes up
     if (!startLink(cable)) {
         uint32_t error = readDevice(TRANSLATE_ERROR);
         if (error >> 31) kernelPrint("Thunderbolt: it asked for memory it may not have: %x at %x\n", (unsigned)error, (unsigned)readDevice(TRANSLATE_ERROR_ADDRESS));

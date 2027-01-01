@@ -147,15 +147,16 @@ static int connectHalf(uint32_t way);
 static int lacks(const char *what) { if (!trouble && !isLost) kernelPrint("Second monitor: %s\n", what); return 0; }       // another may be plugged in
 static int showOnSecond(void) {
     uint32_t width = (uint32_t)bootArguments.glassWidth, height = (uint32_t)bootArguments.glassHeight, bytesPerRow = (uint32_t)bootArguments.glassBytesPerRow, told[3] = { 0 };
+    const uint8_t on = 1;
     Mode mode;
-    for (uint32_t turn = 0; turn < 150 && !((told[0] & 0xFF) && told[1] && told[2]); turn++) {     // it does not know at once, and only when both halves are there
-        if (turn) listenFor(100);
+    askDisplay(AskPower, &on, 1, 5000);     // so that it wakes while its other half is looked for
+    for (uint32_t turn = 0; turn < 750 && !((told[0] & 0xFF) && told[1] && told[2]); turn++) {     // it does not know at once, and only when both halves are there
+        if (turn) listenFor(20);
         if (isLost || !connectHalf(1)) return 0;
         if (!askDisplay(AskMonitor, NULL, 0, PATIENCE_MILLISECONDS)) return 0;
         memcpy(told, displaySaid(), sizeof told);
     }
     if (!(told[0] & 0xFF) || !told[1] || !told[2]) return lacks("it finds no screen");
-    const uint8_t on = 1;
     if (!askDisplay(AskPower, &on, 1, 5000)) return lacks("the screen does not go on");
     listenFor(100);
     if (!chooseMode(&mode, width, height)) return 0;
