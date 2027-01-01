@@ -15,7 +15,7 @@
 enum { SpeedFull = 1, SpeedLow = 2, SpeedHigh = 3 };
 typedef struct { uint32_t speed; int isFar; } UsbDevice;
 static int isFarUsbDevice(const UsbDevice *device) { return device->isFar; }
-static uint32_t wakes, settings, rests, stops, mutes, volumes, streams;
+static uint32_t rates, wakes, settings, rests, stops, mutes, volumes, streams;
 static int fails, isStuck;          // the next openings; no packet gets there
 static void stopUsbStream(void) { stops++; isStuck = 0; }
 static int usbStreamHasFailed(void) { return isStuck; }
@@ -24,6 +24,7 @@ static int startUsbStream(UsbDevice *device, uint32_t endpoint, uint32_t packetS
 static int askUsbDevice(UsbDevice *device, uint32_t request, uint32_t value, uint32_t index, void *data, uint32_t byteCount) {
     (void)device;
     if (request == 0x0B01) { assert(value <= 1 && index == 2 && !byteCount); if (!value) { rests++; return 0; } if (fails) { fails--; return -5; } settings++; return 0; }
+    if (request == 0x0122) { assert(value == 0x100 && index == 7 && byteCount == 3 && !memcmp(data, "\x80\xBB\x00", 3)); rates++; return 0; }
     assert(index == 0x200);             // unit 2 of interface 0
     if (request == 0x82A1) { *(int16_t *)data = -60 * 256; return 0; }
     if (request == 0x83A1) { *(int16_t *)data = 0; return 0; }
@@ -92,7 +93,7 @@ int main(void) {
     openSpeaker(&device, lg, sizeof lg); assert(speakerIsThere && streams == 1 && settings == 1 && rests == 1 && stops == 1 && !isOpen && mutes == 1 && volumes == 2 && wakes == 1);
     static const struct { double hertz, most; } waves[] = { { 440, 2 }, { 1000, 2 }, { 3000, 30 }, { 8000, 1200 } };
     for (uint32_t index = 0; index < 4; index++) { double far = play(waves[index].hertz); printf("%.0f Hz: at most %.1f of 12000 off\n", waves[index].hertz, far); assert(far < waves[index].most); }
-    assert(hurries && settings == 5 && rests == 5 && streams == 5);      // opened for each, closed after it
+    assert(hurries && settings == 5 && rates == 5 && rests == 5 && streams == 5);      // opened for each, closed after it
     speakerIsWanted = 1; readySpeaker(); readySpeaker(); assert(isOpen && settings == 6);
     isStuck = 1; readySpeaker(); assert(isOpen && settings == 7 && rests == 6);     // begins anew
     speakerIsWanted = 0; readySpeaker(); assert(!isOpen);

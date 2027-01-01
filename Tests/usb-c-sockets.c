@@ -35,6 +35,7 @@ static void takeWiresBack(void) { assert(!cableGiven); wiresAre = 0; }
 static const char *controllerTrouble, *deviceName;
 static const char *startThunderbolt(uint32_t cable) { assert(wiresAre && !cableGiven); cableGiven = cable; return controllerTrouble; }
 static const char *tendThunderbolt(void) { return cableGiven ? controllerTrouble : NULL; }
+static int hurryPicture(void) { return 0; }
 static void stopThunderbolt(void) { cableGiven = 0; }
 static const char *thunderboltName(void) { return deviceName; }
 #include "../X51/Kernel/AppleSilicon/Sockets.c"

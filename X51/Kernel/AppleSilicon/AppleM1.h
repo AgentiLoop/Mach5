@@ -40,9 +40,6 @@
 #define RADIO_MEMORY        (PCI_CHIPS_START + 0x4000000)       // its own; up to 64 MB of it
 #define RADIO_REGISTERS     (PCI_CHIPS_START + 0x8000000)
 #define RADIO_SEES_MEMORY_AT 0x10000000         // where it finds what the driver shares with it
-#define BLUETOOTH_REGISTERS (PCI_CHIPS_START + 0x9000000)       // the same chip's second half
-#define BLUETOOTH_MEMORY    (PCI_CHIPS_START + 0xA000000)       // up to 16 MB
-#define BLUETOOTH_SEES_MEMORY_AT 0x11000000
 
 // What iBoot's boot arguments have at which byte. x0 has their address.
 #define BOOT_VIRTUAL_BASE   8
@@ -106,10 +103,6 @@ int reachRadio(uint64_t memory, uint32_t byteCount);     // the same for the Wi-
 uint32_t readRadioHead(uint32_t offset);
 void writeRadioHead(uint32_t offset, uint32_t value);
 void tellRadioTranslation(void);
-uint32_t radioLinkAge(void);            // another number each time the way to that chip was opened anew, which ends what its halves did; 0: it is not open
-int reachBluetooth(uint64_t memory, uint32_t byteCount);       // the chip's other half, which begins anew. Sleeps
-void writeBluetoothHead(uint32_t offset, uint32_t value);
-uint32_t readBluetoothHead(uint32_t offset);
 
 // Power.c: what the chip for the Mac's power switches
 int giveRadioPower(void);               // 0: it does not. Sleeps
@@ -139,6 +132,7 @@ int preparePictureClock(void);          // for a picture through Thunderbolt. 0:
 #define CABLE_IS_THUNDERBOLT (1u << 10)         // 2 or 3; else USB4
 const char *startThunderbolt(uint32_t cable);   // NULL, or what went wrong
 const char *tendThunderbolt(void);              // the same, now and then
+int hurryPicture(void);                         // in between, every 20 ms: 0 when no screen is on its way
 void stopThunderbolt(void);
 const char *thunderboltName(void);              // of what is plugged in; NULL: nothing answers
 

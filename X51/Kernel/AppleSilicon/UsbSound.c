@@ -101,9 +101,10 @@ static int beginStream(UsbDevice *device) {
     while (1u << power < eighths) power++;
     int status = startUsbStream(device, (format.address & 15) * 2, format.packetSize, power);
     if (status == 0) status = askUsbDevice(device, REQUEST_SET_SETTING, format.setting, format.interface, NULL, 0);
-    if (status == 0 && format.rateCount != 1) {
+    if (status == 0) {                      // an LG UltraFine 5K has only this one, and is silent at times until it is told
         uint8_t rate[3] = { RATE & 0xFF, RATE >> 8 & 0xFF, RATE >> 16 };
         status = askUsbDevice(device, REQUEST_SET_RATE, 1u << 8, format.address, rate, 3);
+        if (format.rateCount == 1) status = 0;
     }
     return status;
 }

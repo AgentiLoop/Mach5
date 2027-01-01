@@ -175,7 +175,11 @@ static void watchSockets(void) {
             int status = publishOwnDevice("sockets", 0444, &calls, NULL);
             if (status < 0) kernelPrint("USB-C: no /dev/sockets: error %d\n", -status);
         }
-        sleepMilliseconds(500);
+        for (uint32_t waited = 0; waited < 500;) {
+            uint32_t step = hurryPicture() ? 20 : 500 - waited;
+            sleepMilliseconds(step);
+            waited += step;
+        }
     }
 }
 

@@ -724,6 +724,8 @@ static const char *openPictureWay(uint32_t which) {
     way->state = ~0u;
     return NULL;
 }
+#define PICTURE_LOOKS           500u            // 20 ms apart: after that there is no hurry any more
+static uint32_t pictureLooks;
 static void watchPicture(void) {
     for (uint32_t which = 0; which < WAYS && isLinked; which++) {
         Way *way = &ways[which];
@@ -832,7 +834,7 @@ const char *startThunderbolt(uint32_t cable) {
     areAllPostsSaid = hasCrashMemory = isLinked = 0;
     crashPlace = logPlace = logLineBytes = 0;
     memset(ways, 0, sizeof ways);
-    chipAttempts = chipTurns = 0;
+    chipAttempts = chipTurns = pictureLooks = 0;
     isWayToChipsOpen = areChipsReached = 0;
     for (uint32_t index = 0; index < GROUP_COUNT; index++) if (!(settings[index] = settingsOf(index, &counts[index]))) return groups[index].name;
     change(SLOW_WIRE_PIN, PIN_USE_BITS, PIN_IS_SLOW_WIRE);
@@ -890,6 +892,16 @@ const char *tendThunderbolt(void) {
     watchPicture();
     watchChips();
     return trouble;
+}
+
+// In between, while a screen is on its way: each of its steps waits for the one before. 0: there is no hurry
+int hurryPicture(void) {
+    if (!ringsRun || !isLinked || trouble || pictureLooks == PICTURE_LOOKS) return 0;
+    if (ways[0].in && ways[0].state & PICTURE_IS_THERE && ways[1].in && ways[1].state & PICTURE_IS_THERE) return 0;
+    pictureLooks++;
+    takeLetters();
+    if (!trouble) watchPicture();
+    return 1;
 }
 
 const char *thunderboltName(void) { return !isLinked ? NULL : far.name[0] ? far.name : "a device without a name"; }
