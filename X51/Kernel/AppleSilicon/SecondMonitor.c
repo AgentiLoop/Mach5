@@ -129,7 +129,7 @@ static int askPort(uint32_t way, uint32_t group, uint32_t what, const uint32_t *
 // MARK: - All of it
 
 static int wakeFirmware(void) {
-    static Talk *const all[] = { &display, &controllers, &port, &sound };
+    static Talk *const all[] = { &display, &controllers, &port };
     if (!givePower(POWER_FRONT) || !givePower(POWER_PROCESSOR)) return fail("no power");
     if (!openTable(FIRMWARE_TRANSLATION, ownTable) || !openTable(PICTURE_TRANSLATION, pictureTable)) return fail("it is not known how its firmware sees memory");
     return startFirmware() && openTalks(all, sizeof all / sizeof *all);
