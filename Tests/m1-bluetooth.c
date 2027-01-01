@@ -511,8 +511,7 @@ static void testCable(void) {
         far[1].key[0] ^= mode;       // firmware may keep its old key until radio pairing
         forgetNewDevices();
         CHECK(findAddress(addresses[1]) == device);
-        controlBluetooth(X51BluetoothGetKeys, (uintptr_t)&kept);
-        CHECK(kept.count == 1);
+        CHECK(controlBluetooth(X51BluetoothGetKeys, (uintptr_t)&kept) == -X51ErrorBusy);
         unsigned calls = ownLinks;
         pumpCable(100);
         CHECK(ownLinks == calls);
