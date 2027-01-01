@@ -28,6 +28,12 @@ static void givePiece(uint32_t byteCount);
 static const char *helperTrouble(void) { return NULL; }
 static void closeHelper(void);
 void wakeSound(void);
+#define SPEAKER_PIECE 512u
+static volatile int speakerIsThere, speakerIsWanted;
+static int32_t speakerPiece[SPEAKER_PIECE];
+static uint32_t speakerRoom;
+static int32_t *speakerTakes(void);
+static void givePieceToSpeaker(void);
 static uint32_t readDevice(PhysicalAddress address);
 static void writeDevice(PhysicalAddress address, uint32_t value);
 static uint64_t physicalAddress(const void *memory) { return (uintptr_t)memory; }
@@ -135,7 +141,9 @@ static void playOnScreen(MonitorSound *screen) {
     helperWaits--;
     if (leaveAfter && !--leaveAfter) screen->isThere = 0;
 }
-static void sleepMilliseconds(uint32_t milliseconds) { static uint32_t slept; for (slept += milliseconds; slept >= 12; slept -= 12) { playPiece(); playOnScreen(&hdmiSound); playOnScreen(&thunderboltSound); } }
+static int32_t *speakerTakes(void) { assert(speakerIsThere && speakerIsWanted && !dmaRuns && !helperChannel); return speakerRoom ? speakerPiece : NULL; }
+static void givePieceToSpeaker(void) { speakerRoom--; for (int index = 0; index < 512; index++) heard[heardCount++] = speakerPiece[index]; }
+static void sleepMilliseconds(uint32_t milliseconds) { static uint32_t slept; for (slept += milliseconds; slept >= 12; slept -= 12) { speakerRoom = 1; playPiece(); playOnScreen(&hdmiSound); playOnScreen(&thunderboltSound); } }
 static const char *outputsAre(void) {
     static char text[64];
     uint32_t position = 0, length = 0;
@@ -167,7 +175,7 @@ static void hearWave(uint32_t count, double hertz, const char *where, double mos
 }
 static void sleepOn(const void *channel, int isInterruptible, uint64_t wakeTime) {      // the process sleeps: others have their turn
     (void)channel; (void)isInterruptible; (void)wakeTime;
-    if (step == 7) longjmp(ended, 1);
+    if (step == 8) longjmp(ended, 1);
     if (isWanted) {
         if (step == 2 && added < 100) { // a program that adds a 43rd of a second each time that has passed
             for (uint32_t index = 0; index < 512; index++) put(index, (int)lround(wave(added * 512 + index, 700)));
@@ -238,6 +246,15 @@ static void sleepOn(const void *channel, int isInterruptible, uint64_t wakeTime)
         thunderboltSound.isThere = 1;           // back again, and still the one that was chosen
         assert(!strcmp(outputsAre(), "Computer\nHDMI\n*Thunderbolt\n"));
         thunderboltSound.isThere = hdmiSound.isThere = 0;
+        speakerIsThere = 1;                     // a display with loudspeakers on USB is there under the same name
+        assert(!strcmp(outputsAre(), "Computer\n*Thunderbolt\n"));
+        heardCount = 0;
+        assert(playSound((UserAddress)bytes, 40000, 0) == 40000);
+        return;
+    case 7:
+        assert(!speakerIsWanted);
+        hearWave(20000, 1000, "a display's loudspeakers on USB", 4);
+        speakerIsThere = 0;
         amplifierIsGone = 1;
         assert(playSound((UserAddress)bytes, 2, 0) == 2);
         return;
@@ -256,7 +273,7 @@ int main(void) {
     assert(playSound((UserAddress)bytes, 2, 0) == -X51ErrorDevice);     // not ready yet
     amplifier[2] = 0x0E;
     if (!setjmp(ended)) runSound();
-    assert(step == 7 && !isThere && playSound((UserAddress)bytes, 2, 0) == -X51ErrorDevice);
+    assert(step == 8 && !isThere && playSound((UserAddress)bytes, 2, 0) == -X51ErrorDevice);
     assert(amplifier[3] == 14 && amplifier[0x0A] == 0x26 && amplifier[0x0C] == 0x1A && amplifier[0x1D] == 6);
     puts("right");
 }

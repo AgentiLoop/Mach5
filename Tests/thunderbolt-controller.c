@@ -16,7 +16,7 @@ static uint64_t ticksFromMilliseconds(uint32_t milliseconds) { return millisecon
 static void sleepMilliseconds(uint32_t milliseconds) { now += milliseconds * 1000ull; }
 static PhysicalAddress physicalAddress(const void *memory) { return (uintptr_t)memory; }
 static const void *readDeviceTree(const char *path, const char *name, uint32_t *length);
-static char said[2048];
+static char said[8192];
 #define kernelPrint(...) (void)snprintf(said + strlen(said), sizeof said - strlen(said), __VA_ARGS__)
 const char *startThunderbolt(uint32_t cable);
 const char *tendThunderbolt(void);
@@ -28,6 +28,13 @@ static void startSecondMonitor(void) { monitorsStarted++; }
 static int secondMonitorListens(uint32_t way, uint32_t farPort) { if (way) halfPort = farPort; else assert(farPort == 5); return !isMonitorSlow; }
 static void loseSecondMonitor(void);
 static void tellSecondMonitor(uint32_t way) { if (way) halfTold++; else plugsTold++; }
+static uint32_t tunnelsOpened, chipsReached, tunnelsClosed;
+static const char *chipTrouble;
+static int areChipsLost;
+static const char *openTunnel(void) { tunnelsOpened++; return NULL; }
+static const char *reachFarChips(void);
+static uint64_t farUsbController(uint32_t index) { assert(!index); return areChipsLost ? 0 : 0x480000000; }
+static void closeTunnel(void);
 #include "../X51/Kernel/AppleSilicon/Thunderbolt.c"
 
 static struct { PhysicalAddress address; uint32_t value; } registers[128];
@@ -69,9 +76,9 @@ static void hearLetter(uint64_t post, uint64_t letter) {
 }
 
 // MARK: - The routers. The first: ports 1 and 2 are the socket's, 3 the rings', and Apple's part is at 0x40. The other is an older one
-static uint32_t own[256], ownPorts[6][64], other[256], otherPorts[7][64], ownHops[6][32], otherHops[7][32];
+static uint32_t own[256], ownPorts[7][64], other[256], otherPorts[8][64], ownHops[7][32], otherHops[8][32];
 static uint32_t clockChanges;
-static int hasNoScreen, isPictureTaken, isAsleep, hasTwoHalves, isNarrow;
+static int hasNoScreen, isPictureTaken, isAsleep, hasTwoHalves, isNarrow, hasChips;
 static uint8_t names[128];
 static uint32_t nameBytes, bitsIn, bitsHeard, bitsOut;
 static uint32_t cableHeard, inPlace, thanksHeard;
@@ -131,7 +138,7 @@ static void hearPacket(uint32_t kind, const uint32_t *words, uint32_t count) {
     if (isMute) return;
     if (route == 1 && (isComputer || !cableHeard || !(own[3] >> 31))) { answer[2] = 1; sendBack(3, answer, 3); return; }
     uint32_t *from = space == 2 ? route ? other : own : space == 1 ? route ? otherPorts[port] : ownPorts[port] : route ? otherHops[port] : ownHops[port];
-    assert(space == 2 ? !port && place + length <= 256 : port >= 1 && port <= (route ? 5u : 4u) + (uint32_t)hasTwoHalves && place + length <= (space ? 64 : 32));
+    assert(space == 2 ? !port && place + length <= 256 : port >= 1 && port <= (route ? 5u : 4u) + (uint32_t)hasTwoHalves + (uint32_t)hasChips && place + length <= (space ? 64 : 32));
     if (route && port == 2) { answer[2] = 4; sendBack(3, answer, 3); return; }         // there is no such port
     if (space == 2) answer[2] |= (route ? 3u : 3u) << 19;
     if (wantsToSay) { wantsToSay = 0; sendBack(5, (uint32_t[]){ 1u << 31, 0, 1 }, 3); }
@@ -175,6 +182,8 @@ static void hearPacket(uint32_t kind, const uint32_t *words, uint32_t count) {
 // MARK: - The registers
 static uint32_t outPlace;
 static int isOn(PhysicalAddress address) { return (*at(address) & 0xF0) == 0xF0; }
+static void closeTunnel(void) { assert(isOn(POWER_ROUTER)); tunnelsClosed++; }
+static const char *reachFarChips(void) { assert(tunnelsOpened && otherPorts[7][0x30] >> 31 && ownPorts[6][0x30] >> 31); if (!chipTrouble) chipsReached++; return chipTrouble; }
 static void loseSecondMonitor(void) { assert(isOn(POWER_ROUTER)); monitorsLost++; }     // before the power goes
 static void check(PhysicalAddress address) {            // reaching what is not there would stop a real Mac
     if (address >> 24 != 0x381) return;
@@ -245,7 +254,7 @@ static const void *readDeviceTree(const char *path, const char *name, uint32_t *
 
 static void begin(void) {
     memset(registers, 0, sizeof registers); registerCount = 0;
-    isDead = isMute = hasNoLink = isComputer = isUsb4 = isDamaged = wantsMemory = hasNoScreen = isPictureTaken = isAsleep = isMonitorSlow = hasTwoHalves = isNarrow = 0; hasMonitor = 0; monitorsStarted = plugsTold = halfTold = halfPort = 0; missing = NULL;
+    isDead = isMute = hasNoLink = isComputer = isUsb4 = isDamaged = wantsMemory = hasNoScreen = isPictureTaken = isAsleep = isMonitorSlow = hasTwoHalves = isNarrow = hasChips = areChipsLost = 0; chipTrouble = NULL; tunnelsOpened = chipsReached = tunnelsClosed = 0; hasMonitor = 0; monitorsStarted = plugsTold = halfTold = halfPort = 0; missing = NULL;
     said[0] = 0;
     treeSettings[0] = (Setting){ 0x20, 4, 0xFF00, 0x1200 }; treeSettings[1] = (Setting){ 0x20, 4, 0xF0, 0x30 }; treeLength = sizeof treeSettings;
     *at(POWER_ROUTER) = *at(POWER_ROUTER_PCI) = *at(POWER_ROUTER_USB) = 0x300;
@@ -265,6 +274,7 @@ static const char *plugIn(uint32_t cable) {
     other[0] = 0x15408086; other[1] = 0x10 | 5u << 14; other[4] = isUsb4 ? 0x20000000 : 0x03000000;
     other[0x10] = 5u << 8 | 6u << 16; other[0x11] = 0x20 | 0x10u << 16; // a long part first
     if (hasTwoHalves) { own[1] += 1u << 14; other[1] += 1u << 14; memcpy(ownPorts[5], ownPorts[4], sizeof ownPorts[5]); memcpy(otherPorts[6], otherPorts[5], sizeof otherPorts[6]); }
+    if (hasChips) { own[1] += 1u << 14; other[1] += 1u << 14; ownPorts[6][1] = otherPorts[7][1] = 0x30; ownPorts[6][2] = 0x100101; otherPorts[7][2] = 0x100102; ownPorts[6][0x30] = otherPorts[7][0x30] = 4u << 8; }
     other[0x20] = 0x60 | 5u << 8 | 1u << 16 | 13u << 24; other[0x60] = 0x70 | 3u << 8; other[0x63] = 7; other[0x70] = 5u << 8 | 3u << 16 | 0x20u << 24; clockChanges = 0;
     otherPorts[3][1] = 0x10; otherPorts[3][0x10] = 0x28 | 3u << 8; otherPorts[3][0x28] = 1u << 8; otherPorts[4][1] = 0x28; otherPorts[4][0x28] = 1u << 8; otherPorts[3][0x13] = 1u << 29 | 5; otherPorts[3][0x16] = 2; other[0x12] = 8u << 16 | 4u << 8 | 2; other[0x24] = 0x82; other[0x2C] = 0x200;
     makeNames("LG Electronics", "UltraFine 5K");
@@ -319,6 +329,21 @@ int main(void) {
     assert(otherHops[3][20] == (1u << 31 | 6u << 11 | 9) && otherHops[3][22] == (1u << 31 | 1u << 17 | 6u << 11 | 8));
     assert(otherHops[6][16] == (1u << 31 | 1u << 17 | 3u << 11 | 9) && ownHops[1][18] == (1u << 31 | 6u << 17 | 5u << 11 | 8) && ownHops[1][16] == (1u << 31 | 6u << 17 | 4u << 11 | 8));
     assert(otherPorts[3][4] == (60u << 20 | 24)); ends();
+    begin(); hasTwoHalves = hasChips = 1; is(plugIn(1), NULL); assert(!tunnelsOpened);      // the pictures come first
+    is(tendThunderbolt(), NULL); is(tendThunderbolt(), NULL);
+    assert(tunnelsOpened == 1 && chipsReached == 1 && halfTold == 1 && strstr(said, "from port 6 to port 7, room for 32"));
+    assert((ownHops[6][16] & ~(127u << 17)) == (1u << 31 | 1u << 11 | 12) && (ownHops[6][17] & ~(5u << 24)) == (1u << 25 | 0x301));
+    assert(otherHops[3][24] == (1u << 31 | 32u << 17 | 7u << 11 | 8) && otherHops[3][25] == (1u << 24 | 0x301));
+    assert(otherHops[7][16] == (1u << 31 | 7u << 17 | 3u << 11 | 10) && otherHops[7][17] == (3u << 24 | 0x301));
+    assert(ownHops[1][20] == (1u << 31 | 32u << 17 | 6u << 11 | 8) && ownHops[1][21] == (1u << 24 | 0x301));
+    assert(otherHops[3][16] >> 31 && otherHops[3][18] >> 31 && otherHops[3][20] >> 31 && otherHops[3][22] >> 31 && ownHops[1][16] >> 31 && ownHops[1][18] >> 31);       // the pictures' are as they were
+    for (int count = 0; count < 50; count++) is(tendThunderbolt(), NULL);
+    assert(tunnelsOpened == 1 && chipsReached == 1);
+    areChipsLost = 1; is(tendThunderbolt(), NULL); areChipsLost = 0; assert(tunnelsOpened == 1 && chipsReached == 2);
+    ends(); assert(tunnelsClosed == 1);
+    begin(); hasTwoHalves = hasChips = 1; chipTrouble = "no"; is(plugIn(1), NULL);      // it is tried so many times, and no more; the pictures stay
+    for (int count = 0; count < 50; count++) is(tendThunderbolt(), NULL);
+    assert(tunnelsOpened == 1 && chipAttempts == CHIPS_ATTEMPTS && !chipsReached); ends();
     begin(); isNarrow = 1; is(plugIn(1), NULL); assert(strstr(said, "the link has only one lane") && strstr(said, "a screen is at its end")); ends();
     begin(); isPictureTaken = 1; is(plugIn(1), NULL); assert(strstr(said, "has no picture to take")); ends();
     begin(); isDamaged = 1; is(plugIn(1), NULL); is(thunderboltName(), "a device without a name"); ends();

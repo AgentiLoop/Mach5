@@ -57,6 +57,19 @@ UsbDevice *addUsbDevice(UsbController *controller, UsbDevice *hub, uint32_t port
 void removeUsbDevice(UsbDevice *device);
 void lookAtUsbDevices(UsbDevice **devices); // by slot; often
 
+#ifdef FAR_USB_LIMIT
+// UsbSound.c: loudspeakers. They are written to all the time: a packet every so often, several under way
+void openSpeaker(UsbDevice *device, const uint8_t *configuration, uint32_t length);    // if it has any
+void leaveSpeaker(const UsbDevice *device);
+void tendSpeaker(void);             // often
+#define STREAM_PACKET_LIMIT 1024u
+int startUsbStream(UsbDevice *device, uint32_t endpoint, uint32_t packetSize, uint32_t interval);     // the one there can be
+uint8_t *nextUsbPacket(void);       // NULL: enough are under way
+void sendUsbPacket(uint32_t byteCount);
+void hurryUsbStream(void);          // after some were sent
+int isFarUsbDevice(const UsbDevice *device);    // in a Thunderbolt device
+#endif
+
 static inline uint64_t controllerAddress(const volatile void *memory) { return physicalAddress((const void *)memory) + USB_MEMORY_OFFSET; }
 static inline void settleOrder(void) { __asm__ volatile("dsb sy" ::: "memory"); }
 

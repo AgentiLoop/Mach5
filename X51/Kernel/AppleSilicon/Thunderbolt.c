@@ -186,6 +186,7 @@ static const struct { const char *name; PhysicalAddress place; } groups[] = {
     { "hi_up_merge_fabric_tunables",    RINGS + 0xF8000 },
     { "hi_dn_merge_fabric_tunables",    RINGS + 0xFC000 },
     { "fw_int_ctl_management_tunables", RINGS + 0x4000 },
+    { "pcie_adapter_regs_tunables",     0x381E44000 },
 };
 #define GROUP_COUNT             (sizeof groups / sizeof *groups)
 #define GROUP_BYTES             0x4000u
@@ -629,6 +630,7 @@ static int joinLanes(void) {
 #define OPERATION_TAKES_PICTURE 0x11u
 #define OPERATION_TELLS_ROOM    0x33u
 #define ROOM_FOR_SAID           2u
+#define ROOM_FOR_CHIPS          4u
 
 typedef struct { uint32_t in, inPart, out, outPart, state; int isTried; } Way;       // ports, and where their part for a picture is. in is 0: no way
 static Way ways[WAYS];
@@ -639,11 +641,11 @@ static uint32_t findPort(uint32_t route, const uint32_t *router, uint32_t wanted
     for (uint32_t port = after + 1; port <= ROUTER_PORTS(router); port++) if (readPort(route, port, 2, &kind) && (kind & 0xFFFFFF) == wanted) return port;
     return 0;
 }
-static uint32_t roomForSaid(void) {
+static uint32_t roomFor(uint32_t what, uint32_t otherwise) {
     uint32_t state, length, words[MOST_WORDS];
-    if (!operate(0, OPERATION_TELLS_ROOM, 0, &state) || state & OPERATION_FAILED || !readRouter(0, 25, &length, 1) || !readRouter(0, 9, words, MOST_WORDS)) return 1;
-    for (uint32_t index = 0; index < (length & 0x3F) && index < MOST_WORDS; index++) if ((words[index] & 0xFFFF) == ROOM_FOR_SAID && words[index] >> 16) return words[index] >> 16 & 0x7F;
-    return 1;
+    if (!operate(0, OPERATION_TELLS_ROOM, 0, &state) || state & OPERATION_FAILED || !readRouter(0, 25, &length, 1) || !readRouter(0, 9, words, MOST_WORDS)) return otherwise;
+    for (uint32_t index = 0; index < (length & 0x3F) && index < MOST_WORDS; index++) if ((words[index] & 0xFFFF) == what && words[index] >> 16) return words[index] >> 16 & 0x7F;
+    return otherwise;
 }
 typedef struct { uint32_t route, port, number, outPort, outNumber, second, room; int isMakersOwn; } Hop;
 static int setHop(const Hop *hop) {
@@ -695,7 +697,7 @@ static const char *openPictureWay(uint32_t which) {
     value = (value & ~0x3FFu) | room;
     if (!ask(PacketWrite, lanePort, SpacePort, farPort, 4, &value, 1)) return "the device has no room";
 
-    uint32_t said = roomForSaid();
+    uint32_t said = roomFor(ROOM_FOR_SAID, 1);
     const Hop hops[] = {
         { 0, in, PICTURE_NUMBER, lanePort, LINK_PICTURE_NUMBER(which), HOP_RANK(1u), 0, 1 },
         { lanePort, farPort, LINK_PICTURE_NUMBER(which), out, PICTURE_NUMBER, HOP_RANK(1u), 0, 0 },
@@ -744,6 +746,62 @@ static void watchPicture(void) {
     }
 }
 
+// MARK: - The way to the chips in the device, which are on PCI Express: one each way, between a port of the M1's router that
+// has its controller behind it (PciExpress.c) and the device's port for them
+
+#define PORT_KIND_CHIPS_NEAR    0x100101u
+#define PORT_KIND_CHIPS_FAR     0x100102u
+#define CHIPS_PART              4u
+#define CHIPS_RUN               (1u << 31)
+#define CHIPS_NUMBER            8u              // at both ends
+#define LINK_CHIPS_NUMBER       12u             // on the link, behind those of the pictures
+#define LINK_CHIPS_BACK_NUMBER  10u
+#define CHIPS_ROOM              32u
+#define PICTURES_ROOM           26u             // of the link's: what openPictureWay takes for both halves
+#define CHIPS_ATTEMPTS          10u
+#define PICTURE_TURNS           20u             // the pictures come first, unless they take longer than so many looks
+
+static uint32_t chipAttempts, chipTurns;
+static int isWayToChipsOpen, areChipsReached;
+
+static const char *openWayToChips(uint32_t near, uint32_t behind) {
+    const uint32_t farPort = far.words[1] >> 8 & 0x3F, nearPart = findPortPart(0, near, CHIPS_PART), farPart = findPortPart(lanePort, behind, CHIPS_PART);
+    uint32_t value;
+    if (!nearPart || !farPart || !readPort(lanePort, farPort, 4, &value)) return "a port for chips is not as it should be";
+    uint32_t all = value >> 20 & 0x3FF, room = all > PICTURES_ROOM + CHIPS_ROOM ? CHIPS_ROOM : all > PICTURES_ROOM + 8 ? all - PICTURES_ROOM : 8;
+    const Hop hops[] = {
+        { 0, near, CHIPS_NUMBER, lanePort, LINK_CHIPS_NUMBER, HOP_RANK(3u) | HOP_WAITS_IN | HOP_WAITS_OUT, 7, 1 },
+        { lanePort, farPort, LINK_CHIPS_NUMBER, behind, CHIPS_NUMBER, HOP_RANK(3u) | HOP_WAITS_IN, room, 0 },
+        { lanePort, behind, CHIPS_NUMBER, farPort, LINK_CHIPS_BACK_NUMBER, HOP_RANK(3u) | HOP_WAITS_IN | HOP_WAITS_OUT, 7, ROUTER_IS_USB4(far.words) },
+        { 0, lanePort, LINK_CHIPS_BACK_NUMBER, near, CHIPS_NUMBER, HOP_RANK(3u) | HOP_WAITS_IN, roomFor(ROOM_FOR_CHIPS, CHIPS_ROOM), 0 },
+    };
+    for (uint32_t index = 0; index < sizeof hops / sizeof *hops; index++) if (!setHop(&hops[index])) return "a hop is refused";
+    if (!changePort(lanePort, behind, farPart, 0, CHIPS_RUN) || !changePort(0, near, nearPart, 0, CHIPS_RUN)) return "an end of the way does not start";
+    kernelPrint("Thunderbolt: the way to the device's chips is open, from port %u to port %u, room for %u\n", (unsigned)near, (unsigned)behind, (unsigned)room);
+    return NULL;
+}
+static void watchChips(void) {
+    uint32_t near[ROUTER_WORDS];
+    if (!isLinked || chipAttempts == CHIPS_ATTEMPTS) return;
+    if (areChipsReached) {
+        if (farUsbController(0)) return;
+        areChipsReached = 0;                    // their link was lost
+    }
+    if (!(ways[0].state & PICTURE_IS_THERE && ways[1].state & PICTURE_IS_THERE && ways[1].in) && chipTurns++ < PICTURE_TURNS) return;
+    chipAttempts++;
+    const char *why = NULL;
+    if (!isWayToChipsOpen) {
+        uint32_t nearPort = readRouter(0, 0, near, ROUTER_WORDS) ? findPort(0, near, PORT_KIND_CHIPS_NEAR, 0) : 0, farPort = findPort(lanePort, far.words, PORT_KIND_CHIPS_FAR, 0);
+        if (!nearPort || !farPort) { chipAttempts = CHIPS_ATTEMPTS; kernelPrint("Thunderbolt: no chips can be reached in the device\n"); return; }
+        why = openTunnel();
+        if (!why) why = openWayToChips(nearPort, farPort);
+        isWayToChipsOpen = !why;
+    }
+    if (!why) why = reachFarChips();
+    areChipsReached = !why;
+    if (why) kernelPrint("Thunderbolt: the device's chips: %s\n", why);
+}
+
 static void meetDevice(void) {
     memset(&far, 0, sizeof far);
     if (!placeRouter(lanePort, 1, far.words)) {
@@ -774,6 +832,8 @@ const char *startThunderbolt(uint32_t cable) {
     areAllPostsSaid = hasCrashMemory = isLinked = 0;
     crashPlace = logPlace = logLineBytes = 0;
     memset(ways, 0, sizeof ways);
+    chipAttempts = chipTurns = 0;
+    isWayToChipsOpen = areChipsReached = 0;
     for (uint32_t index = 0; index < GROUP_COUNT; index++) if (!(settings[index] = settingsOf(index, &counts[index]))) return groups[index].name;
     change(SLOW_WIRE_PIN, PIN_USE_BITS, PIN_IS_SLOW_WIRE);
     hasPower = 1;
@@ -807,6 +867,7 @@ const char *startThunderbolt(uint32_t cable) {
 // Whatever has happened: afterwards the wires may be taken back.
 void stopThunderbolt(void) {
     if (!hasPower) return;
+    closeTunnel();
     if (hasMonitor) loseSecondMonitor();
     if (ringsRun) stopRings();
     if (firmwareRuns) {
@@ -827,6 +888,7 @@ const char *tendThunderbolt(void) {
     takeLetters();
     while ((kind = takePacket(words, &length))) if (kind == PacketEvent) hearEvent(words, length);
     watchPicture();
+    watchChips();
     return trouble;
 }
 

@@ -52,17 +52,23 @@
 #define ITEM_REPORTS            0x20u
 #define ITEM_HOLDS_DATA         0x40u
 #define ITEM_READS              0x10000u
+#define ITEM_IS_SOON            (1u << 31)      // of a stream: in the next time there is
 enum {
-    ItemNormal = 1, ItemSetup = 2, ItemData = 3, ItemStatus = 4, ItemLink = 6, ItemEnableSlot = 9, ItemDisableSlot = 10, ItemAddressDevice = 11,
+    ItemNormal = 1, ItemSetup = 2, ItemData = 3, ItemStatus = 4, ItemStream = 5, ItemLink = 6, ItemEnableSlot = 9, ItemDisableSlot = 10, ItemAddressDevice = 11,
     ItemConfigureEndpoints = 12, ItemEvaluateContext = 13, ItemResetEndpoint = 14, ItemStopEndpoint = 15, ItemSetPosition = 16,
     EventTransfer = 32, EventCommandDone = 33
 };
 enum { ResultSuccess = 1, ResultShort = 13 };
 
 #ifdef USB_IS_PLAIN
-#define CONTROLLER_LIMIT 1u
+#define OWN_LIMIT 1u
 #else
-#define CONTROLLER_LIMIT 2u
+#define OWN_LIMIT 2u
+#endif
+#ifdef FAR_USB_LIMIT
+#define CONTROLLER_LIMIT (OWN_LIMIT + FAR_USB_LIMIT)
+#else
+#define CONTROLLER_LIMIT OWN_LIMIT
 #endif
 #define PORT_LIMIT 16u
 #define RING_LENGTH 64u
@@ -86,6 +92,7 @@ struct SharedDevice {
 _Static_assert(sizeof(SharedDevice) <= 2 * PAGE_SIZE, "two pages");
 
 struct UsbController {
+    int runs;                       // 0: there is none, or it is gone: its registers may not be touched
     PhysicalAddress base, operation, runtime, doorbells;
     uint32_t contextSize, slotLimit, portCount;
     uint64_t *deviceTable;
@@ -102,7 +109,11 @@ struct UsbController {
 
 typedef UsbController Controller;
 static Controller controllers[CONTROLLER_LIMIT];
-static uint32_t controllerCount;
+#ifdef FAR_USB_LIMIT
+#define STREAM_LENGTH 65u           // with the link
+#define STREAM_MOST 60u             // packets under way
+static struct { const UsbDevice *device; uint32_t endpoint, waiting; Ring ring; uint8_t *packets; } stream;
+#endif
 static void writeWide(PhysicalAddress address, uint64_t value) {
     writeDevice(address, (uint32_t)value);
     writeDevice(address + 4, (uint32_t)(value >> 32));
@@ -137,7 +148,7 @@ static uint64_t addItem(Ring *ring, uint64_t parameter, uint32_t status, uint32_
 
 static void ringDoorbell(const Controller *controller, uint32_t slot, uint32_t endpoint) {
     settleOrder();
-    writeDevice(controller->doorbells + slot * 4, endpoint);
+    if (controller->runs) writeDevice(controller->doorbells + slot * 4, endpoint);
 }
 
 static void queueReport(UsbDevice *device, uint32_t number, uint32_t buffer) {
@@ -152,6 +163,13 @@ static void takeTransferEvent(Controller *controller, const Item *event) {
     UsbDevice *device = slot <= USB_SLOT_LIMIT ? controller->devices[slot] : NULL;
     if (!device || device->isGone) return;
     if (endpoint == CONTROL_ENDPOINT) { device->controlResult = result; return; }
+#ifdef FAR_USB_LIMIT
+    if (device == stream.device && endpoint == stream.endpoint) {
+        uint64_t done = (((uint64_t)event->high << 32 | event->low) - controllerAddress(stream.ring.items)) / sizeof(Item);
+        if (done < STREAM_LENGTH - 1) stream.waiting = (stream.ring.next + STREAM_LENGTH - 2 - (uint32_t)done) % (STREAM_LENGTH - 1);
+        return;
+    }
+#endif
     for (uint32_t number = 0; number < USB_READER_LIMIT; number++) {
         UsbReader *reader = &device->readers[number];
         if (reader->endpoint != endpoint) continue;
@@ -186,10 +204,11 @@ static void takeEvents(Controller *controller) {
 }
 
 void takeUsbEvents(void) {
-    for (uint32_t index = 0; index < controllerCount; index++) takeEvents(&controllers[index]);
+    for (uint32_t index = 0; index < CONTROLLER_LIMIT; index++) if (controllers[index].runs) takeEvents(&controllers[index]);
 }
 
 static int runCommand(Controller *controller, uint64_t parameter, uint32_t control) {
+    if (!controller->runs) return -X51ErrorDevice;
     controller->commandResult = 0;
     controller->commandAddress = addItem(&controller->commands, parameter, 0, control);
     ringDoorbell(controller, 0, 0);
@@ -218,13 +237,13 @@ static void describeDevice(UsbDevice *device, uint32_t lastContext) {
     }
 }
 
-enum { EndpointWrites = 3, EndpointControl = 4, EndpointReports = 7 };
+enum { EndpointStreams = 1, EndpointWrites = 3, EndpointControl = 4, EndpointReports = 7 };
 
 static void describeEndpoint(Controller *controller, uint32_t endpoint, uint32_t kind, uint32_t packetSize, uint32_t interval, const Ring *ring) {
     uint32_t *context = inputContext(controller, endpoint);
     uint64_t start = controllerAddress(ring->items) | ITEM_CYCLE;
     context[0] = interval << 16;
-    context[1] = 3u << 1 | kind << 3 | packetSize << 16;        // three attempts
+    context[1] = (kind == EndpointStreams ? 0 : 3u << 1) | kind << 3 | packetSize << 16;        // three attempts
     context[2] = (uint32_t)start;
     context[3] = (uint32_t)(start >> 32);
     context[4] = kind == EndpointControl ? 8 : packetSize | packetSize << 16;
@@ -333,8 +352,36 @@ int tellUsbDevice(UsbDevice *device, const void *data, uint32_t byteCount) {
     return 0;
 }
 
+#ifdef FAR_USB_LIMIT
+int startUsbStream(UsbDevice *device, uint32_t endpoint, uint32_t packetSize, uint32_t interval) {
+    Controller *controller = device->controller;
+    if (!stream.packets) stream.packets = takeUsbMemory((STREAM_LENGTH - 1) * STREAM_PACKET_LIMIT / PAGE_SIZE);
+    if (!stream.ring.items) stream.ring.items = takeUsbMemory(1);
+    if (!stream.packets || !stream.ring.items) return -X51ErrorOutOfMemory;
+    startRing(&stream.ring, stream.ring.items, STREAM_LENGTH);
+    beginInput(controller, 1 | 1u << endpoint);
+    describeDevice(device, endpoint);
+    describeEndpoint(controller, endpoint, EndpointStreams, packetSize, interval, &stream.ring);
+    int status = runCommand(controller, controllerAddress(controller->input), ITEM_KIND(ItemConfigureEndpoints) | device->slot << 24);
+    stream.device = status < 0 ? NULL : device;
+    stream.endpoint = endpoint;
+    stream.waiting = 0;
+    return status;
+}
+uint8_t *nextUsbPacket(void) { return stream.device && stream.waiting < STREAM_MOST ? stream.packets + stream.ring.next * STREAM_PACKET_LIMIT : NULL; }
+void sendUsbPacket(uint32_t byteCount) {
+    addItem(&stream.ring, controllerAddress(stream.packets + stream.ring.next * STREAM_PACKET_LIMIT), byteCount, ITEM_KIND(ItemStream) | ITEM_REPORTS | ITEM_IS_SOON);
+    stream.waiting++;
+}
+void hurryUsbStream(void) { if (stream.device) ringDoorbell(stream.device->controller, stream.device->slot, stream.endpoint); }
+int isFarUsbDevice(const UsbDevice *device) { return device->controller >= controllers + OWN_LIMIT; }
+#endif
+
 void closeUsbDevice(UsbDevice *device) {
     Controller *controller = device->controller;
+#ifdef FAR_USB_LIMIT
+    if (device == stream.device) stream.device = NULL;
+#endif
     runCommand(controller, 0, ITEM_KIND(ItemDisableSlot) | device->slot << 24);
     controller->deviceTable[device->slot] = 0;
     controller->devices[device->slot] = NULL;
@@ -370,8 +417,40 @@ static void lookAtRootPort(Controller *controller, uint32_t port) {
     if (!*device && ++controller->failures[port - 1] == USB_ATTEMPTS) kernelPrint("USB: what is in socket %u does not answer\n", (unsigned)port);
 }
 
+static int startController(Controller *controller, PhysicalAddress base);
+
+#ifdef FAR_USB_LIMIT
+// Those in a Thunderbolt device: one that is gone is let go of without touching it.
+static void lookForFarControllers(void) {
+    static PhysicalAddress tried[FAR_USB_LIMIT];
+    int isHeld = 0;
+    for (uint32_t index = 0; index < FAR_USB_LIMIT; index++) {
+        Controller *controller = &controllers[OWN_LIMIT + index];
+        PhysicalAddress address = farUsbController(index);
+        if (!address) {
+            tried[index] = 0;
+            if (!controller->runs) continue;
+            controller->runs = 0;
+            for (uint32_t port = 0; port < PORT_LIMIT; port++) if (controller->rootDevices[port]) { removeUsbDevice(controller->rootDevices[port]); controller->rootDevices[port] = NULL; }
+            continue;
+        }
+        holdFarUsb(isHeld = 1);
+        if (tried[index]) continue;
+        tried[index] = address;
+        int status = startController(controller, address);
+        if (status < 0) { controller->runs = 0; kernelPrint("USB: controller %u in the Thunderbolt device does not start: error %d\n", (unsigned)index + 1, -status); }
+        else kernelPrint("USB: controller %u in the Thunderbolt device runs, %u ports\n", (unsigned)index + 1, (unsigned)controller->portCount);
+    }
+    holdFarUsb(isHeld);
+}
+#endif
+
 void lookAtUsbControllers(uint32_t look) {
-    for (uint32_t index = 0; index < controllerCount; index++) {
+#ifdef FAR_USB_LIMIT
+    lookForFarControllers();
+#endif
+    for (uint32_t index = 0; index < CONTROLLER_LIMIT; index++) {
+        if (!controllers[index].runs) continue;
         for (uint32_t port = 1; look == PORTS_TOLD_AT && port <= controllers[index].portCount; port++) {
             tellUsb("USB: controller %u, status %x, port %u: %x\n", (unsigned)index + 1, readDevice(controllers[index].operation + OPERATION_STATUS), (unsigned)port, readDevice(portAddress(&controllers[index], port)));
         }
@@ -391,6 +470,9 @@ static int waitForBits(PhysicalAddress address, uint32_t bits, uint32_t wanted) 
 }
 
 static int startController(Controller *controller, PhysicalAddress base) {
+    static uint8_t *room[CONTROLLER_LIMIT];     // kept: a Thunderbolt device may come again
+    static uint32_t roomPages[CONTROLLER_LIMIT];
+    memset(controller, 0, sizeof *controller);
 #ifndef USB_IS_PLAIN
     uint32_t identifier;
     if (!readDeviceSafely(base + DWC3_IDENTIFIER, &identifier) || (identifier >> 16 != DWC3_IDENTIFIER_OLD && identifier >> 16 != DWC3_IDENTIFIER_31)) return -X51ErrorNotFound;
@@ -418,17 +500,19 @@ static int startController(Controller *controller, PhysicalAddress base) {
 
     // One page has the table of devices, the first event segment's description and the list of scratch pages.
     uint32_t scratchCount = (parameters2 >> 21 & 31) << 5 | parameters2 >> 27;
-    uint8_t *tables = takeUsbMemory(2);
-    Item *commands = takeUsbMemory(1);
-    controller->events = takeUsbMemory(1);
-    controller->input = takeUsbMemory(1);
-    if (!tables || !commands || !controller->events || !controller->input || scratchCount > PAGE_SIZE / 8) return -X51ErrorOutOfMemory;
+    uint32_t which = (uint32_t)(controller - controllers), pages = 5 + scratchCount;
+    if (scratchCount > PAGE_SIZE / 8) return -X51ErrorOutOfMemory;
+    if (roomPages[which] < pages) { room[which] = takeUsbMemory(pages); roomPages[which] = room[which] ? pages : 0; }
+    uint8_t *tables = room[which];
+    if (!tables) return -X51ErrorOutOfMemory;
+    memset(tables, 0, pages * PAGE_SIZE);
+    Item *commands = (Item *)(tables + 2 * PAGE_SIZE);
+    controller->events = (Item *)(tables + 3 * PAGE_SIZE);
+    controller->input = tables + 4 * PAGE_SIZE;
     controller->deviceTable = (uint64_t *)tables;
     uint64_t *scratchList = (uint64_t *)(tables + PAGE_SIZE), *segment = (uint64_t *)(tables + PAGE_SIZE / 2);
     for (uint32_t index = 0; index < scratchCount; index++) {
-        void *page = takeUsbMemory(1);
-        if (!page) return -X51ErrorOutOfMemory;
-        scratchList[index] = controllerAddress(page);
+        scratchList[index] = controllerAddress(tables + (5 + index) * PAGE_SIZE);
     }
     if (scratchCount) controller->deviceTable[0] = controllerAddress(scratchList);
     segment[0] = controllerAddress(controller->events);
@@ -447,6 +531,7 @@ static int startController(Controller *controller, PhysicalAddress base) {
     writeDevice(controller->operation + OPERATION_COMMAND, COMMAND_RUN);
     status = waitForBits(controller->operation + OPERATION_STATUS, STATUS_HALTED, 0);
     for (uint32_t port = 1; port <= controller->portCount; port++) writeDevice(portAddress(controller, port), (readDevice(portAddress(controller, port)) & PORT_KEPT) | PORT_POWER);
+    controller->runs = status == 0;
     return status;
 }
 
@@ -597,13 +682,14 @@ static int reachRP1(void) { return 1; }
 #endif
 
 int startUsbControllers(void) {
-    static const PhysicalAddress addresses[CONTROLLER_LIMIT] = USB_ADDRESSES;
+    static const PhysicalAddress addresses[OWN_LIMIT] = USB_ADDRESSES;
+    uint32_t count = 0;
     if (!reachRP1()) return 0;
-    for (uint32_t index = 0; index < CONTROLLER_LIMIT; index++) {
-        int status = startController(&controllers[controllerCount], addresses[index]);
-        if (status == 0) { tellUsb("USB: controller %u runs, %u ports\n", (unsigned)index + 1, (unsigned)controllers[controllerCount].portCount); controllerCount++; }
-        else { kernelPrint("USB: controller %u does not start: error %d\n", (unsigned)index + 1, -status); memset(&controllers[controllerCount], 0, sizeof controllers[0]); }
+    for (uint32_t index = 0; index < OWN_LIMIT; index++) {
+        int status = startController(&controllers[count], addresses[index]);
+        if (status == 0) { tellUsb("USB: controller %u runs, %u ports\n", (unsigned)index + 1, (unsigned)controllers[count].portCount); count++; }
+        else kernelPrint("USB: controller %u does not start: error %d\n", (unsigned)index + 1, -status);
     }
-    return controllerCount != 0;
+    return count != 0;
 }
 #endif

@@ -165,7 +165,7 @@ static const struct { const char *name; MonitorSound *monitor; PhysicalAddress p
 };
 static int isThere, chosen = OutputComputer;    // isThere: the loudspeaker
 
-static int outputIsThere(int output) { return outputs[output].monitor ? outputs[output].monitor->isThere : isThere; }
+static int outputIsThere(int output) { return outputs[output].monitor ? outputs[output].monitor->isThere || (output == OutputThunderbolt && speakerIsThere) : isThere; }
 static int outputNow(void) {                    // -1: there is none
     if (outputIsThere(chosen)) return chosen;
     for (int output = 0; output < OUTPUT_COUNT; output++) if (outputIsThere(output)) return output;
@@ -402,6 +402,19 @@ static void playOnMonitor(int output) {
     restOnMonitor(output);
     if (quietPieces > QUIET_PIECES) isWanted = 0;
 }
+// The loudspeakers of a display that has them as a USB device.
+static void playOnSpeaker(int output) {
+    uint32_t stood = 0;
+    speakerIsWanted = isAwake = 1;
+    while (outputNow() == output && speakerIsThere && quietPieces <= QUIET_PIECES) {
+        for (int32_t *piece; (piece = speakerTakes()); stood = 0) { fillPiece(piece); givePieceToSpeaker(); }
+        sleepMilliseconds(4);
+        if ((stood += 4) > LINK_MILLISECONDS) { kernelPrint("Sound: the display's loudspeakers take no samples\n"); speakerIsThere = 0; }
+    }
+    speakerIsWanted = isAwake = 0;
+    if (quietPieces > QUIET_PIECES) isWanted = 0;
+}
+_Static_assert(SPEAKER_PIECE == 2 * PIECE_SAMPLES, "what fillPiece makes");
 _Static_assert(4 * PIECE_SAMPLES * 4 <= HELPER_PIECE_BYTES, "room for both channels");
 
 // MARK: - Which there are
@@ -443,6 +456,7 @@ static void runSound(void) {
     if (status < 0) kernelPrint("Sound: no /dev/soundoutputs: error %d\n", -status);
     for (;;) {
         while (!isWanted || outputNow() < 0) sleepOn(&isWanted, 0, 0);
+        if (outputNow() == OutputThunderbolt && speakerIsThere) { playOnSpeaker(OutputThunderbolt); continue; }
         if (outputNow() != OutputComputer) { playOnMonitor(outputNow()); continue; }
         isThere = start();
         if (!isThere) kernelPrint("Sound: the amplifier no longer answers\n");

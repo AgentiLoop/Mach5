@@ -24,9 +24,11 @@
 #define PROCESSORS_ADDRESS  0x23B754000         // +4: a bit for each processor that interrupts may reach; +12: which fast ones start
 #define FAST_CLOCK_ADDRESS  0x211E20020         // of the fast processors together: which of the steps their clock is at
 #define WIRES_START         0x380000000         // a gigabyte with what is behind the back left USB-C socket
+#define FAR_CHIPS_START     0x480000000         // a gigabyte with the registers of chips in a Thunderbolt device
 #define PCI_DEVICES_START   0x680000000         // a gigabyte with PCI Express's own registers, and one with those of chips behind it
 #define PCI_CHIPS_START     0x6C0000000
 #define USB_ADDRESSES       { PCI_CHIPS_START }
+#define FAR_USB_LIMIT       2u                  // USB controllers in a Thunderbolt device: they come and go
 #define USB_IS_PLAIN                            // nothing of the maker's around the controller
 #define USB_SEES_MEMORY_AT  0x10000000          // where the controller finds SHARED_MEMORY_ADDRESS
 #define USB_MEMORY_OFFSET   (USB_SEES_MEMORY_AT - SHARED_MEMORY_ADDRESS)
@@ -83,6 +85,13 @@ int reachEthernet(uint64_t memory, uint32_t byteCount);    // the same for the n
 uint32_t readEthernetHead(uint32_t offset);     // of what every PCI device has
 void writeEthernetHead(uint32_t offset, uint32_t value);
 void tellEthernetTranslation(void);
+
+// The chips in a Thunderbolt device. openTunnel before Thunderbolt.c has opened the way to them, reachFarChips after it; both sleep
+const char *openTunnel(void);           // NULL, or what went wrong
+const char *reachFarChips(void);
+void closeTunnel(void);                 // when nobody uses them any longer, which it waits for
+uint64_t farUsbController(uint32_t index);      // where its registers are. 0: there is none, or it is gone
+void holdFarUsb(int isHeld);            // the USB process does: closeTunnel waits
 
 // Ethernet.c, which has what Peripherals.h says of it too
 int hasEthernet(void);                  // 0: this Mac has no socket for a cable, or no driver for its chip
@@ -148,6 +157,12 @@ typedef struct {                        // DisplaySound.h, which changes the fir
     volatile int isWanted;
 } MonitorSound;
 extern MonitorSound hdmiSound, thunderboltSound;
+
+// UsbSound.c: the loudspeakers in a Thunderbolt display, which are a USB device
+#define SPEAKER_PIECE       512u        // samples, SOUND_RATE a second, of 24 bits
+extern volatile int speakerIsThere, speakerIsWanted;
+int32_t *speakerTakes(void);            // where the next piece goes; NULL: not now
+void givePieceToSpeaker(void);
 
 // SoundHelper.c: what brings samples to a monitor. Only the process "sound" calls it, and may sleep there
 #define HELPER_PIECES       8u

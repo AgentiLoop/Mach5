@@ -210,13 +210,14 @@ static int startLink(const Link *link) {
 
 // MARK: - What the chip can reach
 
-#define TRANSLATE_COMMAND(link) (TRANSLATION(link) + 0x20)
-#define TRANSLATE_WHICH(link)   (TRANSLATION(link) + 0x34)
-#define TRANSLATE_ERROR(link)   (TRANSLATION(link) + 0x40)
-#define TRANSLATE_ERROR_ADDRESS(link) (TRANSLATION(link) + 0x50)
-#define TRANSLATE_STREAMS(link) (TRANSLATION(link) + 0xFC)
-#define TRANSLATE_CONTROL(link) (TRANSLATION(link) + 0x100 + 4 * STREAM)
-#define TRANSLATE_TABLES(link)  (TRANSLATION(link) + 0x200 + 16 * STREAM)     // four; the first is for the lowest addresses
+#define TRANSLATE_COMMAND       0x20u
+#define TRANSLATE_WHICH         0x34u
+#define TRANSLATE_ERROR         0x40u
+#define TRANSLATE_ERROR_ADDRESS 0x50u
+#define TRANSLATE_STREAMS       0xFCu
+#define TRANSLATE_CONTROL       (0x100u + 4 * STREAM)
+#define TRANSLATE_TABLES        (0x200u + 16 * STREAM)      // four; the first is for the lowest addresses
+#define TRANSLATE_FAR_TABLES    (0x400u + 16 * STREAM)      // where there are 64 streams
 #define COMMAND_FORGET          (1u << 20)
 #define COMMAND_IS_BUSY         4u
 #define CONTROL_TRANSLATES      0x80u
@@ -226,29 +227,32 @@ static int startLink(const Link *link) {
 #define ENTRY_IS_THERE          1ull
 #define ENTRY_WHOLE_PAGE        (0xFFFull << 40 | 2)
 
-// The chip finds `size` bytes of memory from `start` on at `seenAt`; all of them within one of the lower tables.
-static int openMemoryForChip(const Link *link, PhysicalAddress start, uint32_t size, uint32_t seenAt) {
-    static uint64_t allTables[3][2][DEVICE_ENTRIES] __attribute__((aligned(0x4000)));
-    uint64_t (*tables)[DEVICE_ENTRIES] = allTables[link->number];
+// A chip finds `size` bytes of memory from `start` on at `seenAt`; all of them within one of the lower tables.
+static int openMemoryThrough(PhysicalAddress translation, uint32_t tablesPlace, uint64_t (*tables)[DEVICE_ENTRIES], PhysicalAddress start, uint32_t size, uint32_t seenAt) {
     for (uint32_t offset = 0; offset < size; offset += DEVICE_PAGE) {
         tables[1][(seenAt + offset) / DEVICE_PAGE % DEVICE_ENTRIES] = (start + offset) | ENTRY_WHOLE_PAGE | ENTRY_IS_THERE;
     }
     tables[0][seenAt / DEVICE_PAGE / DEVICE_ENTRIES] = physicalAddress(tables[1]) | ENTRY_IS_THERE;
-    changeRegister(TRANSLATE_STREAMS(link), 0, 1u << STREAM);
-    writeDevice(TRANSLATE_TABLES(link), (uint32_t)(physicalAddress(tables[0]) >> 12) | TABLE_IS_THERE);
-    for (uint32_t other = 1; other < 4; other++) writeDevice(TRANSLATE_TABLES(link) + other * 4, 0);
-    writeDevice(TRANSLATE_CONTROL(link), CONTROL_TRANSLATES);
-    writeDevice(TRANSLATE_WHICH(link), 1u << STREAM);
-    writeDevice(TRANSLATE_COMMAND(link), COMMAND_FORGET);
-    if (!waitForRegister(TRANSLATE_COMMAND(link), COMMAND_IS_BUSY, 0, "the translation stays busy")) return 0;
-    writeDevice(TRANSLATE_ERROR(link), readDevice(TRANSLATE_ERROR(link)));
+    changeRegister(translation + TRANSLATE_STREAMS, 0, 1u << STREAM);
+    writeDevice(translation + tablesPlace, (uint32_t)(physicalAddress(tables[0]) >> 12) | TABLE_IS_THERE);
+    for (uint32_t other = 1; other < 4; other++) writeDevice(translation + tablesPlace + other * 4, 0);
+    writeDevice(translation + TRANSLATE_CONTROL, CONTROL_TRANSLATES);
+    writeDevice(translation + TRANSLATE_WHICH, 1u << STREAM);
+    writeDevice(translation + TRANSLATE_COMMAND, COMMAND_FORGET);
+    if (!waitForRegister(translation + TRANSLATE_COMMAND, COMMAND_IS_BUSY, 0, "the translation stays busy")) return 0;
+    writeDevice(translation + TRANSLATE_ERROR, readDevice(translation + TRANSLATE_ERROR));
+    return 1;
+}
+static int openMemoryForChip(const Link *link, PhysicalAddress start, uint32_t size, uint32_t seenAt) {
+    static uint64_t allTables[3][2][DEVICE_ENTRIES] __attribute__((aligned(0x4000)));
+    if (!openMemoryThrough(TRANSLATION(link), TRANSLATE_TABLES, allTables[link->number], start, size, seenAt)) return 0;
     writeDevice(LINK_STREAMS(link), 1u << 31 | STREAM << 16 | LINK_BUS(link) << 8);
     return 1;
 }
 
 static void tellTranslation(const Link *link, const char *whose) {
-    uint32_t error = readDevice(TRANSLATE_ERROR(link));
-    if (error >> 31) kernelPrint("%s asked for memory it may not have: %x at %x\n", whose, error, readDevice(TRANSLATE_ERROR_ADDRESS(link)));
+    uint32_t error = readDevice(TRANSLATION(link) + TRANSLATE_ERROR);
+    if (error >> 31) kernelPrint("%s asked for memory it may not have: %x at %x\n", whose, error, readDevice(TRANSLATION(link) + TRANSLATE_ERROR_ADDRESS));
 }
 
 // Lets what is behind the link be reached, and asks the chip there who it is. ~0: nobody answers.
@@ -327,4 +331,160 @@ int reachEthernet(PhysicalAddress memory, uint32_t byteCount) {
     giveAddress(&ethernetLink, HEAD_ADDRESSES, ethernetLink.firstAddress);
     writeEthernetHead(HEAD_COMMAND, MAY_ANSWER | MAY_ASK | NO_LINE_INTERRUPTS);
     return 1;
+}
+
+// MARK: - The chips in a Thunderbolt device: behind the back left socket's own controller, whose link goes through Thunderbolt.
+// The device has a switch, with its chips behind some of that's ports; here only USB controllers are of use. Which values the
+// controller begins with was seen of macOS.
+
+#define TUNNEL_PATH             "arm-io/apciec0"
+#define TUNNEL_POWER            0x428u
+#define TUNNEL_HEADS            0x3B0000000
+#define TUNNEL_FABRIC           0x3A0004000
+#define TUNNEL_INSIDE           0x3A0200000
+#define TUNNEL                  0x3A1000000             // as LINK_REGISTERS
+#define TUNNEL_TRANSLATION      (TUNNEL + 0x8000)
+#define TUNNEL_START            (TUNNEL + 0x080)
+#define TUNNEL_EVENTS           (TUNNEL + 0x100)
+#define EVENT_LINK_UP           (1u << 12)
+#define EVENT_LINK_DOWN         (1u << 14)
+#define EVENT_TUNNEL_LOST       (1u << 31)
+#define TUNNEL_CLOCK            (TUNNEL + 0x800)
+#define TUNNEL_READY            (TUNNEL + 0x804)
+#define TUNNEL_NO_RESET         (TUNNEL + 0x814)
+#define TUNNEL_STREAMS          (TUNNEL + 0x828)
+#define TUNNEL_STREAM_COUNT     64u
+#define TUNNEL_HELD             (TUNNEL + 0x988)        // in reset
+#define TUNNEL_IS_HELD          (TUNNEL + 0x98C)        // the same, or there is no way through Thunderbolt
+#define TRAINING_MILLISECONDS   1500u
+#define SWITCHES_DEEP           6u
+#define EXPRESS_PART            0x10u
+#define ROLE_UP_STREAM          5u              // the switch's own end: behind it all of its ports are on one bus
+#define HEAD_KIND               0x0Cu
+#define HEAD_PARTS              0x34u
+#define FAR_ADDRESS             0x80000000u     // as seen there: FAR_CHIPS_START
+#define MEGABYTE                0x100000u
+
+static PhysicalAddress farUsb[FAR_USB_LIMIT];
+static volatile uint32_t farUsbCount;
+static volatile int farUsbIsHeld;
+static uint32_t lastFarBus, nextFarAddress, foundCount;
+static int isTunnelOpen;
+
+static PhysicalAddress farHead(uint32_t bus, uint32_t device) { return TUNNEL_HEADS + (bus << 20 | device << 15); }
+
+const char *openTunnel(void) {
+    static const struct { uint16_t place; uint32_t value; } first[] = {
+        { 0x08C, 0x110 }, { 0x100, ~0u }, { 0x148, ~0u }, { 0x210, ~0u }, { 0x080, 0 }, { 0x084, 0 }, { 0x104, ~0u }, { 0x124, 0 }, { 0x128, 0 }, { 0x168, 0 }, { 0x13C, 0x10 },
+        { 0x800, 0x100100 }, { 0x808, 0x100045 }, { 0x810, 0x100 }, { 0x814, 0 }, { 0x130, 0x208 }, { 0x140, 0x10 }, { 0x144, 0x253770 }, { 0x21C, 0 }, { 0x81C, 0 }, { 0x824, 0 },
+    };
+    static uint64_t tables[2][DEVICE_ENTRIES] __attribute__((aligned(0x4000)));
+    uint32_t length = 0;
+    if (!readDeviceTree(TUNNEL_PATH, "name", &length)) return "this Mac has no controller for them";
+    writeDevice(POWER_OF(TUNNEL_POWER), readDevice(POWER_OF(TUNNEL_POWER)) & POWER_KEPT);       // so that it begins anew
+    if (!waitForRegister(POWER_OF(TUNNEL_POWER), POWER_FULL << 4, 0, "the tunnel's power stays on") || !switchOn(TUNNEL_POWER)) return "no power";
+    isTunnelOpen = 1;
+    for (uint32_t index = 0; index < sizeof first / sizeof *first; index++) writeDevice(TUNNEL + first[index].place, first[index].value);
+    for (uint32_t index = 0; index < TUNNEL_STREAM_COUNT; index++) writeDevice(TUNNEL_STREAMS + index * 4, 0);
+    if (!applySettings(TUNNEL_PATH, "atc-apcie-debug-tunables", TUNNEL_INSIDE) || !applySettings(TUNNEL_PATH, "atc-apcie-fabric-tunables", TUNNEL_FABRIC) || !applySettings(TUNNEL_PATH, "apcie-config-tunables", TUNNEL)) return "its settings are missing";
+    changeRegister(TUNNEL_NO_RESET, 0, 1);
+    changeRegister(TUNNEL_CLOCK, 0, 1);
+    if (!waitForRegister(TUNNEL_READY, 1, 1, "the tunnel is not ready")) return "its controller does not start";
+    changeRegister(TUNNEL_CLOCK, CLOCK_NEVER_RESTS, 0);
+    if (readDevice(TUNNEL_HEADS + HEAD_CLASS) >> 16 != 0x0604) return "its controller is not as it should be";
+    applySettings(TUNNEL_PATH, "atc-apcie-rc-tunables", TUNNEL_HEADS);
+    return openMemoryThrough(TUNNEL_TRANSLATION, TRANSLATE_FAR_TABLES, tables, SHARED_MEMORY_ADDRESS, SHARED_MEMORY_SIZE, USB_SEES_MEMORY_AT) ? NULL : "they cannot reach memory";
+}
+
+static uint32_t findExpressPart(PhysicalAddress head) {        // 0: none
+    uint32_t place = readDevice(head + HEAD_PARTS) & 0xFC;
+    for (uint32_t count = 0; place && count < 48; count++) {
+        uint32_t word = readDevice(head + place);
+        if ((word & 0xFF) == EXPRESS_PART) return place;
+        place = word >> 8 & 0xFC;
+    }
+    return 0;
+}
+static uint32_t askWho(PhysicalAddress head, uint32_t patience) {      // ~0: nobody
+    uint32_t identifier = readDevice(head);
+    for (uint32_t waited = 0; waited < patience && (identifier == ~0u || (identifier & 0xFFFF) == 1); waited += 20) { sleepMilliseconds(20); identifier = readDevice(head); }
+    return (identifier & 0xFFFF) == 1 ? ~0u : identifier;
+}
+static void openFarBus(uint32_t bus, uint32_t deviceCount, uint32_t patience, uint32_t depth) {
+    for (uint32_t device = 0; device < deviceCount; device++) {
+        PhysicalAddress head = farHead(bus, device);
+        uint32_t identifier = askWho(head, patience);
+        if (identifier == ~0u) continue;
+        uint32_t class = readDevice(head + HEAD_CLASS) >> 8, kind = readDevice(head + HEAD_KIND) >> 16 & 0x7F, express = findExpressPart(head);
+        if (express) writeDevice(head + express + 0x10, readDevice(head + express + 0x10) & 0xFFFC);       // a link that rests is lost through Thunderbolt
+        kernelPrint("PCI Express: through Thunderbolt: bus %u, %u: %04x:%04x, class %06x\n", (unsigned)bus, (unsigned)device, (unsigned)(identifier & 0xFFFF), (unsigned)(identifier >> 16), (unsigned)class);
+        if (kind == 1 && depth < SWITCHES_DEEP) {
+            uint32_t behind = ++lastFarBus, start = nextFarAddress, role = express ? readDevice(head + express) >> 20 & 15 : 0;
+            writeDevice(head + HEAD_BUSES, 0xFFu << 16 | behind << 8 | bus);
+            openFarBus(behind, role == ROLE_UP_STREAM ? 32 : 1, role == ROLE_UP_STREAM ? 0 : bus ? 300 : 1000, depth + 1);
+            writeDevice(head + HEAD_BUSES, lastFarBus << 16 | behind << 8 | bus);
+            writeDevice(head + HEAD_MEMORY, nextFarAddress > start ? ((nextFarAddress - 1) & 0xFFF00000) | start >> 16 : 0x0000FFF0);
+            writeDevice(head + HEAD_FAST_MEMORY, 0x0000FFF0);
+            changeRegister(head + HEAD_COMMAND, 0xFFFF0000, MAY_ANSWER | MAY_ASK);
+        } else if (kind == 0 && class == CLASS_XHCI && foundCount < FAR_USB_LIMIT) {
+            writeDevice(head + HEAD_COMMAND, 0);
+            writeDevice(head + HEAD_ADDRESSES, nextFarAddress);
+            if (readDevice(head + HEAD_ADDRESSES) & ADDRESS_IS_WIDE) writeDevice(head + HEAD_ADDRESSES + 4, 0);
+            writeDevice(head + HEAD_COMMAND, MAY_ANSWER | MAY_ASK | NO_LINE_INTERRUPTS);
+            writeDevice(TUNNEL_STREAMS + foundCount * 4, 1u << 31 | STREAM << 16 | bus << 8 | device << 3);
+            farUsb[foundCount++] = FAR_CHIPS_START + (nextFarAddress - FAR_ADDRESS);
+            nextFarAddress += MEGABYTE;
+        }
+    }
+}
+
+const char *reachFarChips(void) {
+    farUsbCount = 0;
+    for (uint32_t waited = 0; farUsbIsHeld; waited += 10) { if (waited > 3000) return "USB does not let go of them"; sleepMilliseconds(10); }
+    writeDevice(TUNNEL_HELD, 0);
+    if (!waitForRegister(TUNNEL_IS_HELD, 1, 0, "the tunnel does not come")) return "nothing comes through Thunderbolt";
+    writeDevice(TUNNEL_EVENTS, EVENT_LINK_UP | EVENT_LINK_DOWN | EVENT_TUNNEL_LOST);
+    changeRegister(TUNNEL_START, 0, 1);
+    uint32_t again = 0, waited = 0;
+    for (uint32_t events; !((events = readDevice(TUNNEL_EVENTS)) & EVENT_LINK_UP); waited += 2) {
+        if (waited >= TRAINING_MILLISECONDS) { changeRegister(TUNNEL_START, 1, 0); return "their link does not come up"; }
+        if (events & EVENT_LINK_DOWN) {         // the first one often goes down at once
+            writeDevice(TUNNEL_EVENTS, EVENT_LINK_DOWN);
+            changeRegister(TUNNEL_START, 1, 0);
+            sleepMilliseconds(2);
+            changeRegister(TUNNEL_START, 0, 1);
+            again++;
+        }
+        sleepMilliseconds(2);
+    }
+    writeDevice(TUNNEL_EVENTS, EVENT_LINK_UP | EVENT_LINK_DOWN | EVENT_TUNNEL_LOST);
+    kernelPrint("PCI Express: through Thunderbolt: the link is up after %u ms, begun again %u times\n", (unsigned)waited, (unsigned)again);
+    sleepMilliseconds(100);
+    lastFarBus = foundCount = 0;
+    nextFarAddress = FAR_ADDRESS;
+    openFarBus(0, 1, 0, 0);
+    if (!foundCount) return "there is no USB controller among them";
+    farUsbCount = foundCount;
+    return NULL;
+}
+
+uint64_t farUsbController(uint32_t index) {
+    if (index >= farUsbCount) return 0;
+    if (readDevice(TUNNEL_EVENTS) & (EVENT_LINK_DOWN | EVENT_TUNNEL_LOST)) { farUsbCount = 0; kernelPrint("PCI Express: through Thunderbolt: the link is lost\n"); return 0; }
+    return farUsb[index];
+}
+void holdFarUsb(int isHeld) { farUsbIsHeld = isHeld; }
+
+void closeTunnel(void) {
+    farUsbCount = 0;
+    if (!isTunnelOpen) return;
+    for (uint32_t waited = 0; farUsbIsHeld && waited < 3000; waited += 10) sleepMilliseconds(10);
+    isTunnelOpen = 0;
+    if (farUsbIsHeld) kernelPrint("PCI Express: USB has not let go of the Thunderbolt device\n");
+    uint32_t error = readDevice(TUNNEL_TRANSLATION + TRANSLATE_ERROR);
+    if (error >> 31) kernelPrint("PCI Express: through Thunderbolt: memory was asked for that may not be: %x at %x\n", (unsigned)error, (unsigned)readDevice(TUNNEL_TRANSLATION + TRANSLATE_ERROR_ADDRESS));
+    writeDevice(TUNNEL_START, 0);
+    writeDevice(TUNNEL_HELD, 1);
+    changeRegister(TUNNEL_NO_RESET, 1, 0);
+    writeDevice(POWER_OF(TUNNEL_POWER), readDevice(POWER_OF(TUNNEL_POWER)) & POWER_KEPT);
 }

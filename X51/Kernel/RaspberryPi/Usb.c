@@ -32,6 +32,9 @@ void takeUsbReport(UsbReader *reader, const uint8_t *report, uint32_t byteCount)
 static void takeAllEvents(void) {
     takeUsbEvents();
     if (hasNewInput) { hasNewInput = 0; inputWasAdded(); }
+#ifdef FAR_USB_LIMIT
+    tendSpeaker();
+#endif
 }
 
 // Until there is a result; keyboards and mice go on meanwhile. Most come at once.
@@ -194,6 +197,9 @@ static int prepareDevice(UsbDevice *device) {
     status = askUsbDevice(device, USB_REQUEST(0x80, 6), 0x0200, 0, configuration, length);
     if (status == 0) status = askUsbDevice(device, USB_REQUEST(0x00, 9), head[5], 0, NULL, 0);
     uint32_t count = status == 0 ? openInterfaces(device, configuration, length) : 0;
+#ifdef FAR_USB_LIMIT
+    if (status == 0 && count == 0) openSpeaker(device, configuration, length);
+#endif
     kernelRelease(configuration, USB_CONTROL_BYTES);
     if (status < 0 || count == 0) return status;            // nothing X51 has a use for: it is left alone
     status = startUsbReaders(device, count);
@@ -204,6 +210,9 @@ static int prepareDevice(UsbDevice *device) {
 void removeUsbDevice(UsbDevice *device) {
     for (uint32_t port = 1; port <= device->portCount; port++) if (device->children[port]) removeUsbDevice(device->children[port]);
     device->isGone = 1;
+#ifdef FAR_USB_LIMIT
+    leaveSpeaker(device);
+#endif
     for (uint32_t number = 0; number < USB_READER_LIMIT; number++) {
         UsbReader *reader = &device->readers[number];
         if (!reader->state) continue;
