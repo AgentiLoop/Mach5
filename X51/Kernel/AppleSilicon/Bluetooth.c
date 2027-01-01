@@ -929,6 +929,10 @@ static int getState(uintptr_t address) {
 }
 
 static int getKeys(uintptr_t address) {
+    if (pairing) return -X51ErrorBusy;
+    for (uint32_t index = 0; index < DEVICE_LIMIT; index++) {
+        if (devices[index].isThere && (devices[index].cable || devices[index].cablePending)) return -X51ErrorBusy;
+    }
     struct X51BluetoothKeys keys;
     memset(&keys, 0, sizeof keys);
     for (uint32_t index = 0; index < DEVICE_LIMIT && keys.count < X51_BLUETOOTH_KEY_LIMIT; index++) {
