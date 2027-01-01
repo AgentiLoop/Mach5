@@ -23,6 +23,7 @@ uint32_t wallClockSeconds(void);
 void noteTime(uint32_t seconds);
 static inline int openDeviceTree(void) { return 1; }
 static inline void startDrive(void) {}
+static inline void startOtherProcessors(int isAsked) { (void)isAsked; }
 static inline void startUsb(void) {}
 static inline void startEthernet(void) {}
 static inline void startGpu(void) {}

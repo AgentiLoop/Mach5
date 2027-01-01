@@ -34,8 +34,8 @@ static void setClock(PhysicalAddress address, uint32_t step) {
 void startOtherProcessors(int isAsked) {
     extern uint8_t otherStart[];                // Start.S
     static int areStarted;
-    (void)isAsked;
     if (areStarted || !isFastProcessor()) return;
+    if (!isAsked && startFlags & START_IS_STARTER) return;      // another kernel may come, and can only start those that sleep
     areStarted = 1;
     PhysicalAddress start = physicalAddress(otherStart);
     setClock(SLOW_CLOCK_ADDRESS, STEP_SLOW);

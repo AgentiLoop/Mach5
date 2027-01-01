@@ -13,6 +13,8 @@ int publishOwnDevice(const char *name, uint32_t permissions, const DeviceCalls *
 int volumeIsMounted(void);                                                                                 // Files.c
 
 #define DRIVE_POWER             0x23B7003F0
+#define POWER_RESETS            (1u << 31)
+#define POWER_IS_KEPT_OFF       (1u << 10)      // nobody reaches it meanwhile
 #define DRIVE_LINK_POWER        0x23B700418     // needs the one before
 #define FIRMWARE                0x277400000
 #define FIRMWARE_CONTROL        (FIRMWARE + 0x44)
@@ -99,11 +101,13 @@ static void sendLetter(uint32_t post, uint64_t letter) {
     writeWide(LETTERS_OUT + 8, post);
 }
 
+static uint32_t ownPlaces;              // of the gate
 static int letThrough(PhysicalAddress address, uint32_t byteCount) {
     for (uint32_t place = 0; place < GATE_PLACES; place++) {
         if (readDevice(GATE + 4 * place) >> 24) continue;
         writeDevice(GATE + 0x40 + 4 * place, (uint32_t)(address >> 12));
         writeDevice(GATE + 4 * place, GATE_ALLOWS_ALL | byteCount >> 12);
+        ownPlaces |= 1u << place;
         return 1;
     }
     return 0;
@@ -342,7 +346,7 @@ static int readSize(char name[41]) {
     return 1;
 }
 
-// Before the Mac restarts: the drive ends in order.
+// Before the Mac restarts, or another kernel begins: the drive ends in order, and can be started again from nothing.
 void stopDrive(void) {
     if (!isRunning) return;
     beginTurn();                        // and never gives it back
@@ -358,6 +362,20 @@ void stopDrive(void) {
     sendLetter(PostManager, LETTER(ManagerPower) | POWER_SLEEPS);
     for (uint32_t waited = 0; firmwarePower != POWER_SLEEPS && waited < 1000 && !hasFailed; waited++) sleepMilliseconds(1);
     kernelPrint(firmwarePower == POWER_SLEEPS ? "Drive: ended\n" : "Drive: its firmware does not go to sleep\n");
+    hasFailed = 1;                      // the process "drive" ends, and reads no more letters
+    sleepMilliseconds(30);
+    writeDevice(FIRMWARE_CONTROL, readDevice(FIRMWARE_CONTROL) & ~FIRMWARE_RUNS);
+    uint32_t power = readDevice(DRIVE_POWER);
+    writeDevice(DRIVE_POWER, power | POWER_IS_KEPT_OFF);
+    writeDevice(DRIVE_POWER, power | POWER_IS_KEPT_OFF | POWER_RESETS);
+    sleepMilliseconds(1);
+    writeDevice(DRIVE_POWER, power | POWER_IS_KEPT_OFF);
+    writeDevice(DRIVE_POWER, power & ~POWER_IS_KEPT_OFF);
+    for (uint32_t place = 0; place < GATE_PLACES; place++) {
+        if (!(ownPlaces >> place & 1)) continue;
+        writeDevice(GATE + 4 * place, 0);
+        writeDevice(GATE + 0x40 + 4 * place, 0);
+    }
 }
 
 // MARK: - /dev/drive: whole blocks, from the first on. Writing a number to it says which is read next,

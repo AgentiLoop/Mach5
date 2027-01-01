@@ -419,7 +419,7 @@ int prepareStorage(void) {
     }
     int hasTree = openDeviceTree();
     int isStarter = hasTree && !imageBytes && startFlags & START_IS_STARTER;
-    if (isStarter) { startDrive(); startKernelOfDrive(); startSockets(); }
+    if (isStarter) { startDrive(); startKernelOfDrive(); startOtherProcessors(1); startSockets(); }
     else if (hasTree) { startSockets(); startDrive(); }      // a display behind Thunderbolt takes longest
     startUsb();
     if (hasTree) { startEthernet(); startGpu(); startSound(); startFirstMonitor(); prepareNetwork(); }
