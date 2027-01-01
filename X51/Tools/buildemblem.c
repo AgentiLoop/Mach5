@@ -2,7 +2,8 @@
 // round the globe, with nothing but arithmetic. A FILE that ends in .png becomes a picture for
 // the Mac, any other one an icon for X51 (see buildicons.c).
 //
-//   buildemblem FILE PIXELS MARGIN      MARGIN: around the tile, in thousandths of the width
+//   buildemblem FILE PIXELS MARGIN [named]     MARGIN: around the tile, in thousandths of the width
+// With "named" it is what a computer shows when it starts: on black, the emblem and below it "X51 OS".
 #include <ImageIO/ImageIO.h>
 #include <math.h>
 #include <stdio.h>
@@ -227,6 +228,65 @@ static void drawPixel(int column, int row, int pixels, double margin, uint8_t re
     for (int channel = 0; channel < 4; channel++) result[channel] = (uint8_t)lround(limited(sum[channel] / (samples * samples)) * 255);
 }
 
+// MARK: - With the name below it
+
+// The letters are lines with cut corners, 1 high, y down; they lean to the right, as if they flew. A line ends at a negative x.
+#define LINE_END { -1, 0 }
+#define LETTER_LINE 0.19            // how thick
+#define LETTER_GAP 0.36
+#define LETTER_LEAN 0.20
+typedef struct { double width, lines[16][2]; } Letter;
+static const Letter name[] = {
+    { 0.92, { { 0,0 }, { 0.92,1 }, LINE_END, { 0.92,0 }, { 0,1 }, LINE_END, LINE_END } },
+    { 0.84, { { 0.84,0 }, { 0,0 }, { 0,0.44 }, { 0.64,0.44 }, { 0.84,0.62 }, { 0.84,0.82 }, { 0.64,1 }, { 0,1 }, LINE_END, LINE_END } },
+    { 0.28, { { 0,0.18 }, { 0.28,0 }, { 0.28,1 }, LINE_END, LINE_END } },
+    { 0.30, { LINE_END } },         // a space
+    { 0.98, { { 0.2,0 }, { 0.78,0 }, { 0.98,0.2 }, { 0.98,0.8 }, { 0.78,1 }, { 0.2,1 }, { 0,0.8 }, { 0,0.2 }, { 0.2,0 }, LINE_END, LINE_END } },
+    { 0.84, { { 0.84,0 }, { 0.2,0 }, { 0,0.17 }, { 0,0.33 }, { 0.2,0.5 }, { 0.64,0.5 }, { 0.84,0.67 }, { 0.84,0.83 }, { 0.64,1 }, { 0,1 }, LINE_END, LINE_END } },
+};
+#define NAME_LENGTH (sizeof name / sizeof name[0])
+
+static double nameWidth(void) {
+    double width = -LETTER_GAP;
+    for (size_t index = 0; index < NAME_LENGTH; index++) width += name[index].width + LETTER_GAP;
+    return width;
+}
+static double nameDistance(double x, double y) {    // to the middle of the nearest line
+    double nearest = 1e9;
+    x -= LETTER_LEAN * (0.5 - y);
+    for (size_t index = 0; index < NAME_LENGTH; x -= name[index++].width + LETTER_GAP) {
+        const double (*line)[2] = name[index].lines;
+        for (; line[0][0] >= 0; line++) for (; line[1][0] >= 0; line++) {
+            double dx = line[1][0] - line[0][0], dy = line[1][1] - line[0][1];
+            double along = limited(((x - line[0][0]) * dx + (y - line[0][1]) * dy) / (dx * dx + dy * dy));
+            nearest = fmin(nearest, hypot(x - line[0][0] - along * dx, y - line[0][1] - along * dy));
+        }
+    }
+    return nearest;
+}
+
+#define EMBLEM_PART 0.76            // of the picture's width
+#define NAME_PART 0.84
+#define NAME_TOP 0.815
+
+static void drawNamedPixel(int column, int row, int pixels, double margin, uint8_t result[4]) {
+    int emblem = (int)lround(pixels * EMBLEM_PART), left = (pixels - emblem) / 2;
+    const int samples = 6;
+    double size = NAME_PART / nameWidth(), sum[3] = { 0 };
+    memset(result, 0, 4);
+    if (column >= left && column < left + emblem && row < emblem) drawPixel(column - left, row, emblem, margin, result);
+    result[3] = 255;                // the emblem's shadow is black on black
+    for (int sample = 0; sample < samples * samples; sample++) {
+        double x = ((column + (sample % samples + 0.5) / samples) / pixels - (1 - NAME_PART) / 2) / size, y = ((row + (sample / samples + 0.5) / samples) / pixels - NAME_TOP) / size;
+        double outside = nameDistance(x, y) - LETTER_LINE / 2;
+        Color seen = { result[0] / 255.0, result[1] / 255.0, result[2] / 255.0 };
+        if (outside <= 0) seen = y < 0.5 ? mixed(color(0xFFFFFF), color(0x8DEBFF), y * 2) : mixed(color(0x8DEBFF), color(0x3A86FF), y * 2 - 1);
+        else seen = lit(seen, color(0x2F8BFF), 0.45 * exp(-outside * 9) * smooth(-0.55, -0.15, y));
+        sum[0] += seen.red; sum[1] += seen.green; sum[2] += seen.blue;
+    }
+    for (int channel = 0; channel < 3; channel++) result[channel] = (uint8_t)lround(limited(sum[channel] / (samples * samples)) * 255);
+}
+
 static void putWord(FILE *file, uint32_t word) { for (int shift = 24; shift >= 0; shift -= 8) fputc(word >> shift & 255, file); }
 
 static int writeIcon(const char *path, uint8_t *picture, int pixels) {
@@ -249,12 +309,12 @@ static int writePicture(const char *path, uint8_t *picture, int pixels) {
 }
 
 int main(int count, char **arguments) {
-    int pixels = count == 4 ? atoi(arguments[2]) : 0;
-    if (pixels < 1 || pixels > 4096) { fprintf(stderr, "usage: buildemblem FILE PIXELS MARGIN\n"); return 1; }
+    int isNamed = count == 5 && strcmp(arguments[4], "named") == 0, pixels = count == 4 || isNamed ? atoi(arguments[2]) : 0;
+    if (pixels < 1 || pixels > 4096) { fprintf(stderr, "usage: buildemblem FILE PIXELS MARGIN [named]\n"); return 1; }
     double margin = atof(arguments[3]) / 1000;
     uint8_t *picture = malloc((size_t)pixels * (size_t)pixels * 4);
     if (!picture) { perror("buildemblem"); return 1; }
-    for (int row = 0; row < pixels; row++) for (int column = 0; column < pixels; column++) drawPixel(column, row, pixels, margin, picture + (row * pixels + column) * 4);
+    for (int row = 0; row < pixels; row++) for (int column = 0; column < pixels; column++) (isNamed ? drawNamedPixel : drawPixel)(column, row, pixels, margin, picture + (row * pixels + column) * 4);
     const char *ending = strrchr(arguments[1], '.');
     if (!(ending && strcmp(ending, ".png") == 0 ? writePicture : writeIcon)(arguments[1], picture, pixels)) { perror(arguments[1]); return 1; }
     return 0;

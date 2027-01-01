@@ -513,8 +513,15 @@ void putGrayOnGlass(uint32_t x, uint32_t y, uint8_t gray) {
 #endif
     else *(volatile uint32_t *)place = gray * 0x010101u;
 }
+#ifdef APPLE_SILICON
+void putColorOnGlass(uint32_t x, uint32_t y, uint32_t color) {
+    uint32_t red = color >> 16 & 255, green = color >> 8 & 255, blue = color & 255;
+    if (glass.isDeep) color = (red << 2 | red >> 6) << 20 | (green << 2 | green >> 6) << 10 | (blue << 2 | blue >> 6);
+    *(volatile uint32_t *)(glass.memory + (size_t)y * glass.bytesPerRow + (size_t)x * 4) = color & 0x3FFFFFFF;
+}
+#endif
 
-void prepareToPanic(void) { if (glass.memory) startMessages(); }
+void prepareToPanic(void) { if (glass.memory) startMessages(0); }
 
 // MARK: - What the kernel asks for
 
@@ -1083,7 +1090,7 @@ void startDisplay(void) {
     for (uint32_t index = 0; videoMemoryPart(index, &start, &end); index++) addPictureMemory(start, end);
     listSizes((uint32_t)glass.width, (uint32_t)glass.height);
     placePicture(glass.width, glass.height);
-    startMessages();
+    startMessages(1);
     kernelPrint("Display: %u x %u, %u bits a pixel\n", (unsigned)glass.width, (unsigned)glass.height, (unsigned)glass.bytesPerPixel * 8);
     for (uint32_t index = 0; index < monitorModeCount; index++) kernelPrint("The monitor has %u x %u\n", (unsigned)monitorModes[index].width, (unsigned)monitorModes[index].height);
 }

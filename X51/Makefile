@@ -32,6 +32,8 @@ BOARD_FLAGS := -DAPPLE_SILICON -IKernel/RaspberryPi -I$(RASTER)/include -IContro
 BOARD_OBJECTS := $(KERNEL_BUILD)/Mach5Raster.o $(KERNEL_BUILD)/Pads.o $(addprefix $(KERNEL_BUILD)/RaspberryPi/,Display.o Helpers.o Messages.o Font.o Usb.o UsbXhci.o Keyboard.o Mouse.o Controllers.o Radio.o)
 BOARD_FOLDER := AppleSilicon
 $(KERNEL_BUILD)/RaspberryPi/Font.o: $(BUILD)/Fonts/Meridian
+$(KERNEL_BUILD)/AppleSilicon/BootLogo.o: BOARD_FLAGS += -DBOOT_LOGO='"$(BUILD)/BootLogo"'
+$(KERNEL_BUILD)/AppleSilicon/BootLogo.o: $(BUILD)/BootLogo
 $(BOARD_OBJECTS): $(wildcard Kernel/RaspberryPi/*.h)
 else
 KERNEL_BUILD := $(BUILD)/$(BOARD)/Kernel
@@ -99,6 +101,8 @@ $(BUILD)/Icons/Program: $(BUILD)/buildicons $(BUILD)/buildemblem
 	$(BUILD)/buildemblem $(@D)/X512x 128 47
 	cp $(@D)/X51 $(@D)/Files && cp $(@D)/X512x $(@D)/Files2x
 	$< $(@D)
+$(BUILD)/BootLogo: $(BUILD)/buildemblem
+	$< $@ 384 20 named
 # The Mac app's icon, in every size the Mac shows it.
 $(BUILD)/Mach5.icns: $(BUILD)/buildemblem
 	@rm -rf $(BUILD)/Mach5.iconset && mkdir -p $(BUILD)/Mach5.iconset

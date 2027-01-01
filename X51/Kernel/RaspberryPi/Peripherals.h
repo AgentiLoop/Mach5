@@ -132,6 +132,7 @@ int answerForGlass(uint32_t tag, uint32_t *values, uint32_t valueCount);
 void readGlassSize(uint32_t *width, uint32_t *height);
 void clearGlass(void);
 void putGrayOnGlass(uint32_t x, uint32_t y, uint8_t gray);
+void putColorOnGlass(uint32_t x, uint32_t y, uint32_t color);  // 0xRRGGBB; only an M1 has it
 
 // Helpers.c: idle processors help one that draws. All without the kernel.
 typedef void (*BandWork)(void *context, int band);
@@ -140,7 +141,7 @@ void finishBands(void);             // the list is done: those who waited for mo
 
 // Messages.c
 void showMessage(uint8_t byte);     // on the monitor, if messages are shown there now
-void startMessages(void);           // with the last ones there were
+void startMessages(int isStart);    // with the last ones there were. At the start an M1 has X51's picture above them
 void stopMessages(void);
 
 // Usb.c

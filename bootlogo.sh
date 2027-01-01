@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Builds m1n1, the boot loader of an M1 Mac, with X51's icon in place of Asahi's: ../m1n1/build/m1n1.bin, or in the folder
+# Builds m1n1, the boot loader of an M1 Mac, with X51's icon and name (X51/BootLogo) in place of Asahi's: ../m1n1/build/m1n1.bin, or in the folder
 # that M1N1 names. Installs nothing. Needs llvm@18, Python with Pillow, and Rust's target aarch64-unknown-none-softfloat.
 set -e
 cd "$(dirname "$0")"
