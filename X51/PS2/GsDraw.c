@@ -11,6 +11,8 @@
 #define MOST_STATES 512
 #define PATCHES 64                      // pages that the texture for them has room for, one below the other
 #define MOST_TIMES 4                    // pixels for one of the PlayStation's, each way
+#define LOOK_FIELDS 60                  // after so many it is looked whether drawing keeps up:
+#define MOST_HELD_UP 15                 // if more of them had to wait, there are fewer pixels from then on, or the sound would break off
 
 typedef struct { float x, y, z, s, t, q, fog; uint8_t color[4]; } Corner;
 // As the shaders have it. screen: from pixels to -1 to 1, and what is added before; size: from texels to 0 to 1, and the texture's; ends: of what is seen of it;
@@ -45,7 +47,8 @@ struct GsDraw {
     F3Texture copy; uint32_t copyWidth, copyHeight; // of a picture that is drawn into while it is looked at
     F3Texture under; uint32_t underWidth, underHeight, underAlphas; int underAim;       // of one whose alpha says where may be drawn, as it was at that count of changes
     uint32_t mark;
-    int times;
+    int times, mostTimes;                           // mostTimes: that this computer has been fast enough for, at this size
+    uint32_t looked, heldUp;                        // fields since the last look, and the count then
     volatile int wantedWidth, wantedHeight, wantedScale, isOriginal;
     int width, height, scale;
 
@@ -547,10 +550,15 @@ static void settle(Gs *gs, void *context, const GsArea *area, int isWritten) {
 
 static void setSize(GsDraw *drawer) {
     int width = drawer->wantedWidth, height = drawer->wantedHeight, scale = drawer->wantedScale;
-    if ((width != drawer->width || height != drawer->height || scale != drawer->scale) && f3Resize(drawer->space, width, height, scale)) { drawer->width = width; drawer->height = height; drawer->scale = scale; }
+    if ((width != drawer->width || height != drawer->height || scale != drawer->scale) && f3Resize(drawer->space, width, height, scale)) { drawer->width = width; drawer->height = height; drawer->scale = scale; drawer->mostTimes = MOST_TIMES; }
+    if (++drawer->looked == LOOK_FIELDS) {
+        uint32_t heldUp = drawer->gs->heldUp;
+        if (heldUp - drawer->heldUp > MOST_HELD_UP && drawer->times > 1) drawer->mostTimes = drawer->times - 1;
+        drawer->looked = 0; drawer->heldUp = heldUp;
+    }
     int times = drawer->isOriginal ? 1 : (drawer->height * drawer->scale + 300) / 448;
     if (times < 1) times = 1;
-    if (times > MOST_TIMES) times = MOST_TIMES;
+    if (times > drawer->mostTimes) times = drawer->mostTimes;
     if (times == drawer->times) return;
     for (int number = 0; number < MOST_AIMS; number++) if (drawer->aims[number].isThere) forgetAim(drawer, number);
     for (int number = 0; number < MOST_DEPTHS; number++) if (drawer->depths[number].isThere) { f3ForgetTexture(drawer->space, drawer->depths[number].name); drawer->depths[number].isThere = 0; }
@@ -602,7 +610,7 @@ GsDraw *gsDrawOpen(Gs *gs, int width, int height, int scale, char *problem, size
     GsDraw *drawer = calloc(1, sizeof *drawer);
     if (drawer) { drawer->corners = malloc(MOST_CORNERS * sizeof *drawer->corners); drawer->texels = malloc(1024 * 1024 * 4); drawer->patchTexels = calloc(PATCHES, 64 * 64 * 4); }
     if (!drawer || !drawer->corners || !drawer->texels || !drawer->patchTexels) { snprintf(problem, room, "There is not enough memory."); gsDrawClose(drawer); return NULL; }
-    drawer->gs = gs; drawer->times = 1;
+    drawer->gs = gs; drawer->times = 1; drawer->mostTimes = MOST_TIMES;
     drawer->width = drawer->wantedWidth = width; drawer->height = drawer->wantedHeight = height; drawer->scale = drawer->wantedScale = scale;
     memset(drawer->owners, -1, sizeof drawer->owners); memset(drawer->wholes, -1, sizeof drawer->wholes);
     drawer->space = f3Open(width, height, scale, 0);

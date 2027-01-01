@@ -42,6 +42,7 @@ struct Gs {
     uint64_t display[15];               // PMODE to BGCOLOR
     uint64_t showing[15];               // as they were for the field that is shown
     GsQueue *worker;                    // NULL: whoever has something for it does it
+    volatile uint32_t heldUp;           // fields that had to wait until earlier ones were drawn
     GsQueue *front;                     // before that, a thread that has the larger vector unit, which also draws; NULL: likewise
     void (*unit)(void *board, const uint32_t *words, uint32_t count);       // what it does with those for the VIF
     uint64_t status, mask, bus, labels;

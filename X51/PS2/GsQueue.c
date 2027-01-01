@@ -138,7 +138,11 @@ void gsShowField(Gs *gs) {
     uint8_t data[sizeof gs->showing + 8] = { 0 };
     memcpy(data, gs->display, sizeof gs->showing);
     gsWake(gs);
-    if (gs->worker) { waitFor(gs->worker, ROOM, MOST_FIELDS - 1); atomic_fetch_add(&gs->worker->fields, 1); }
+    if (gs->worker) {
+        if (atomic_load(&gs->worker->fields) >= MOST_FIELDS) gs->heldUp++;
+        waitFor(gs->worker, ROOM, MOST_FIELDS - 1);
+        atomic_fetch_add(&gs->worker->fields, 1);
+    }
     gsDo(gs, &(GsRecord){ .kind = GsShowField, .quads = sizeof data / 16 }, data);
     gsWake(gs);
 }
