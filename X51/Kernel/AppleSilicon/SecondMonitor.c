@@ -129,7 +129,7 @@ static int askPort(uint32_t way, uint32_t group, uint32_t what, const uint32_t *
 // MARK: - All of it
 
 static int wakeFirmware(void) {
-    static Talk *const all[] = { &display, &controllers, &port };
+    static Talk *const all[] = { &display, &controllers, &port, &sound };
     if (!givePower(POWER_FRONT) || !givePower(POWER_PROCESSOR)) return fail("no power");
     if (!openTable(FIRMWARE_TRANSLATION, ownTable) || !openTable(PICTURE_TRANSLATION, pictureTable)) return fail("it is not known how its firmware sees memory");
     return startFirmware() && openTalks(all, sizeof all / sizeof *all);
@@ -137,22 +137,9 @@ static int wakeFirmware(void) {
 
 // The first monitor's picture, or its own, where what draws this one sees it. 0: it does not fit
 static PhysicalAddress ownGlass;        // 0: it shows the first one's
-static uint8_t *bootGlass;              // the native starting picture, in memory of our own
-static int desktopHasGlass;
 static uint64_t shareGlass(uint64_t byteCount) {
-    if (!byteCount || byteCount > TABLE_REACHES) return 0;
-    if (!ownGlass && !desktopHasGlass && !bootGlass) {
-        if (!bootArguments.glassAddress) return 0;
-        bootGlass = allocatePages(orderForBytes(byteCount < DEVICE_PAGE ? (uint32_t)DEVICE_PAGE : (uint32_t)byteCount));
-        if (!bootGlass) return 0;
-        const volatile uint32_t *from = kernelAddress(bootArguments.glassAddress);
-        uint32_t *to = (uint32_t *)bootGlass;
-        for (uint64_t word = 0; word < byteCount / 4; word++) to[word] = from[word];
-        for (uintptr_t line = (uintptr_t)bootGlass; line < (uintptr_t)bootGlass + byteCount; line += 64) __asm__ volatile("dc cvac, %0" :: "r"(line) : "memory");
-        __asm__ volatile("dsb sy" ::: "memory");
-    }
-    PhysicalAddress glass = ownGlass ? ownGlass : !desktopHasGlass && bootGlass ? physicalAddress(bootGlass) : bootArguments.glassAddress;
-    if (!glass || glass % DEVICE_PAGE) return 0;
+    PhysicalAddress glass = ownGlass ? ownGlass : bootArguments.glassAddress;
+    if (!glass || glass % DEVICE_PAGE || byteCount > TABLE_REACHES) return 0;
     for (uint64_t offset = 0; offset < byteCount; offset += DEVICE_PAGE) pictureTable[offset / DEVICE_PAGE] = (glass + offset) | ENTRY_WHOLE_PAGE | ENTRY_IS_THERE;
     return forgetTables(PICTURE_TRANSLATION) ? SEEN_FROM : 0;
 }
@@ -194,8 +181,7 @@ static volatile int hasPicture, hasFailed;      // failed: this screen gets none
 int secondMonitorShows(void) { return hasPicture && !isLost; }
 int secondMonitorState(void) { return secondMonitorShows() ? X51SecondShows : !hasEnded && !hasFailed && socketMayHaveScreen() ? X51SecondComes : X51SecondIsNone; }
 void giveSecondMonitor(uint64_t glass) {
-    if (desktopHasGlass && glass == ownGlass) return;
-    desktopHasGlass = 1;
+    if (glass == ownGlass) return;
     ownGlass = glass;
     if (hasPicture) shareGlass(bootArguments.glassBytesPerRow * bootArguments.glassHeight);     // it reads on where it was, and finds the other one there
 }
