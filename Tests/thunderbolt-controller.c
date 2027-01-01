@@ -24,6 +24,9 @@ void stopThunderbolt(void);
 const char *thunderboltName(void);
 static uint32_t monitorsStarted, plugsTold, halfTold, halfPort, monitorsLost;
 static int isMonitorSlow;
+enum { X51SecondIsNone, X51SecondComes, X51SecondShows };
+static int monitorState;
+static int secondMonitorState(void) { return monitorState; }
 static void startSecondMonitor(void) { monitorsStarted++; }
 static int secondMonitorListens(uint32_t way, uint32_t farPort) { if (way) halfPort = farPort; else assert(farPort == 5); return !isMonitorSlow; }
 static void loseSecondMonitor(void);
@@ -329,8 +332,13 @@ int main(void) {
     assert(otherHops[3][20] == (1u << 31 | 6u << 11 | 9) && otherHops[3][22] == (1u << 31 | 1u << 17 | 6u << 11 | 8));
     assert(otherHops[6][16] == (1u << 31 | 1u << 17 | 3u << 11 | 9) && ownHops[1][18] == (1u << 31 | 6u << 17 | 5u << 11 | 8) && ownHops[1][16] == (1u << 31 | 6u << 17 | 4u << 11 | 8));
     assert(otherPorts[3][4] == (60u << 20 | 24)); ends();
-    begin(); hasTwoHalves = hasChips = 1; is(plugIn(1), NULL); assert(!tunnelsOpened);      // the pictures come first
+    begin(); hasTwoHalves = hasChips = 1; monitorState = X51SecondComes;
+    is(plugIn(1), NULL); assert(!tunnelsOpened);
+    for (int count = 0; count < 50; count++) is(tendThunderbolt(), NULL);
+    assert(halfTold == 1 && !tunnelsOpened && !chipsReached && !chipAttempts);      // HPD is not a finished display setup
+    monitorState = X51SecondShows;
     is(tendThunderbolt(), NULL); is(tendThunderbolt(), NULL);
+    monitorState = X51SecondIsNone;      // a failed or absent display must not hold up the chips
     assert(tunnelsOpened == 1 && chipsReached == 1 && halfTold == 1 && strstr(said, "from port 6 to port 7, room for 32"));
     assert((ownHops[6][16] & ~(127u << 17)) == (1u << 31 | 1u << 11 | 12) && (ownHops[6][17] & ~(5u << 24)) == (1u << 25 | 0x301));
     assert(otherHops[3][24] == (1u << 31 | 32u << 17 | 7u << 11 | 8) && otherHops[3][25] == (1u << 24 | 0x301));
