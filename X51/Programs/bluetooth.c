@@ -141,7 +141,7 @@ static int start(void) {
             if (status == 0) saved = keys;
         }
         memset(&keys, 0, sizeof keys);
-        if (status < 0 && status != lastError) fprintf(stderr, "bluetooth: it could not be kept for the next start: %s\n", strerror(-status));
+        if (status < 0 && status != -X51ErrorBusy && status != lastError) fprintf(stderr, "bluetooth: it could not be kept for the next start: %s\n", strerror(-status));
         lastError = status;
     }
 }
