@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>X51: the operating system of the Mach5</title>
-<meta name="description" content="A Unix-style operating system written from scratch for the Mach5, a virtual fantasy PowerPC computer. Open source, MIT.">
+<title>X51 OS: from a fantasy computer to real hardware</title>
+<meta name="description" content="An independent operating system written in C, running on Raspberry Pi 5, M1 Mac mini and Mach5 on Apple silicon. ARM64 graphics, StrataSphere and a self-hosting C compiler.">
 <link rel="canonical" href="https://x51.xcf.ai/">
 <link rel="icon" href="/icon.png" type="image/png">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="X51">
-<meta property="og:title" content="X51: the operating system of the Mach5">
-<meta property="og:description" content="A Unix-style operating system written from scratch for the Mach5, a virtual fantasy PowerPC computer. Open source, MIT.">
+<meta property="og:title" content="X51 OS: from a fantasy computer to real hardware">
+<meta property="og:description" content="An independent operating system written in C, running on Raspberry Pi 5, M1 Mac mini and Mach5 on Apple silicon. ARM64 graphics, StrataSphere and a self-hosting C compiler.">
 <meta property="og:url" content="https://x51.xcf.ai/">
 <meta property="og:image" content="https://x51.xcf.ai/desktop.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -22,18 +22,27 @@
 <main>
 <div class="hero">
 <div>
-<h1>An operating system for a computer that never existed.</h1>
-<p class="lead">X51 is a Unix-style system written from scratch for the Mach5, a virtual fantasy PowerPC computer. The kernel, file system, C library, shell, window server and apps are all its own.</p>
-<div class="buttons"><a class="button primary" href="https://mach5.xcf.ai">Run it on the Mach5 emulator</a><a class="button" href="https://github.com/AgentiLoop/Mach5/tree/main/X51">X51 source</a></div>
-<p class="small">Runs on the Mach5 emulator for Apple silicon Macs · Open source, MIT license</p>
+<h1>From a fantasy computer to real hardware.</h1>
+<p class="lead">X51 is an independent, Unix-style operating system written in C. It runs on Raspberry Pi 5, a bare-metal M1 Mac mini, and Apple silicon Macs in the 3D-accelerated Mach5 VM. Its kernel, Strata file system, C library, shell, window server and apps are its own.</p>
+<div class="buttons"><a class="button primary" href="https://mach5.xcf.ai">Run X51 in the Mach5 VM</a><a class="button" href="https://github.com/AgentiLoop/Mach5/tree/main/X51">X51 source</a></div>
+<p class="small">Real hardware and a Mac VM · PowerPC origins · Open source, MIT license</p>
 </div>
 <img class="emblem" src="/x51-os.webp" width="1024" height="1024" alt="X51 OS: a mothership on its way round the globe, and the name below it" fetchpriority="high">
 </div>
 <figure><img src="/desktop.png" width="1280" height="800" alt="The X51 desktop on the Mach5, with a Terminal listing commands and processes" fetchpriority="high"><figcaption>The X51 desktop, with a Terminal open.</figcaption></figure>
-<section id="stratasphere-3d"><h2>3D games in StrataSphere: making strides</h2>
-<p>We’re making strides toward getting 3D games working directly in the StrataSphere web browser. Crazy Taxi already works on Mach5 Arm64 in a virtual machine on macOS.</p>
+<section id="platforms"><h2>One OS, four targets</h2>
+<p>X51 reached its graphical desktop on the first boot attempt on each of these four targets. That is a boot milestone, not a claim that every device or driver is finished.</p>
+<div class="grid">
+<article class="card"><h3>Raspberry Pi 5</h3><p>Bare-metal ARM64, with X51’s own VideoCore VII driver and shader compiler for 3D. <a href="https://github.com/AgentiLoop/Mach5#raspberry-pi-5">Build a boot card</a>.</p></article>
+<article class="card"><h3>M1 Mac mini</h3><p>X51 boots to its desktop on the real Mac, outside macOS. This is a separate target from the Mac VM; hardware support is still developing. <a href="https://github.com/AgentiLoop/Mach5#apple-m1">M1 status and boot instructions</a>.</p></article>
+<article class="card"><h3>Mach5 ARM64 VM</h3><p>Run X51 on an Apple silicon Mac using Apple’s Hypervisor framework, with Facet translating its 3D work to Metal on the host GPU.</p></article>
+<article class="card"><h3>Mach5 PowerPC 750</h3><p>The fantasy computer where it began. It still has its place in X51’s story, but is not being updated for 3D. Active graphics and compiler work is on ARM64.</p></article>
+</div></section>
+<section id="stratasphere-3d"><h2>ARM64 graphics, from WebGL to Facet3D</h2>
+<p>StrataSphere is X51’s own web browser, not a WebKit view. Its WebGL pipeline runs Crazy Taxi on Mach5 ARM64, using Facet and the Mac’s Metal GPU backend.</p>
 <p>It also runs on a real Raspberry Pi 5 with 4GB of RAM. There the Pi’s own graphics chip, a VideoCore VII, draws the 3D. X51’s WebGL backend turns a page’s shaders into the chip’s instructions. Facet and Facet3D are X51’s own designs. The Raspberry Pi 5 GPU driver and shader compiler are our own too, written for X51 using Mesa’s MIT-licensed hardware description.</p>
 <p>The game is not at full speed on the Pi yet. The processor still runs its scripts and paints what lies over the 3D picture, and that is what we are making faster. The goal is 60 pictures a second.</p>
+<p>Native apps and emulators have Facet3D, a direct graphics API without OpenGL in between. It shares the ARM64 graphics work with StrataSphere’s WebGL and OpenGL ES paths; GPU support is specific to each target.</p>
 <figure><img src="/stratasphere-crazy-taxi.png" width="960" height="540" alt="Crazy Taxi displayed in the StrataSphere web browser on the X51 desktop" loading="lazy"><figcaption>Crazy Taxi in StrataSphere. Our next goal is matching the Mac VM’s speed on the Raspberry Pi 5 4GB.</figcaption></figure>
 <p class="small">StrataSphere’s SH-4 engine was checked against the simulator of <a href="https://github.com/consolesplayingconsoles/crazy-taxi-decomp">crazy-taxi-decomp</a> by <a href="https://github.com/fmontserrat">Francesc Montserrat</a>, made with his <a href="https://github.com/consolesplayingconsoles/dc-decomp-kickoff">dc-decomp-kickoff</a>. All credit for the game goes to the team that made it. Crazy Taxi and its publisher’s trademarks belong to their owners; this project is not affiliated with or endorsed by them.</p>
 </section>
@@ -49,7 +58,7 @@
 </section>
 <section id="apps"><h2>The apps</h2><div class="grid">
 <article class="card"><img src="/icons/files.png" width="56" height="56" alt=""><h3>Files</h3><p>The desktop and its folders, with the volume’s history along the bottom of each window.</p></article>
-<article class="card"><img src="/icons/browser.png" width="56" height="56" alt=""><h3>Browser</h3><p>Web pages in an X51 window. The Mac’s WebKit draws them, through a device on the board.</p></article>
+<article class="card"><img src="/icons/browser.png" width="56" height="56" alt=""><h3>StrataSphere</h3><p>X51’s own web engine, with HTML, CSS, JavaScript and WebGL. On the ARM64 VM and Pi 5, its 3D uses the GPU. The separate Mac-hosted Browser remains a WebKit option.</p></article>
 <article class="card"><img src="/icons/editor.png" width="56" height="56" alt=""><h3>Editor</h3><p>Undo, find and a shared clipboard. Unsaved text is kept as a draft every second.</p></article>
 <article class="card"><img src="/icons/terminal.png" width="56" height="56" alt=""><h3>Terminal</h3><p>X51’s own shell: pipelines, functions, line editing and about forty commands.</p></article>
 <article class="card"><img src="/icons/settings.png" width="56" height="56" alt=""><h3>Settings</h3><p>Screen size, backdrop, dock, sounds, text size and what a fresh desktop starts with.</p></article>
@@ -63,11 +72,11 @@
 <article class="card"><h3>Library and toolkit</h3><p>A C library with Unix names, and a toolkit for windows, menus, settings, drawing and text.</p></article>
 <article class="card"><h3>Its own C compiler</h3><p>On Arm64, <code>cc</code> compiles C11 inside X51: your programs, X51’s apps and the compiler itself. <a href="https://github.com/AgentiLoop/Mach5#compiling-in-x51">How to use it</a>.</p></article>
 <article class="card"><h3>Drivers while it runs</h3><p>On Arm64, <code>cc -driver</code> makes a driver from a C file, and X51 loads it into the running kernel. <a href="https://github.com/AgentiLoop/Mach5#drivers">Write one</a>.</p></article>
-<article class="card"><h3>Two processors</h3><p>X51 runs on the PowerPC and the Arm64 Mach5, with the same files on both.</p></article>
-<article class="card"><h3>On a real Raspberry Pi 5</h3><p>On December 25, 2026, X51 started on a real <a href="https://github.com/AgentiLoop/Mach5#raspberry-pi-5">Raspberry Pi 5</a>, to its desktop. Keyboard, trackpad and Wi-Fi are tested there. The Pi’s graphics chip draws the 3D in the StrataSphere Internet Browser.</p></article>
+<article class="card"><h3>Two architectures</h3><p>Big-endian PowerPC and little-endian ARM64, with shared system code and the same Strata volume format. New 3D and compiler development targets ARM64.</p></article>
 </div>
 </section>
-<section class="sister"><h2>Mach5, the computer it runs on</h2><p>A PowerPC 750 on a board that was never built, emulated on your Mac. Building it builds X51 too, ready to start.</p><a class="button primary" href="https://mach5.xcf.ai">Get the emulator at mach5.xcf.ai</a></section>
+<section id="origins"><h2>The experiment that kept going</h2><p>X51 began on a PowerPC 750 fantasy computer that never existed. The experiment was expected to fail, and that would have been the end of it. Instead, it booted to a desktop. That starting point grew into an ARM64 VM and an operating system for real Raspberry Pi and Apple hardware. PowerPC is the origin, not the roadmap for 3D.</p></section>
+<section class="sister"><h2>Mach5: run X51 on your Mac</h2><p>The ARM64 VM brings X51 to Apple silicon with GPU-accelerated 3D. The original PowerPC 750 fantasy computer is there too. Building Mach5 builds X51, ready to start.</p><a class="button primary" href="https://mach5.xcf.ai">Get Mach5 at mach5.xcf.ai</a></section>
 </main>
 <footer>Created and invented by Todd Bruss: the Mach5 fantasy computer and Mac VM, X51 OS, Facet and Facet3D.<br><a href="https://mach5.xcf.ai">Mach5</a> · <a href="https://x51.xcf.ai">X51</a> · <a href="https://github.com/AgentiLoop/Mach5">Source on GitHub</a> · <a href="https://github.com/AgentiLoop/Mach5/issues">Report an issue</a> · <a href="https://github.com/AgentiLoop/Mach5/blob/main/LICENSE">MIT license</a></footer>
 </div>
