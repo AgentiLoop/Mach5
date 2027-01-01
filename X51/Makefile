@@ -81,7 +81,7 @@ OPUS_OBJECTS := $(patsubst Web/%.c,$(BUILD)/Web/%.o,$(wildcard Web/Opus/*/*.c))
 OPUS_FLAGS := -w -fno-builtin -fno-strict-aliasing -DOPUS_BUILD -DVAR_ARRAYS -DDISABLE_DEBUG_FLOAT -IWeb/Opus/include -IWeb/Opus/celt -IWeb/Opus/silk -IWeb/Opus/src
 SCRIPT_FLAGS := $(COMMON) -w -fno-builtin -fno-strict-aliasing -fwrapv -funsigned-char -DNDEBUG -D__DJGPP -DQJS_DISABLE_OS_CLOCK -Dalloca=__builtin_alloca
 
-all: $(BUILD)/Programs/webpage $(COMPILER) $(DRIVERS) $(BUILD)/BootROM.bin $(BUILD)/Kernel.elf $(PROGRAMS) $(APPS) $(FONTS) $(BUILD)/Dreamcast/Demo.bin $(BUILD)/Icons/Program $(BUILD)/Sounds/BeepBell.snd $(BUILD)/Certificates/Roots
+all: $(BUILD)/Programs/webpage $(COMPILER) $(DRIVERS) $(BUILD)/BootROM.bin $(BUILD)/Kernel.elf $(PROGRAMS) $(APPS) $(FONTS) $(BUILD)/Dreamcast/Demo.bin $(BUILD)/Icons/Program $(BUILD)/Sounds/BeepPing.snd $(BUILD)/Certificates/Roots
 
 # Drawn by a tool that runs on this Mac.
 $(BUILD)/buildfont: Tools/buildfont.c Web/Meridian.h
@@ -108,7 +108,7 @@ $(BUILD)/Mach5.icns: $(BUILD)/buildemblem
 $(BUILD)/buildsounds: Tools/buildsounds.c
 	@mkdir -p $(@D)
 	/usr/bin/clang -O2 -Wall -Wextra $< -o $@
-$(BUILD)/Sounds/BeepBell.snd: $(BUILD)/buildsounds
+$(BUILD)/Sounds/BeepPing.snd: $(BUILD)/buildsounds
 	@rm -rf $(@D) && mkdir -p $(@D)
 	$< $(@D)
 # Whom X51 trusts to say who a server is: whom this Mac trusts. Certificates in their binary form, one after another.

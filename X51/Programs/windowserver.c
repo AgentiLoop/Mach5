@@ -256,7 +256,7 @@ static void damageWindow(const DeskWindow *window) {
 // MARK: - Sounds
 
 enum SoundKind { SoundRollUp, SoundRollDown, SoundLink, SoundUnlink, SoundMinimize, SoundRestore, SoundBeep, SoundKindCount };
-typedef struct { _Alignas(4) uint8_t bytes[32768]; ssize_t byteCount; } Sound;  // a .snd file as /dev/sound wants its samples
+typedef struct { _Alignas(4) uint8_t bytes[X51_LONGEST_SOUND]; ssize_t byteCount; } Sound;  // a .snd file as /dev/sound wants its samples
 static Sound sounds[SoundKindCount];
 static int soundDevice;
 

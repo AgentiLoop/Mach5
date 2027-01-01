@@ -74,7 +74,7 @@ void takeSoundOutput(void) {
 }
 
 const char *beepName(int beep) {
-    static const char *const names[BEEP_COUNT] = { "Bell", "Drop", "Chirp", "Knock", "Chime", "Horn" };
+    static const char *const names[BEEP_COUNT] = { "Ping", "Pop", "Frog", "Funk", "Tink", "Basso" };
     return names[beep];
 }
 

@@ -390,19 +390,19 @@ final class ScreenTests: DesktopTestCase {
         let settings = try window("Settings", computer)
         func choose(_ x: Int, _ y: Int) throws { try click((settings.x + x, settings.y + 32 + y), computer) }
         try showPage(.sound, of: settings, computer)
-        for (number, name) in ["Bell", "Drop", "Chirp", "Knock", "Chime", "Horn"].enumerated() {
+        for (number, name) in ["Ping", "Pop", "Frog", "Funk", "Tink", "Basso"].enumerated() {
             try choose(20 + number % 3 * 191 + 60, 132 + number / 3 * 36 + 14)
             try expect("Beep" + name)
         }
         // Half the volume is a quarter of the samples.
         try choose(190 + 120, 74)
-        XCTAssertTrue(try played == [sound("BeepHorn").map { Int16(Int($0) * 2500 / 10000) }])
+        XCTAssertTrue(try played == [sound("BeepBasso").map { Int16(Int($0) * 2500 / 10000) }])
         XCTAssertTrue(try output(of: "attr /Home/.desktop/System volume", computer).contains("50"))
         played = []
         try choose(180, 74)
         try expect()
         try choose(190 + 240, 74)
-        try expect("BeepHorn")
+        try expect("BeepBasso")
 
         // Each kind has its switch.
         for row in 0..<4 { try choose(40, 238 + row * 33 + 14) }
@@ -424,7 +424,7 @@ final class ScreenTests: DesktopTestCase {
         try computer.typeOnKeyboard("ls /System\n")
         try computer.run(Mach5Computer.coreFrequency / 2)
         XCTAssertEqual(played.count, 0)
-        try computer.typeOnKeyboard("cat /System/Sounds/BeepHorn.snd\n")
+        try computer.typeOnKeyboard("cat /System/Sounds/BeepBasso.snd\n")
         try computer.run(Mach5Computer.coreFrequency / 2)
         XCTAssertGreaterThan(played.count, 0)
         XCTAssertLessThan(played.count, 40, "a beep for every bell")
