@@ -31,8 +31,9 @@
 #define REMEMBER_TOP 280
 #define VOLUME_TOP 60
 #define SLIDER_WIDTH 240
-#define EDGE_TOP 288
-#define OPACITY_TOP 328
+#define EDGE_TOP 284
+#define FILE_EDGE_TOP 318
+#define OPACITY_TOP 352
 #define OPACITY_STEP 5
 #define BEEP_TOP 132
 #define SOUNDS_TOP 238
@@ -45,7 +46,7 @@ static int hasRadio, hasBluetooth, hasOwnClock;     // without them there are no
 
 static Window *window;
 static Surface swatches[BACKDROP_COUNT];
-static Button *snapButtons[3], *orderButtons[3], *edgeButtons[4], *nameButtons[4], *widthButtons[4], *largeText, *movement, *remembering, *startSwitches[APP_LIMIT], *beepButtons[BEEP_COUNT];
+static Button *snapButtons[3], *orderButtons[3], *edgeButtons[4], *fileEdgeButtons[4], *nameButtons[4], *widthButtons[4], *largeText, *movement, *remembering, *startSwitches[APP_LIMIT], *beepButtons[BEEP_COUNT];
 static int shownVolume, isSettingVolume, isSettingOpacity, isSettingBrightness;
 static int shownBrightness = -1;        // of the Thunderbolt display; below 0: there is none that can be told
 // Which sounds there are: the name of the setting, its label, and what it is now.
@@ -738,6 +739,7 @@ static void showSettings(void) {
     for (int index = 0; index < 3; index++) snapButtons[index]->isOn = systemSettings.snapReach == snapReaches[index];
     for (int index = 0; index < 3; index++) orderButtons[index]->isOn = systemSettings.dockOrder == index;
     for (int index = 0; index < 4; index++) edgeButtons[index]->isOn = systemSettings.dockEdge == index;
+    for (int index = 0; index < 4; index++) fileEdgeButtons[index]->isOn = systemSettings.fileDockEdge == index;
     for (int index = 0; index < 4; index++) nameButtons[index]->isOn = systemSettings.iconTextSize == nameButtons[index]->tag;
     for (int index = 0; index < 4; index++) widthButtons[index]->isOn = systemSettings.iconNameWidth == index;
     largeText->isOn = systemSettings.hasLargeText;
@@ -868,9 +870,10 @@ static void drawSettings(Window *shown) {
         drawNote(174, orderNotes[systemSettings.dockOrder]);
         drawNote(254, "Off, everything is in its place at once.");
         drawHeading(EDGE_TOP + 6, "Dock at the");
+        drawHeading(FILE_EDGE_TOP + 6, "File dock at the");
         drawHeading(OPACITY_TOP + 6, "Dock opacity");
         drawSlider(&shown->surface, OPACITY_TOP, systemSettings.dockOpacity, isSettingOpacity, "Clear");
-        drawNote(OPACITY_TOP + 34, "Its icons always stay solid.");
+        drawNote(OPACITY_TOP + 32, "Their icons always stay solid.");
         break;
     case PageSound: drawSound(&shown->surface); break;
     case PageScreen:
@@ -968,6 +971,7 @@ static void turnPage(Window *shown, uint32_t usage, uint32_t modifiers) {
 static void chooseSnap(Window *shown, Button *button) { changeNumber("snapReach", snapReaches[button->tag]); }
 static void chooseOrder(Window *shown, Button *button) { changeNumber("dockOrder", button->tag); }
 static void chooseEdge(Window *shown, Button *button) { changeNumber("dockEdge", button->tag); }
+static void chooseFileEdge(Window *shown, Button *button) { changeNumber("fileDockEdge", button->tag); }
 static void lookAt(Window *shown, Button *button) { lookedAt = button->tag; showSettings(); }
 static void chooseSecond(Window *shown, Button *button) { changeNumber("displays", sideOfSecond(button->tag)); }
 static void chooseMain(Window *shown, Button *button) { changeNumber("mainDisplay", button->tag); }
@@ -1122,6 +1126,7 @@ int main(void) {
     for (int index = 0; index < 3; index++) snapButtons[index] = addControl(PageWindows, ButtonChoice, CHOICES_LEFT + index * CHOICE_SPACING, 60, 98, snapLabels[index], index, chooseSnap);
     for (int index = 0; index < 3; index++) orderButtons[index] = addControl(PageWindows, ButtonChoice, CHOICES_LEFT + index * CHOICE_SPACING, 140, 98, orderLabels[index], index, chooseOrder);
     for (int index = 0; index < 4; index++) edgeButtons[index] = addControl(PageWindows, ButtonChoice, CHOICES_LEFT + index * 98, EDGE_TOP, 92, edgeLabels[index], index, chooseEdge);
+    for (int index = 0; index < 4; index++) fileEdgeButtons[index] = addControl(PageWindows, ButtonChoice, CHOICES_LEFT + index * 98, FILE_EDGE_TOP, 92, edgeLabels[index], index, chooseFileEdge);
     movement = addControl(PageWindows, ButtonSwitch, MARGIN, 222, 300, "Things glide into place", 0, switchMovement);
     for (int index = 0; index < BEEP_COUNT; index++) beepButtons[index] = addControl(PageSound, ButtonChoice, MARGIN + index % 3 * COLUMN_SPACING, BEEP_TOP + index / 3 * 36, COLUMN_WIDTH, beepName(index), index, chooseBeep);
     for (int index = 0; index < SOUND_KIND_COUNT; index++) soundSwitches[index] = addControl(PageSound, ButtonSwitch, MARGIN, SOUNDS_TOP + index * 33, 400, soundKinds[index].label, index, switchSound);

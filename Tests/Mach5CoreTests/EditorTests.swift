@@ -320,7 +320,7 @@ final class EditorTests: DesktopTestCase {
         let about = page()
         XCTAssertNotEqual(about, look)
         for (x, y) in [(600, 120), (40, 312), (239, 74), (343, 154), (40, 236), (40, 126), (311, 126)] { try click((settings.x + x, settings.y + 32 + y), computer) }
-        XCTAssertFalse(try output(of: "attr /Home/.desktop/System 2>&1", computer).contains(": 1"), "a control out of sight was used")
+        XCTAssertFalse(try output(of: "attr /Home/.desktop/System 2>&1", computer).contains(": 1\n"), "a control out of sight was used")
         XCTAssertEqual([computer.display.width, computer.display.height], [1280, 800])
         try press(0x50, modifiers: 0, times: 6, computer)   // back, and no further than the first
         computer.input.movePointer(x: settings.x + 200, y: settings.y + 10)

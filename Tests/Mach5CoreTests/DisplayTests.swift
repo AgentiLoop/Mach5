@@ -11,7 +11,7 @@ final class DisplayTests: DesktopTestCase {
     private func size(_ computer: Mach5Computer) -> [Int] { [computer.display.width, computer.display.height] }
 
     private func dockSlot(_ place: Int, _ computer: Mach5Computer) -> (x: Int, y: Int) {
-        (Self.dockSlots[place].x + (computer.display.width / computer.display.scale - 1280) / 2, Self.dockSlots[place].y + computer.display.height / computer.display.scale - 800)
+        DockPlace(edge: 0, width: computer.display.width / computer.display.scale, height: computer.display.height / computer.display.scale).icon((Self.dockSlots[place].x - 165) / 72)
     }
 
     private func openSettings(_ computer: Mach5Computer) throws {
@@ -137,12 +137,12 @@ final class DisplayTests: DesktopTestCase {
         try click((settings.x + 18, settings.y + 16), computer)
         let there = try place(of: "far", computer)
         XCTAssertEqual([there.x, there.y], [1080, 400], "its place was forgotten")
-        // It is at the right edge now, and opens from there; the basket is in its corner, and what the dock leaves of it can be used.
+        // It is at the right edge now, and opens from there; the dock for files went along with its corner.
         try doubleClick(icon((832, 400)), computer)
         XCTAssertEqual(try windows(computer).map(\.title), ["far"])
         let far = try window("far", computer)
         try click((far.x + 18, far.y + 16), computer)
-        try doubleClick((1024 - 208 + 96, 640 - 116 + 16), computer)
+        try click((1024 - 52, 640 - 4 - 52), computer)
         XCTAssertEqual(try windows(computer).map(\.title), ["Basket"])
 
         try openSettings(computer)

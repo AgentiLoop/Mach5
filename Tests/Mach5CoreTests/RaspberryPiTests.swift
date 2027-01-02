@@ -117,7 +117,7 @@ final class RaspberryPiTests: DesktopTestCase {
         try start(Self.project.appendingPathComponent("card.sh").path, ["RaspberryPi4"])
         let build = Self.project.appendingPathComponent("X51/Build/Arm64/RaspberryPi4"), screen = folder.appendingPathComponent("screen.ppm")
         try FileManager.default.copyItem(at: build.appendingPathComponent("Card.img"), to: card)
-        let mach5 = try startedComputer()
+        let mach5 = try startedComputer(docks: nil)
         try mach5.run(Mach5Computer.coreFrequency * 2)
         let wanted = picture(mach5)
         // The Terminal with the pointer in it, the menu, and the dock without the corner of the Monitor above it, which goes on drawing,
@@ -220,7 +220,7 @@ final class RaspberryPiTests: DesktopTestCase {
             throw EmulationError.configuration("no such window of Settings")
         }
         let screen = folder.appendingPathComponent("screen.ppm")
-        click(Self.dockSlots[5].x, Self.dockSlots[5].y)
+        click(DockPlace(edge: 2, files: 0).icon(9).x, DockPlace(edge: 2, files: 0).icon(9).y)
         sleep(1)
         var settings = try corner(ofSettings: false)
         click(settings.x + 407, settings.y + 56)
@@ -548,7 +548,7 @@ final class RaspberryPiTests: DesktopTestCase {
         send(#"{"execute":"qmp_capabilities"}"#)
         XCTAssertTrue(try answer(to: "windows", has: " Terminal\n"))
         sleep(3)
-        click(Self.dockSlots[5].x, Self.dockSlots[5].y)
+        click(DockPlace(edge: 2, files: 0).icon(9).x, DockPlace(edge: 2, files: 0).icon(9).y)
         XCTAssertTrue(try answer(to: "windows", has: " 840x446   Settings\n"))
         // The tab, on which X51 looks around by itself, and the strongest network.
         click(180 + 522, 90 + 56)
@@ -665,7 +665,7 @@ final class RaspberryPiTests: DesktopTestCase {
             input.fileHandleForWriting.write(Data("\u{1}c".utf8)); usleep(200_000)
         }
         send(#"{"execute":"qmp_capabilities"}"#)
-        click(Self.dockSlots[5].x, Self.dockSlots[5].y)
+        click(DockPlace(edge: 2, files: 0).icon(9).x, DockPlace(edge: 2, files: 0).icon(9).y)
         sleep(2)
         click(180 + 599, 90 + 56)
         look("time")

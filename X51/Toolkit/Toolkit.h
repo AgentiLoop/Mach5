@@ -253,6 +253,8 @@ typedef struct {
     int dockHides;              // under the screen's edge, until the pointer goes there
     int dockEdge;               // of the screen, where it stands: DockAtBottom, ...
     int dockOpacity;            // of its shelf, 0 to 100; the icons are always solid
+    int fileDockEdge;           // of the dock for files, which ends in the corner at the right or at the bottom; the rest is as the other dock has it
+    int fileDockLength;         // that it takes of its edge; Files says so, and the other dock leaves it free
     int displays;               // what a second display shows: DisplaysMirrored, ...
     int mainDisplay;            // which has the dock and the menus if that is something else: 0 the first, 1 the second
     int brightness;             // of a Thunderbolt display, 0 to 100; -1: as it has it itself
@@ -271,12 +273,22 @@ enum { DisplaysMirrored, DisplaysSecondAtRight, DisplaysSecondAtLeft };
 #define DOCK_SMALLEST_ICON 24
 #define DOCK_USUAL_ICON 56
 #define DOCK_LARGEST_ICON 96
+#define DOCK_DEPTH(iconSize) (((iconSize) * 84 + DOCK_USUAL_ICON / 2) / DOCK_USUAL_ICON)    // from the edge
+#define FILE_DOCK_DEPTH(iconSize) ((iconSize) + 48)                                          // with room for names
 extern SystemSettings systemSettings;
 
 void loadSystemSettings(void);
 // Keeps a setting under its name in SystemSettings and tells every program.
 void changeSystemSetting(const char *name, const char *value);
 void watchSystemSettings(void (*changed)(void));
+
+// MARK: What both docks are drawn with (System.c)
+
+// A shelf with `dockOpacity` and round corners; the shadow is in `around`.
+void drawDockShelf(const Surface *surface, Rectangle frame, Rectangle around, int corner);
+#define DOCK_MENU_ROW 28
+int dockMenuWidth(const char *const *titles, int count);
+void drawDockMenu(const Surface *surface, Rectangle frame, const char *const *titles, int count, int litRow);   // -1: none
 
 // MARK: The display's size
 

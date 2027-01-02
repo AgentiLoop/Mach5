@@ -36,7 +36,7 @@
 #define APP_LIMIT 14
 #define KEPT_LIMIT 24           // with the programs, as many as fit on the smallest screen
 #define SLOT_WIDTH scaled(72)
-#define SHELF_HEIGHT scaled(84)
+#define SHELF_HEIGHT DOCK_DEPTH(iconSize)
 #define SHELF_MARGIN 8          // at least, at both sides of the shelf
 #define SHELF_CORNER scaled(24) // only at the top; it stands on the screen's edge
 #define SHELF_PADDING scaled(12)
@@ -47,8 +47,6 @@
 #define SIDE_DEPTH 440          // at the left and right, where names are beside the icons
 #define MENU_CORNER_WIDTH 136   // at the top left, left to the main menu
 #define MENU_CORNER_HEIGHT 184
-#define BASKET_CORNER 124       // at the bottom right, left to the basket
-#define MENU_ROW_HEIGHT 28
 #define HOVER_LIFT 7.0
 #define PASSING_LIFT 40.0
 #define DRAG_THRESHOLD 6        // the pointer goes this far before a click becomes a drag
@@ -306,35 +304,10 @@ static void hearOfProgram(const struct WindowMessage *message) {
 
 static int dividerCenter(void) { return (int)slotLeft(appCount) - DIVIDER_WIDTH / 2; }
 
-// The shelf is two colors, one over the other. At a lower opacity both together have to be as much clearer.
-static uint32_t faded(uint32_t color, double portion) {
-    uint32_t result = 0;
-    for (int shift = 0; shift < 32; shift += 8) result |= (uint32_t)((color >> shift & 255) * portion + 0.5) << shift;
-    return result;
-}
-
-// Makes the place of the shelf empty, round corners and all: a clear one would show its own shadow.
-static void clearUnder(const Surface *surface, Rectangle frame, int corner) {
-    fill(surface, frame.x, frame.y + corner, frame.width, frame.height - 2 * corner, 0);
-    for (int row = 0; row < corner; row++) {
-        int inset = (int)(corner - sqrt((double)corner * corner - (corner - row - 0.5) * (corner - row - 0.5)) + 0.5);
-        fill(surface, frame.x + inset, frame.y + row, frame.width - 2 * inset, 1, 0);
-        fill(surface, frame.x + inset, frame.y + frame.height - 1 - row, frame.width - 2 * inset, 1, 0);
-    }
-}
-
 // `out` is how far it is under the edge.
 static void drawShelf(const Surface *surface, int out) {
-    const double opacity = systemSettings.dockOpacity / 100.0, upper = 0xB4 / 255.0;
     Rectangle frame = placed(shelfLeft, -SHELF_CORNER - out, shelfWidth, SHELF_HEIGHT + SHELF_CORNER);     // two corners are under the edge
-    Rectangle around = placed(shelfLeft - 22, -28 - out, shelfWidth + 44, SHELF_HEIGHT + 44);
-    struct X51DrawCommand *shadow = addCommand(X51DrawShadow, surface, around.x, around.y, around.width, around.height);
-    shadow->firstColor = 0xFF000000;
-    shadow->opacity = (uint32_t)(100 * opacity);    // under WINDOW_SOLID: the pointer goes through it
-    shadow->cornerRadius = 40;
-    if (opacity < 1) clearUnder(surface, frame, SHELF_CORNER);
-    fill(surface, frame.x, frame.y, frame.width, frame.height, faded(0xE0101722, opacity * (1 - upper) / (1 - upper * opacity)))->cornerRadius = (uint32_t)SHELF_CORNER;
-    drawGradient(surface, frame.x + 1, frame.y + 1, frame.width - 2, frame.height - 2, faded(0xB44A5A74, opacity), faded(0xB4182230, opacity))->cornerRadius = (uint32_t)SHELF_CORNER - 1;
+    drawDockShelf(surface, frame, placed(shelfLeft - 22, -28 - out, shelfWidth + 44, SHELF_HEIGHT + 44), SHELF_CORNER);
     // Solid, or the pointer would go through it.
     int isLit = isOnDivider || isScaling || (menuIsOpen && !menuProgram[0]);
     Rectangle divider = placed(dividerCenter() - (isLit ? 2 : 1), scaled(16) - out, isLit ? 4 : 2, SHELF_HEIGHT - 2 * scaled(16));
@@ -362,22 +335,14 @@ static int menuTitles(const char *titles[2]) {
 static Rectangle menuFrame(void) {
     const char *titles[2];
     const Item *program = findItem(menuProgram);
-    int count = menuTitles(titles), width = 0, center = program ? (int)(program->x + SLOT_WIDTH / 2.0) : dividerCenter();
-    for (int row = 0; row < count; row++) if (textWidth(&smallFont, titles[row]) + 32 > width) width = textWidth(&smallFont, titles[row]) + 32;
-    return placedOver(center, SHELF_HEIGHT + 8, width, count * MENU_ROW_HEIGHT);
+    int count = menuTitles(titles), center = program ? (int)(program->x + SLOT_WIDTH / 2.0) : dividerCenter();
+    return placedOver(center, SHELF_HEIGHT + 8, dockMenuWidth(titles, count), count * DOCK_MENU_ROW);
 }
 
 static void drawMenu(const Surface *surface) {
     const char *titles[2];
-    Rectangle frame = menuFrame();
     int count = menuTitles(titles);
-    fill(surface, frame.x - 1, frame.y - 1, frame.width + 2, frame.height + 2, COLOR_EDGE)->cornerRadius = 8;
-    drawGradient(surface, frame.x, frame.y, frame.width, frame.height, 0xFF34425A, 0xFF2B374B)->cornerRadius = 7;
-    for (int row = 0; row < count; row++) {
-        int top = frame.y + row * MENU_ROW_HEIGHT;
-        if (row == menuRow) drawGradient(surface, frame.x, top, frame.width, MENU_ROW_HEIGHT, 0xFF5590D0, 0xFF32639C)->cornerRadius = 7;
-        drawText(&smallFont, surface, frame.x + 16, top + (MENU_ROW_HEIGHT - smallFont.cellHeight) / 2, titles[row], row == menuRow ? 0xFFFFFFFF : COLOR_INK);
-    }
+    drawDockMenu(surface, menuFrame(), titles, count, menuRow);
 }
 
 static void drawLabel(const Surface *surface, const Item *item, int center, int depth) {
@@ -543,6 +508,8 @@ static void drawDock(Window *window) {
     if (menuIsOpen) drawMenu(surface);
     else if (underPointer && !underPointer->moveStart) drawLabel(surface, underPointer, (int)(underPointer->x + SLOT_WIDTH / 2.0), SHELF_HEIGHT + 12 - out);
     Rectangle kept = systemSettings.dockOpacity < 100 && away == 0 ? placed(shelfLeft, 0, shelfWidth, SHELF_HEIGHT) : (Rectangle){ 0, 0, 0, 0 };
+    // If the dock for files hides under the same edge this one only has its part of that.
+    if (systemSettings.dockHides && edge == systemSettings.fileDockEdge) kept = placed(shelfLeft, 0, shelfWidth, away > 0 ? 2 : SHELF_HEIGHT);
     if (edge != toldEdge || SHELF_HEIGHT != toldDepth || memcmp(&kept, &toldKept, sizeof kept) != 0) {
         if (window->isOpen) { settlePanel(window, edge, SHELF_HEIGHT, kept); toldEdge = edge; toldDepth = SHELF_HEIGHT; toldKept = kept; } else isMoving = 1;    // the server does not know it yet
     }
@@ -583,9 +550,17 @@ static void askAboutPower(void) {
 
 // MARK: - Size and hiding
 
-// The part of the edge there is for the shelf: not where the main menu and the basket usually are.
-static int roomStart(void) { return SHELF_MARGIN + (edge == DockAtLeft ? MENU_CORNER_HEIGHT : edge == DockAtTop ? MENU_CORNER_WIDTH : 0); }
-static int roomEnd(void) { return (isUpright() ? screenHeight : screenWidth) - SHELF_MARGIN - (edge == DockAtRight ? BASKET_CORNER : 0); }
+// The part of the edge there is for the shelf: not where the main menu usually is, nor the dock for files. That ends at the
+// right or at the bottom, and may be around the corner at either end of this one.
+static int roomStart(void) {
+    int files = systemSettings.fileDockEdge, menu = edge == DockAtLeft ? MENU_CORNER_HEIGHT : edge == DockAtTop ? MENU_CORNER_WIDTH : 0;
+    int isAround = (edge == DockAtRight && files == DockAtTop) || (edge == DockAtBottom && files == DockAtLeft);
+    return SHELF_MARGIN + menu + (isAround ? FILE_DOCK_DEPTH(systemSettings.dockIconSize) : 0);
+}
+static int roomEnd(void) {
+    int files = systemSettings.fileDockEdge, isAround = (edge == DockAtRight && files == DockAtBottom) || (edge == DockAtBottom && files == DockAtRight);
+    return (isUpright() ? screenHeight : screenWidth) - SHELF_MARGIN - (files == edge ? systemSettings.fileDockLength + SHELF_MARGIN : isAround ? FILE_DOCK_DEPTH(systemSettings.dockIconSize) : 0);
+}
 
 static void takePlace(void) { // side docks start at the top; horizontal docks stay centered
     shelfLeft = isUpright() ? roomStart() : (screenWidth - shelfWidth) / 2;
@@ -595,7 +570,10 @@ static void takePlace(void) { // side docks start at the top; horizontal docks s
 }
 
 // Takes the wanted size, or the largest that there is room for.
+static int takenStart, takenEnd;    // the room it was fitted into
 static void takeIconSize(int wanted) {
+    takenStart = roomStart();
+    takenEnd = roomEnd();
     iconSize = wanted > DOCK_LARGEST_ICON ? DOCK_LARGEST_ICON : wanted < DOCK_SMALLEST_ICON ? DOCK_SMALLEST_ICON : wanted;
     do shelfWidth = 2 * SHELF_PADDING + (powerPlace() + 1) * SLOT_WIDTH + DIVIDER_WIDTH;
     while (shelfWidth > roomEnd() - roomStart() && iconSize > DOCK_SMALLEST_ICON && iconSize--);
@@ -708,7 +686,7 @@ static void endArranging(void) {
 static void followPointer(Window *window, enum WindowMessageKind kind, int x, int y, uint32_t button) {
     int along = alongAt(x, y), depth = depthAt(x, y), isPresent = kind != WindowPointerLeft, wasOnDivider = isOnDivider, oldRow = menuRow;
     pointerIsInside = isPresent && along >= shelfLeft && along < shelfLeft + shelfWidth;
-    menuRow = isPresent && menuIsOpen && isIn(menuFrame(), x, y) ? (y - menuFrame().y) / MENU_ROW_HEIGHT : -1;
+    menuRow = isPresent && menuIsOpen && isIn(menuFrame(), x, y) ? (y - menuFrame().y) / DOCK_MENU_ROW : -1;
     isOnDivider = isPresent && isIn(placed(dividerCenter() - DIVIDER_REACH, 0, 2 * DIVIDER_REACH, SHELF_HEIGHT), x, y);
     if (isOnDivider != wasOnDivider || menuRow != oldRow) redrawWindow(window);
     considerHiding();
@@ -794,7 +772,7 @@ static void startOwnOrder(void) {
 }
 
 static void takeSettings(void) {
-    if (!isScaling && systemSettings.dockIconSize != iconSize) takeIconSize(systemSettings.dockIconSize);
+    if (!isScaling && (systemSettings.dockIconSize != iconSize || takenStart != roomStart() || takenEnd != roomEnd())) takeIconSize(systemSettings.dockIconSize);
     stopRepeating(changeEdge);
     if (edge != systemSettings.dockEdge) repeatEvery(systemSettings.hasMovement ? SLIDE_MILLISECONDS + 80 : 1, changeEdge);
     considerHiding();

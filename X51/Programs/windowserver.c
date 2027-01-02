@@ -641,8 +641,9 @@ static void shiftGroup(DeskWindow *window, int moveX, int moveY) {
 // A program may take a little less than all, such as a Terminal for whole lines. The desktop has no title to keep clear.
 // Where windows begin: under a dock at the top, which would hide their titles.
 static int windowsTop(void) {
-    for (int index = 0; index < windowCount; index++) if (isPanel(windows[index]) && windows[index]->edge == DockAtTop && !systemSettings.dockHides) return windows[index]->depth;
-    return 0;
+    int top = 0;
+    for (int index = 0; index < windowCount; index++) if (isPanel(windows[index]) && windows[index]->edge == DockAtTop && !systemSettings.dockHides && windows[index]->depth > top) top = windows[index]->depth;
+    return top;
 }
 static int topOn(Rectangle screen) { return screen.x == screens[mainScreen].x ? windowsTop() : 0; }       // the dock is only on one
 static int topFor(const DeskWindow *window) { return layerOf(window) == 0 ? windowsTop() : 0; }
@@ -1331,9 +1332,9 @@ static int isSolidAt(const DeskWindow *window, int x, int y) {
     if (!isPanel(window)) return 1;
     int fromEdge = window->edge == DockAtBottom ? down : window->edge == DockAtRight ? right : window->edge == DockAtTop ? window->height + 1 - down : window->width + 1 - right;
     uint32_t alpha = bigEndian(((const uint32_t *)window->contents.memory)[((y - window->y) * scale * window->width + x - window->x) * scale]) >> 24;
-    // A dock that hides comes back from the screen's edge, and stays while the pointer is just under it.
-    if (systemSettings.dockHides && fromEdge <= 10) return alpha || fromEdge <= 2;
     if (!isEmpty(intersection(window->kept, (Rectangle){ x - window->x, y - window->y, 1, 1 }))) return 1;
+    // A dock that hides comes back from the screen's edge, all of it unless it said which part, and stays while the pointer is just under it.
+    if (systemSettings.dockHides && fromEdge <= 10) return alpha || (fromEdge <= 2 && isEmpty(window->kept));
     return alpha >= WINDOW_SOLID;
 }
 

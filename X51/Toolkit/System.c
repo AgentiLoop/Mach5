@@ -1,5 +1,6 @@
 // Settings of the whole system, and the backdrops one of them chooses between.
 #include <fcntl.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,8 +28,10 @@ void loadSystemSettings(void) {
     systemSettings.dockOrder = settingNumber("dockOrder", settingNumber("dockIsByName", DockByUse, DockByUse, DockByName), DockByUse, DockByYou); // the older name knew two
     systemSettings.dockIconSize = settingNumber("dockIconSize", DOCK_USUAL_ICON, DOCK_SMALLEST_ICON, DOCK_LARGEST_ICON);
     systemSettings.dockHides = settingNumber("dockHides", 0, 0, 1);
-    systemSettings.dockEdge = settingNumber("dockEdge", DockAtBottom, DockAtBottom, DockAtTop);
+    systemSettings.dockEdge = settingNumber("dockEdge", DockAtRight, DockAtBottom, DockAtTop);
     systemSettings.dockOpacity = settingNumber("dockOpacity", 100, 0, 100);
+    systemSettings.fileDockEdge = settingNumber("fileDockEdge", DockAtBottom, DockAtBottom, DockAtTop);
+    systemSettings.fileDockLength = settingNumber("fileDockLength", 0, 0, WINDOW_LARGEST);
     systemSettings.displays = settingNumber("displays", DisplaysSecondAtRight, DisplaysMirrored, DisplaysSecondAtLeft);
     systemSettings.mainDisplay = settingNumber("mainDisplay", 0, 0, 1);
     systemSettings.brightness = settingNumber("brightness", -1, 0, 100);
@@ -94,4 +97,50 @@ void drawBackdrop(const Surface *surface, int backdrop) {
     gradient->sourceY = (int16_t)height;
     gradient->sourceWidth = (int16_t)(width * 5 / 8);
     gradient->opacity = 54;
+}
+
+// MARK: - What both docks are drawn with
+
+// The shelf is two colors, one over the other. At a lower opacity both together have to be as much clearer.
+static uint32_t faded(uint32_t color, double portion) {
+    uint32_t result = 0;
+    for (int shift = 0; shift < 32; shift += 8) result |= (uint32_t)((color >> shift & 255) * portion + 0.5) << shift;
+    return result;
+}
+
+// Makes the place of the shelf empty, round corners and all: a clear one would show its own shadow.
+static void clearUnder(const Surface *surface, Rectangle frame, int corner) {
+    fill(surface, frame.x, frame.y + corner, frame.width, frame.height - 2 * corner, 0);
+    for (int row = 0; row < corner; row++) {
+        int inset = (int)(corner - sqrt((double)corner * corner - (corner - row - 0.5) * (corner - row - 0.5)) + 0.5);
+        fill(surface, frame.x + inset, frame.y + row, frame.width - 2 * inset, 1, 0);
+        fill(surface, frame.x + inset, frame.y + frame.height - 1 - row, frame.width - 2 * inset, 1, 0);
+    }
+}
+
+void drawDockShelf(const Surface *surface, Rectangle frame, Rectangle around, int corner) {
+    const double opacity = systemSettings.dockOpacity / 100.0, upper = 0xB4 / 255.0;
+    struct X51DrawCommand *shadow = addCommand(X51DrawShadow, surface, around.x, around.y, around.width, around.height);
+    shadow->firstColor = 0xFF000000;
+    shadow->opacity = (uint32_t)(100 * opacity);    // under WINDOW_SOLID: the pointer goes through it
+    shadow->cornerRadius = 40;
+    if (opacity < 1) clearUnder(surface, frame, corner);
+    fill(surface, frame.x, frame.y, frame.width, frame.height, faded(0xE0101722, opacity * (1 - upper) / (1 - upper * opacity)))->cornerRadius = (uint32_t)corner;
+    drawGradient(surface, frame.x + 1, frame.y + 1, frame.width - 2, frame.height - 2, faded(0xB44A5A74, opacity), faded(0xB4182230, opacity))->cornerRadius = (uint32_t)corner - 1;
+}
+
+int dockMenuWidth(const char *const *titles, int count) {
+    int width = 0;
+    for (int row = 0; row < count; row++) if (textWidth(&smallFont, titles[row]) + 32 > width) width = textWidth(&smallFont, titles[row]) + 32;
+    return width;
+}
+
+void drawDockMenu(const Surface *surface, Rectangle frame, const char *const *titles, int count, int litRow) {
+    fill(surface, frame.x - 1, frame.y - 1, frame.width + 2, frame.height + 2, COLOR_EDGE)->cornerRadius = 8;
+    drawGradient(surface, frame.x, frame.y, frame.width, frame.height, 0xFF34425A, 0xFF2B374B)->cornerRadius = 7;
+    for (int row = 0; row < count; row++) {
+        int top = frame.y + row * DOCK_MENU_ROW;
+        if (row == litRow) drawGradient(surface, frame.x, top, frame.width, DOCK_MENU_ROW, 0xFF5590D0, 0xFF32639C)->cornerRadius = 7;
+        drawText(&smallFont, surface, frame.x + 16, top + (DOCK_MENU_ROW - smallFont.cellHeight) / 2, titles[row], row == litRow ? 0xFFFFFFFF : COLOR_INK);
+    }
 }

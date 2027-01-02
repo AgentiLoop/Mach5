@@ -107,12 +107,12 @@ final class FilesTests: DesktopTestCase {
         try click((question.right - 18 - 220 + 50 + 10, question.y + 32 + 87), computer) // Keep Both
         XCTAssertEqual(try contents("/Home/Box/two", computer) + contents("'/Home/Box/two 2'", computer), "[old][new]")
 
-        // A folder window, and something out of it into the basket at the bottom right.
+        // A folder window, and something out of it into the basket at the end of the dock for files.
         try doubleClick(icon(box), computer)
         let folder = try window("Box", computer)
-        try drag(icon(1, in: folder), icon((1072, 684)), computer)
+        try drag(icon(1, in: folder), Self.basket, computer)
         XCTAssertEqual(try contents("/Home/.Basket/two", computer), "[old]")
-        try doubleClick(icon((1072, 684)), computer)
+        try click(Self.basket, computer)
         let basket = try window("Basket", computer)
         try click(icon(0, in: basket), computer)
         let main = try menu("Files", computer)
@@ -122,7 +122,7 @@ final class FilesTests: DesktopTestCase {
 
         // Emptying asks first.
         try click(folder.handle, computer)
-        try drag(icon(1, in: folder), icon((1072, 684)), computer)
+        try drag(icon(1, in: folder), Self.basket, computer)
         try click(item(1, of: main), computer)
         try click(item(8, of: try menu("File", computer)), computer)
         question = try window("Files", computer)
@@ -131,6 +131,161 @@ final class FilesTests: DesktopTestCase {
         XCTAssertFalse(try output(of: "ls /Home/.Basket", computer).contains("two"))
         XCTAssertEqual(try contents("/Home/Box/one", computer), "[one]")
         XCTAssertTrue(try output(of: "verify", computer).contains("0 damaged blocks, 0 wrong name counts, 0 bad"))
+    }
+
+    /// Where number `index` of the dock for files is when it is at the bottom, where it is at first; the basket is the last of `count`.
+    private func docked(_ index: Int, of count: Int) -> (x: Int, y: Int) { (1280 - 4 - 52 - (count - 1 - index) * 104, 800 - 52) }
+    private func dockedPaths(_ computer: Mach5Computer) throws -> [String] {
+        try output(of: "attr /Home/.desktop/FileDock", computer).split(separator: "\n").filter { $0.contains(": /") }.map { String($0.split(separator: " ", maxSplits: 1)[1]) }
+    }
+    private func isOnDesktop(_ place: (x: Int, y: Int), _ computer: Mach5Computer) -> Bool {
+        let icon = part(picture(computer), x: place.x + 76, y: place.y + 12, width: 40, height: 40)
+        return Set(stride(from: 0, to: icon.count, by: 4).map { Array(icon[$0..<$0 + 4]) }).count > 60
+    }
+
+    func testTheDocksAreAtTheTopRightAndTheBottomRight() throws {
+        let computer = try startedComputer(docks: nil)
+        XCTAssertEqual(try dockedPaths(computer), [])
+        computer.input.movePointer(x: 640, y: 20)
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        // Files is the first, at the top of the right edge; the basket is in the corner under the last of the programs.
+        let programs = DockPlace(edge: 2, files: 0)
+        XCTAssertEqual(programs.start, 8)
+        XCTAssertLessThanOrEqual(programs.start + programs.length, 800 - 104)
+        try click(programs.icon(0), computer)
+        XCTAssertEqual(try title(inFront: computer), "Home")
+        try click(docked(0, of: 1), computer)
+        XCTAssertEqual(try title(inFront: computer), "Basket")
+        // Once more, and the window there is comes forward.
+        try click(window("Terminal", computer).handle, computer)
+        try click(docked(0, of: 1), computer)
+        XCTAssertEqual(try title(inFront: computer), "Basket")
+        XCTAssertEqual(try windows(computer).filter { $0.title == "Basket" }.count, 1)
+        // Beside the shelf the pointer goes through.
+        try click((900, 790), computer)
+        XCTAssertNotEqual(try title(inFront: computer), "Basket")
+        XCTAssertFalse(try windows(computer).contains { $0.isFocused }, "the desktop has the keys now")
+    }
+
+    func testFilesAndFoldersStandInTheDock() throws {
+        let computer = try clearedComputer("mkdir Box Tools; chmod 777 Box Tools; echo one > one; echo two > two; echo three > three; chmod 666 one two three; mkdir -p /Temporary/Far; chmod 777 /Temporary/Far", docks: nil)
+        let box = try place(of: "Box", computer), tools = try place(of: "Tools", computer)
+        XCTAssertTrue(isOnDesktop(box, computer))
+        // Something put into the dock is no longer on the desktop, and has not been moved.
+        try drag(icon(box), (docked(0, of: 1).x - 48, 748), computer)
+        XCTAssertEqual(try dockedPaths(computer), ["/Home/Box"])
+        XCTAssertFalse(isOnDesktop(box, computer))
+        XCTAssertTrue(try output(of: "ls /Home", computer).contains("Box"))
+        try drag(icon(tools), (docked(1, of: 2).x - 48, 748), computer)
+        XCTAssertEqual(try dockedPaths(computer), ["/Home/Box", "/Home/Tools"])
+        // Into the folder in the middle of its place, and into the basket.
+        try drag(icon(try place(of: "one", computer)), docked(0, of: 3), computer)
+        XCTAssertEqual(try contents("/Home/Box/one", computer), "[one]")
+        try drag(icon(try place(of: "two", computer)), docked(2, of: 3), computer)
+        XCTAssertEqual(try contents("/Home/.Basket/two", computer), "[two]")
+        // A file between them; then it goes to the left end.
+        try drag(icon(try place(of: "three", computer)), (docked(1, of: 3).x - 48, 748), computer)
+        XCTAssertEqual(try dockedPaths(computer), ["/Home/Box", "/Home/three", "/Home/Tools"])
+        try drag(docked(1, of: 4), (docked(0, of: 4).x - 48, 748), computer)
+        XCTAssertEqual(try dockedPaths(computer), ["/Home/three", "/Home/Box", "/Home/Tools"])
+        // One click opens, and what was renamed is still there.
+        _ = try output(of: "mv /Home/Box /Home/Chest", computer)
+        try computer.run(Mach5Computer.coreFrequency * 3 / 2)
+        XCTAssertEqual(try dockedPaths(computer), ["/Home/three", "/Home/Chest", "/Home/Tools"])
+        try click(docked(1, of: 4), computer)
+        let chest = try window("Chest", computer)
+        // What is dragged to the desktop is there again, where it was let go.
+        try click((chest.x + 18, chest.y + 16), computer)
+        try drag(docked(1, of: 4), icon((500, 300)), computer)
+        XCTAssertEqual(try dockedPaths(computer), ["/Home/three", "/Home/Tools"])
+        let back = try place(of: "Chest", computer)
+        XCTAssertEqual([back.x, back.y], [500, 290], "the pointer has the middle of its icon")
+        XCTAssertTrue(isOnDesktop(back, computer))
+        // The other button: the second row takes it out, and it goes back to its old place.
+        try computer.dragPointer(from: docked(1, of: 3), to: docked(1, of: 3), button: 1)
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        try click((docked(1, of: 3).x, 800 - 104 - 8 - 14), computer)
+        XCTAssertEqual(try dockedPaths(computer), ["/Home/three"])
+        XCTAssertTrue(isOnDesktop(tools, computer))
+        // A folder from elsewhere: dragged out of the dock it stays where it is.
+        _ = try output(of: "attr /Home/.desktop/FileDock 2 /Temporary/Far; attr /Home/.desktop/FileDock count 2; sync", computer)
+        let count = computer.restartCount
+        computer.console.type("shutdown -r\n")
+        for _ in 0..<300 where computer.restartCount == count { try computer.run(Mach5Computer.coreFrequency / 100) }
+        try computer.run(Mach5Computer.coreFrequency * 3)
+        XCTAssertEqual(try dockedPaths(computer), ["/Home/three", "/Temporary/Far"])
+        try drag(docked(1, of: 3), (800, 300), computer)
+        XCTAssertEqual(try dockedPaths(computer), ["/Home/three"])
+        XCTAssertTrue(try output(of: "ls /Temporary", computer).contains("Far"))
+        XCTAssertFalse(try output(of: "ls /Home", computer).contains("Far"))
+        // What is gone is gone from the dock as well.
+        _ = try output(of: "rm /Home/three", computer)
+        try computer.run(Mach5Computer.coreFrequency * 3 / 2)
+        XCTAssertEqual(try dockedPaths(computer), [])
+    }
+
+    /// Before there was the dock the basket stood on the desktop; what was linked to it there comes into the dock.
+    func testWhatWasLinkedToTheBasketComesIntoTheDock() throws {
+        let computer = try startedComputer(docks: nil)
+        _ = try output(of: "cd /Home; mkdir A B C; chmod 777 A B C; attr C position '880 684'; attr B position '688 684'; attr A position '200 600'; rm .desktop/FileDock; sync", computer)
+        computer.console.type("shutdown -r\n")
+        for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
+        try computer.run(Mach5Computer.coreFrequency * 3)
+        XCTAssertEqual(try dockedPaths(computer), ["/Home/B", "/Home/C"])
+    }
+
+    func testSettingsMovesTheDockForFiles() throws {
+        let computer = try clearedComputer(docks: nil)
+        try click(DockPlace(edge: 2, files: 0).icon(0), computer)      // so that there is a program in front
+        _ = try output(of: "attr /Home/.desktop/System dockOrder 1", computer)
+        try click(DockPlace(edge: 2, files: 0).icon(9), computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        let settings = try window("Settings", computer)
+        try showPage(.windows, of: settings, computer)
+        for (edge, basket) in [(1, (x: 52, y: 744)), (3, (x: 1224, y: 52)), (2, (x: 1228, y: 744)), (0, (x: 1224, y: 748))] {
+            try click(settings.handle, computer)
+            let now = try window("Settings", computer)
+            try click((now.x + 190 + edge * 98 + 46, now.y + 32 + 332), computer)
+            try computer.run(Mach5Computer.coreFrequency * 3 / 2)
+            XCTAssertTrue(try output(of: "attr /Home/.desktop/System fileDockEdge", computer).contains("\(edge)"))
+            try click(basket, computer)
+            XCTAssertEqual(try title(inFront: computer), "Basket", "edge \(edge)")
+        }
+    }
+
+    /// It stands at every edge, also at the one the programs have, hides with them, and each leaves the other's part free.
+    func testTheDockForFilesStandsAtAnyEdge() throws {
+        let computer = try startedComputer(docks: nil)
+        func restart(_ programs: Int, _ files: Int, hides: Int = 0) throws {
+            let count = computer.restartCount
+            _ = try output(of: "attr /Home/.desktop/System dockEdge \(programs); attr /Home/.desktop/System fileDockEdge \(files); attr /Home/.desktop/System dockHides \(hides); attr /Home/.desktop/System dockOrder 1; attr /Home/.desktop/System remembersDesktop 0", computer)
+            computer.console.type("sync; shutdown -r\n")
+            for _ in 0..<300 where computer.restartCount == count { try computer.run(Mach5Computer.coreFrequency / 100) }
+            try computer.run(Mach5Computer.coreFrequency * 3)
+        }
+        let baskets = [(1228 - 4, 748), (52, 744), (1228, 744), (1224, 52)]
+        for programs in 0..<4 { for files in 0..<4 {
+            try restart(programs, files)
+            try click(baskets[files], computer)
+            XCTAssertEqual(try title(inFront: computer), "Basket", "programs at \(programs), files at \(files)")
+            if programs == files || (programs, files) == (0, 2) || (programs, files) == (2, 0) {
+                try click(DockPlace(edge: programs, files: files).icon(3), computer)
+                XCTAssertEqual(try title(inFront: computer), "Clock", "programs at \(programs), files at \(files)")
+            }
+        } }
+        // Both under the lower edge: each comes from its own part of that.
+        try restart(0, 0, hides: 1)
+        func colors() -> Int { let tile = part(picture(computer), x: 1200, y: 700, width: 50, height: 60); return Set(stride(from: 0, to: tile.count, by: 4).map { Array(tile[$0..<$0 + 4]) }).count }
+        func basketIsShown() -> Bool { colors() > 300 }
+        func point(_ x: Int, _ y: Int) throws { computer.input.movePointer(x: x, y: y); try computer.run(Mach5Computer.coreFrequency * 3 / 2) }
+        try point(640, 300)
+        XCTAssertFalse(basketIsShown())
+        try point(640, 799)
+        XCTAssertFalse(basketIsShown())
+        try point(1270, 799)
+        XCTAssertTrue(basketIsShown())
+        try point(640, 300)
+        XCTAssertFalse(basketIsShown())
     }
 
     func testAFolderCanBeSeenAsItWasAndAFileBroughtBack() throws {
@@ -168,16 +323,16 @@ final class FilesTests: DesktopTestCase {
     /// The names under icons in three sizes; a basket from before keeps what is in it; a file may be called Basket.
     func testNamesUnderIconsHaveThreeSizesAndTheBasketItsNewName() throws {
         let computer = try startedComputer()
-        _ = try output(of: "cd /Home; mkdir .Wastebasket; echo old > .Wastebasket/kept; rm -r .Basket; echo mine > Basket; chmod 777 .Wastebasket; chmod 666 Basket; sync", computer)
+        _ = try output(of: "cd /Home; mkdir .Wastebasket; echo old > .Wastebasket/kept; rm -r .Basket; echo mine > Basket; chmod 777 .Wastebasket; chmod 666 Basket; attr Basket position '300 600'; sync", computer)
         computer.console.type("shutdown -r\n")
         for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
         try computer.run(Mach5Computer.coreFrequency * 3)
         XCTAssertEqual(try contents("/Home/.Basket/kept", computer), "[old]")
         XCTAssertFalse(try output(of: "ls -a /Home", computer).contains("Wastebasket"))
 
-        /// Light pixels of the basket's name, in its corner beside the dock, and how many rows have any.
+        /// Light pixels of the file's name, under the windows, and how many rows have any.
         func name() -> (pixels: Int, rows: Int) {
-            let corner = part(picture(computer), x: 1280 - 208 + 62, y: 800 - 116 + 60, width: 68, height: 40)
+            let corner = part(picture(computer), x: 300 + 62, y: 600 + 60, width: 68, height: 40)
             let rows = (0..<40).map { row in (0..<68).filter { corner[(row * 68 + $0) * 4 + 1] > 190 }.count }
             return (rows.reduce(0, +), rows.filter { $0 > 0 }.count)
         }
@@ -196,9 +351,9 @@ final class FilesTests: DesktopTestCase {
         XCTAssertGreaterThan(rows[2], rows[0])
         XCTAssertLessThan(rows[2], 19, "the name takes two lines")
         XCTAssertTrue(try output(of: "attr /Home/.desktop/System", computer).contains("iconTextSize: 2"))
-        // The file of that name is there beside it: the second with a b.
+        // And it is no more than a file.
         try click((1200, 500), computer)
-        try computer.typeOnKeyboard("bb")
+        try computer.typeOnKeyboard("b")
         try press(0x08, command: true, computer) // e
         try computer.typeOnKeyboard("2\n")
         try computer.run(Mach5Computer.coreFrequency / 2)

@@ -26,10 +26,13 @@ class DesktopTestCase: XCTestCase {
 
     override func tearDown() { if let disk { try? FileManager.default.removeItem(at: disk) } }
 
-    func startedComputer(ramSize: Int? = nil, videoMemorySize: Int? = nil, build: URL = buildFolder, _ prepare: (Mach5Computer) -> Void = { _ in }) throws -> Mach5Computer {
+    /// The docks are where `docks` says, unless the volume has settings already: nil leaves them where they are at first, the one for
+    /// programs at the right and the one for files at the bottom. Edges are 0 to 3: bottom, left, right, top.
+    func startedComputer(ramSize: Int? = nil, videoMemorySize: Int? = nil, build: URL = buildFolder, docks: (programs: Int, files: Int)? = (0, 2), _ prepare: (Mach5Computer) -> Void = { _ in }) throws -> Mach5Computer {
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent("Mach5-\(UUID().uuidString).img")
         try FileManager.default.copyItem(at: build.appendingPathComponent("X51.img"), to: copy)
         disk = copy
+        if let docks { try placeDocks(docks, on: copy) }
         let computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: build.appendingPathComponent("BootROM.bin"))), ramSize: ramSize, videoMemorySize: videoMemorySize, processorCount: Self.processorCount)
         try computer.storage.attach(image: copy)
         computer.compilesBlocks = true
@@ -44,6 +47,16 @@ class DesktopTestCase: XCTestCase {
         }
         XCTAssertEqual(shown, first)
         return computer
+    }
+
+    private func placeDocks(_ docks: (programs: Int, files: Int), on disk: URL) throws {
+        let volume = try VolumeImage(mounting: FileVolumeMedium(url: disk)), home = try volume.node(at: "/Home"), user = try volume.information(of: home).owner
+        let folder = try (try? volume.lookup(".desktop", in: home)) ?? volume.create(".desktop", in: home, kind: VolumeImage.kindDirectory, permissions: 0o755, owner: user)
+        let settings = try (try? volume.lookup("System", in: folder)) ?? volume.create("System", in: folder, kind: VolumeImage.kindFile, permissions: 0o666, owner: user)
+        for (name, edge) in [("dockEdge", docks.programs), ("fileDockEdge", docks.files)] where try volume.attribute(name, of: settings) == nil {
+            try volume.setAttribute(name, of: settings, to: Array("\(edge)".utf8))
+        }
+        try volume.commit()
     }
 
     /// What a command prints on the serial console.
@@ -123,6 +136,32 @@ class DesktopTestCase: XCTestCase {
 
     func title(inFront computer: Mach5Computer) throws -> String? { try windows(computer).first(where: \.isFocused)?.title }
 
+    /// Where the dock is at each edge: along it, clear of the main menu's corner and of the dock for files, which is at the right, or at
+    /// the bottom if this one is at the right; and as large as there is room for.
+    struct DockPlace {
+        let edge: Int, size: Int, start: Int, length: Int, width: Int, height: Int
+        func scaled(_ length: Int) -> Int { (length * size + 28) / 56 }
+        init(edge: Int, files: Int = 2, filesLength: Int = 112, width: Int = 1280, height: Int = 800) {       // 0 to 3: bottom, left, right, top; 13 programs and the power switch
+            let whole = edge == 1 || edge == 2 ? height : width, first = 8 + (edge == 1 ? 184 : edge == 3 ? 136 : 0)
+            let isAround = (edge == 0 && files == 2) || (edge == 2 && files == 0), last = whole - 8 - (edge == files ? filesLength + 8 : isAround ? 104 : 0)
+            var size = 57, length = 0
+            repeat {
+                size -= 1
+                length = 2 * ((12 * size + 28) / 56) + 14 * ((72 * size + 28) / 56) + (14 * size + 28) / 56
+            } while length > last - first
+            self.edge = edge; self.size = size; self.length = length; self.width = width; self.height = height
+            start = max(first, min(edge == 1 || edge == 2 ? first : (whole - length) / 2, last - length))
+        }
+        func point(_ along: Int, _ depth: Int) -> (x: Int, y: Int) { edge == 0 ? (along, height - 1 - depth) : edge == 1 ? (depth, along) : edge == 2 ? (width - 1 - depth, along) : (along, depth) }
+        /// The middle of a program's icon, by its place from the first.
+        func icon(_ place: Int) -> (x: Int, y: Int) { point(start + scaled(12) + place * scaled(72) + scaled(72) / 2, scaled(84) - scaled(9) - size / 2) }
+        /// On the shelf before the first icon, where there is nothing else.
+        var bare: (x: Int, y: Int) { point(start + scaled(6), scaled(42)) }
+    }
+
+    /// The basket at the end of the dock for files, which the tests have at the right.
+    static let basket = (x: 1280 - 52, y: 800 - 4 - 52)
+
     /// The windows that places of the dock lead to, found by clicking each; their programs must
     /// be running, as four are from the start. Files answers with the folder Home.
     func dockOrder(_ places: [Int], _ computer: Mach5Computer) throws -> [String] {
@@ -133,8 +172,8 @@ class DesktopTestCase: XCTestCase {
     }
 
     /// A desktop with only its icons, after `command` has made some files.
-    func clearedComputer(_ command: String = "true") throws -> Mach5Computer {
-        let computer = try startedComputer()
+    func clearedComputer(_ command: String = "true", docks: (programs: Int, files: Int)? = (0, 2)) throws -> Mach5Computer {
+        let computer = try startedComputer(docks: docks)
         for title in ["Monitor", "Clock", "Terminal"] {
             let window = try window(title, computer)
             try click((window.x + 18, window.y + 16), computer)

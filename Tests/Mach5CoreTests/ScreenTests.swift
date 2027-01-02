@@ -627,27 +627,6 @@ final class ScreenTests: DesktopTestCase {
         }
     }
 
-    /// Where the dock is at each edge: along it, clear of the main menu's and the basket's corners, and as large as there is room for.
-    private struct DockPlace {
-        let edge: Int, size: Int, start: Int, length: Int
-        func scaled(_ length: Int) -> Int { (length * size + 28) / 56 }
-        init(edge: Int) {       // 0 to 3: bottom, left, right, top; 13 programs and the power switch
-            let whole = edge == 1 || edge == 2 ? 800 : 1280, first = 8 + (edge == 1 ? 184 : edge == 3 ? 136 : 0), last = whole - 8 - (edge == 2 ? 124 : 0)
-            var size = 57, length = 0
-            repeat {
-                size -= 1
-                length = 2 * ((12 * size + 28) / 56) + 14 * ((72 * size + 28) / 56) + (14 * size + 28) / 56
-            } while length > last - first
-            self.edge = edge; self.size = size; self.length = length
-            start = max(first, min((whole - length) / 2, last - length))
-        }
-        func point(_ along: Int, _ depth: Int) -> (x: Int, y: Int) { edge == 0 ? (along, 799 - depth) : edge == 1 ? (depth, along) : edge == 2 ? (1279 - depth, along) : (along, depth) }
-        /// The middle of a program's icon, by its place from the first.
-        func icon(_ place: Int) -> (x: Int, y: Int) { point(start + scaled(12) + place * scaled(72) + scaled(72) / 2, scaled(84) - scaled(9) - size / 2) }
-        /// On the shelf before the first icon, where there is nothing else.
-        var bare: (x: Int, y: Int) { point(start + scaled(6), scaled(42)) }
-    }
-
     func testTheDockStandsAtAnyEdge() throws {
         let computer = try startedComputer()
         computer.display.pointerIsSeparate = true
@@ -763,7 +742,7 @@ final class ScreenTests: DesktopTestCase {
         try computer.run(Mach5Computer.coreFrequency)
         func color(_ x: Int, _ y: Int) -> [Int] { part(picture(computer), x: x, y: y, width: 1, height: 1)[1...].map(Int.init) }
         func distance(_ one: [Int], _ other: [Int]) -> Int { zip(one, other).map { abs($0 - $1) }.reduce(0, +) }
-        let bare = place.bare, icon = place.icon(3), y = settings.y + 32 + 342
+        let bare = place.bare, icon = place.icon(3), y = settings.y + 32 + 366
         func slide(_ percent: Int) throws { try drag((settings.x + 190 + 120, y), (settings.x + 190 + percent * 240 / 100, y), computer); try computer.run(Mach5Computer.coreFrequency / 2) }
         let solid = color(bare.x, bare.y), clock = color(icon.x, icon.y), beside = color(place.start - 60, bare.y)
         try slide(0)
@@ -835,7 +814,7 @@ final class ScreenTests: DesktopTestCase {
     }
 
     func testTheDividerScalesTheDock() throws {
-        let computer = try startedComputer()
+        let computer = try startedComputer(docks: (0, 3))     // the dock for files takes none of the room there is
         // The divider is 7 points before the power switch's place: 36 before its middle.
         let divider = (x: Self.dockSlots[7].x - 43, y: Self.dockSlots[7].y)
         try drag(divider, (divider.x, divider.y - 8), computer)       // more than 11 and it would not fit the screen

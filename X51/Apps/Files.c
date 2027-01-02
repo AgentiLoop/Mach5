@@ -1,5 +1,6 @@
-// Files: the desktop, which is the user's home with its icons where they were put, and
-// windows that show folders as they are now or as they were in any of the volume's layers.
+// Files: the desktop, which is the user's home with its icons where they were put, the dock for
+// files and folders with the basket at its end, and windows that show folders as they are now or as
+// they were in any of the volume's layers.
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -28,6 +29,8 @@
 #define LINE_SPACING (nameFont->cellHeight - 1)
 #define SNAP_REACH 24
 #define ICONS_TOP 184           // on the desktop, clear of the main menu in its corner
+#define MAIN_MENU_RIGHT 144     // the dock for files leaves its corner free, as that for programs does
+#define MAIN_MENU_BOTTOM 192
 #define AUTOMATIC_GAP 8         // icons nobody has placed stand apart, so that they are not joined
 
 #define HEADER_HEIGHT 38
@@ -42,8 +45,6 @@
 #define APPEAR_MILLISECONDS 170
 #define DOUBLE_CLICK_MILLISECONDS 500
 
-#define BASKET_ENTRY "Basket/"  // its name among the entries, which no file can have
-
 static Font tinyFont, fineFont, middleFont;
 static const Font *nameFont = &smallFont;   // for the names of files
 static int tileWidth = 192;                 // of an icon with its name
@@ -53,7 +54,6 @@ typedef enum { SameAsNow, ChangedSince, GoneSince } Difference;
 typedef struct {
     char name[NAME_SIZE];
     uint32_t kind, node, size, modifiedTime, permissions;
-    int isBasket;               // the basket, which stands on the desktop
     int x, y;                   // its tile's corner, or its row's
     int width, height, lineCount;   // of the tile or row; how many lines the name has
     int labelWidth;             // of the widest of them, under an icon
@@ -193,7 +193,6 @@ static void directoryPath(const View *view, char result[PATH_SIZE]) {
 
 static void entryPath(const View *view, const Entry *entry, char result[PATH_SIZE]) {
     char directory[PATH_SIZE];
-    if (entry->isBasket) { strlcpy(result, basket, PATH_SIZE); return; }
     directoryPath(view, directory);
     joinPath(result, directory, entry->name);
 }
@@ -231,7 +230,6 @@ static const Surface *findIcon(const char *name) {
 }
 
 static const Surface *iconFor(const char *directory, const Entry *entry) {
-    if (entry->isBasket) return findIcon(basketIsFull ? "FullBasket" : "Basket");
     if (entry->kind == X51KindDirectory) return findIcon(strcmp(directory, LAYERS_PATH) == 0 || (strcmp(directory, "/") == 0 && (strcmp(entry->name, X51_LAYERS_DIRECTORY) == 0 || strcmp(entry->name, X51_VERSIONS_DIRECTORY) == 0)) ? "Layer" : "Folder");
     if (strcmp(directory, "/Apps") == 0) return findIcon(entry->name);
     return findIcon(entry->kind == X51KindFile && entry->permissions & 0111 ? "Program" : "Document");
@@ -268,8 +266,6 @@ static void lineOfName(const char *name, const int *starts, int line, char text[
     snprintf(text, NAME_SIZE, "%.*s", length, name + starts[line]);
 }
 
-static const char *labelOf(const Entry *entry) { return entry->isBasket ? "Basket" : entry->name; }
-
 // The name as it is under an icon: with "..." for as much of its middle as is too long for the
 // lines there are. Where they begin, and how many there are, is as wrapName has it.
 static int wrapUnderIcon(const char *name, char shown[NAME_SIZE], int starts[LINE_LIMIT + 1]) {
@@ -291,7 +287,7 @@ static int tileHeight(const char *name) {
 static void measureTile(Entry *entry) {
     char shown[NAME_SIZE], text[NAME_SIZE];
     int starts[LINE_LIMIT + 1];
-    entry->lineCount = wrapUnderIcon(labelOf(entry), shown, starts);
+    entry->lineCount = wrapUnderIcon(entry->name, shown, starts);
     entry->labelWidth = 0;
     for (int line = 0; line < entry->lineCount; line++) {
         lineOfName(shown, starts, line, text);
@@ -299,13 +295,13 @@ static void measureTile(Entry *entry) {
         if (width > entry->labelWidth) entry->labelWidth = width;
     }
     entry->width = tileWidth;
-    entry->height = tileHeight(labelOf(entry));
+    entry->height = tileHeight(entry->name);
 }
 
 static int tileContentOffset(const Entry *entry) {
     char shown[NAME_SIZE];
-    int starts[LINE_LIMIT + 1], count = wrapUnderIcon(labelOf(entry), shown, starts);
-    return (tileHeight(labelOf(entry)) - (LABEL_TOP - ICON_TOP + count * LINE_SPACING)) / 2 - ICON_TOP;
+    int starts[LINE_LIMIT + 1], count = wrapUnderIcon(entry->name, shown, starts);
+    return (tileHeight(entry->name) - (LABEL_TOP - ICON_TOP + count * LINE_SPACING)) / 2 - ICON_TOP;
 }
 
 // MARK: - The desktop's places
@@ -381,14 +377,13 @@ static int areLinked(const Entry *a, const Entry *b) { return areJoined(a, b) &&
 
 static void saveCuts(const Entry *entry) {
     char text[2] = { (char)('0' + entry->cuts), 0 }, path[PATH_SIZE];
-    if (entry->isBasket) { if (entry->cuts) saveSetting("Files", "basketUnlinked", text); else forgetSetting("Files", "basketUnlinked"); return; }
     joinPath(path, home, entry->name);
     if (entry->cuts) x51SetAttribute(path, "unlinked", text, 1); else x51RemoveAttribute(path, "unlinked");
 }
 static int loadCuts(const Entry *entry) {
     char text[2] = "", path[PATH_SIZE];
-    if (entry->isBasket) loadSetting("Files", "basketUnlinked", text, sizeof text);
-    else { joinPath(path, home, entry->name); if (x51GetAttribute(path, "unlinked", text, 1) != 1) return 0; }
+    joinPath(path, home, entry->name);
+    if (x51GetAttribute(path, "unlinked", text, 1) != 1) return 0;
     return text[0] >= '0' && text[0] <= '3' ? text[0] - '0' : 0;
 }
 static void setLinked(Entry *a, Entry *b, int linked) {
@@ -399,19 +394,9 @@ static void setLinked(Entry *a, Entry *b, int linked) {
     saveCuts(later);
 }
 
-static Place basketCorner(void) {
-    int height = systemSettings.iconNameWidth == 3 ? tileWidth : TILE_HEIGHT;
-    return (Place){ areaWidth() - 16, areaHeight(height) - 16, height };
-}
-
 static void savePlace(const Entry *entry) {
     char text[32], path[PATH_SIZE];
     snprintf(text, sizeof text, "%d %d", entry->x, entry->y);
-    if (entry->isBasket) {
-        Place corner = basketCorner();
-        if (entry->x == corner.x && entry->y == corner.y) forgetSetting("Files", "wastebasket"); else saveSetting("Files", "wastebasket", text);
-        return;
-    }
     joinPath(path, home, entry->name);
     x51SetAttribute(path, "position", text, strlen(text)); // a file that may not be changed is placed anew each time
 }
@@ -419,13 +404,9 @@ static void savePlace(const Entry *entry) {
 // The place an icon was given, which may lie outside a screen that is smaller now.
 static int loadPlace(const Entry *entry, Place *place) {
     char text[32] = "", path[PATH_SIZE], *end;
-    int length;
-    if (entry->isBasket) length = loadSetting("Files", "wastebasket", text, sizeof text);
-    else {
-        joinPath(path, home, entry->name);
-        length = x51GetAttribute(path, "position", text, sizeof text - 1);
-        text[length < 0 ? 0 : limited(length, 0, sizeof text - 1)] = 0;
-    }
+    joinPath(path, home, entry->name);
+    int length = x51GetAttribute(path, "position", text, sizeof text - 1);
+    text[length < 0 ? 0 : limited(length, 0, sizeof text - 1)] = 0;
     if (length <= 0) return 0;
     place->x = (int)strtol(text, &end, 10);
     place->y = (int)strtol(end, NULL, 10);
@@ -445,13 +426,9 @@ static void placeEntry(Entry *entry, int keeps) {
         if (keeps && isInArea(place) && (found.x != place.x || found.y != place.y)) savePlace(entry);
         return;
     }
-    if (entry->isBasket) { // in the corner, until it is put elsewhere
-        Place corner = nearestFree(basketCorner(), entry, NULL, 0);
-        entry->x = corner.x;
-        entry->y = corner.y;
-        return;
-    }
-    int left = systemSettings.dockEdge == DockAtLeft ? 20 + systemSettings.dockIconSize * 3 / 2 : 20;     // clear of the dock
+    int left = 20;      // clear of the docks
+    if (systemSettings.dockEdge == DockAtLeft) left = 20 + systemSettings.dockIconSize * 3 / 2;
+    if (systemSettings.fileDockEdge == DockAtLeft) left = 20 + FILE_DOCK_DEPTH(systemSettings.dockIconSize);
     entry->x = left;
     entry->y = ICONS_TOP;
     for (int x = left, isPlaced = 0; x <= areaWidth() && !isPlaced; x += tileWidth + AUTOMATIC_GAP) {
@@ -481,6 +458,9 @@ static void placeAgain(Window *window) {
 }
 
 // MARK: - Reading folders
+
+static int dockedAt(const char *path);
+static void refreshDocked(void);
 
 static const char *kindOf(const Entry *entry) {
     if (entry->kind == X51KindDirectory) return "Folder";
@@ -542,7 +522,7 @@ static int stackRows(Entry *entries, int count, int left, int width, int nameWid
     int top = 4, starts[LINE_LIMIT + 1];
     for (int index = 0; index < count; index++) {
         Entry *entry = &entries[index];
-        entry->lineCount = wrapName(labelOf(entry), nameWidth, starts);
+        entry->lineCount = wrapName(entry->name, nameWidth, starts);
         entry->x = left;
         entry->y = top;
         entry->width = width;
@@ -556,7 +536,7 @@ static int stackRows(Entry *entries, int count, int left, int width, int nameWid
 // As wide as its longest name, if that leaves room for the others.
 static int columnWidth(const View *view, const Entry *entries, int count) {
     int widest = 0;
-    for (int index = 0; index < count; index++) { int width = textWidth(nameFont, labelOf(&entries[index])); if (width > widest) widest = width; }
+    for (int index = 0; index < count; index++) { int width = textWidth(nameFont, entries[index].name); if (width > widest) widest = width; }
     return limited(ROW_NAME + widest + ROW_END, 130, view->window->width * 6 / 10);
 }
 
@@ -690,18 +670,13 @@ static void scan(View *view) {
     DIR *opened = opendir(directory);
     struct dirent *listed;
     view->isMissing = !opened;
-    for (int isBasketNext = view->isDesktop;;) {
-        Entry entry = { 0 };
-        if (isBasketNext) {
-            isBasketNext = 0;
-            entry.isBasket = 1;
-            entry.kind = X51KindDirectory;
-            strlcpy(entry.name, BASKET_ENTRY, sizeof entry.name);
-        } else {
-            if (!opened || !(listed = readdir(opened))) break;
-            if (listed->d_name[0] == '.') continue;
-            if (!readEntry(directory, listed->d_name, &entry)) continue;
-        }
+    while (opened && (listed = readdir(opened))) {
+        Entry entry;
+        char path[PATH_SIZE];
+        if (listed->d_name[0] == '.') continue;
+        joinPath(path, directory, listed->d_name);
+        if (view->isDesktop && dockedAt(path) >= 0) continue;      // it stands there instead
+        if (!readEntry(directory, listed->d_name, &entry)) continue;
         if (view->isDesktop) measureTile(&entry);
         const Entry *before = findEntry(view, entry.name);
         for (int index = 0; index < view->count && !before && entry.node; index++) if (view->entries[index].node == entry.node) before = &view->entries[index]; // renamed
@@ -770,6 +745,7 @@ static void rescanAll(void) {
     int layersBefore = layerCount;
     readLayers();
     readBasket();
+    refreshDocked();
     for (View *view = allViews; view; view = view->next) {
         scan(view);
         if (layersBefore != layerCount) redrawWindow(view->window);
@@ -829,7 +805,7 @@ static int discard(const char *path) {
 }
 
 static void settleAt(const char *path, Place place) { // on the desktop
-    Entry *entry = strcmp(path, basket) == 0 ? findEntry(desktop, BASKET_ENTRY) : findEntry(desktop, nameIn(path));
+    Entry *entry = findEntry(desktop, nameIn(path));
     if (entry) {
         entry->x = place.x;
         entry->y = place.y;
@@ -847,7 +823,7 @@ static int transferOne(const TransferItem *item, int choice) {
     const char *path = item->path, *target = transfer.target;
     directoryOf(path, directory);
     int isSamePlace = strcmp(directory, target) == 0, status = 0, positionLength = -1;
-    if (strcmp(path, basket) == 0 || (isSamePlace && !transfer.copies)) {
+    if (isSamePlace && !transfer.copies) {
         if (item->hasPlace) settleAt(path, item->place);
         return 0;
     }
@@ -882,7 +858,7 @@ static int transferOne(const TransferItem *item, int choice) {
 // Whether it is one of those that are moved: by its name, or by the place it was given.
 static int isTransferred(const Entry *entry) {
     char path[PATH_SIZE];
-    if (entry->isBasket) strlcpy(path, basket, sizeof path); else joinPath(path, home, entry->name);
+    joinPath(path, home, entry->name);
     for (int index = 0; index < transfer.count; index++) {
         const TransferItem *item = &transfer.items[index];
         if (strcmp(item->path, path) == 0 || (item->hasPlace && item->place.x == entry->x && item->place.y == entry->y)) return 1;
@@ -1001,7 +977,7 @@ static void drawTile(const Surface *surface, const View *view, const Entry *entr
     }
     if (isRenamed(view, entry)) { drawTypedName(surface, view, (Rectangle){ left + 2, top + LABEL_TOP - 1, tileWidth - 4, LINE_SPACING + 4 }); return; }
     char shown[NAME_SIZE], text[NAME_SIZE];
-    int starts[LINE_LIMIT + 1], count = wrapUnderIcon(labelOf(entry), shown, starts);
+    int starts[LINE_LIMIT + 1], count = wrapUnderIcon(entry->name, shown, starts);
     for (int line = 0; line < count; line++) {
         lineOfName(shown, starts, line, text);
         int width = textWidth(nameFont, text), x = centerX - width / 2, y = top + LABEL_TOP + line * LINE_SPACING;
@@ -1030,9 +1006,9 @@ static void drawRow(const Surface *surface, const View *view, const Entry *entry
         drawTypedName(surface, view, (Rectangle){ left + ROW_NAME - 5, textTop - 1, columns.nameEnd - left - ROW_NAME + 5, LINE_SPACING + 4 });
     } else {
         char text[NAME_SIZE];
-        int starts[LINE_LIMIT + 1], count = wrapName(labelOf(entry), columns.nameEnd - left - ROW_NAME, starts);
+        int starts[LINE_LIMIT + 1], count = wrapName(entry->name, columns.nameEnd - left - ROW_NAME, starts);
         for (int line = 0; line < count; line++) {
-            lineOfName(labelOf(entry), starts, line, text);
+            lineOfName(entry->name, starts, line, text);
             drawText(nameFont, surface, left + ROW_NAME, textTop + line * LINE_SPACING - 1, text, ink);
         }
     }
@@ -1395,6 +1371,19 @@ static void pressListHead(View *view, int x) {
     for (View *other = allViews; other; other = other->next) if (other->shape == ShowList) scan(other);
 }
 
+static void openWhatIsNoFolder(const char *path, uint32_t kind) {
+    char directory[PATH_SIZE];
+    directoryOf(path, directory);
+    if (strcmp(directory, "/Apps") == 0) {
+        int status = launchProgram(path);
+        if (status < 0) showFailure(path, status);
+    } else if (kind == X51KindFile && isArchive(path) && !isWithin(directory, LAYERS_PATH)) {
+        expandArchive(path);
+    } else {
+        openFile(path);
+    }
+}
+
 static void openEntry(View *view, const Entry *entry) {
     char path[PATH_SIZE], directory[PATH_SIZE];
     entryPath(view, entry, path);
@@ -1406,14 +1395,7 @@ static void openEntry(View *view, const Entry *entry) {
         char inside[PATH_SIZE], layer[48];
         splitLayer(path, inside, layer);
         showInView(view, inside, layer);
-    } else if (strcmp(directory, "/Apps") == 0) {
-        int status = launchProgram(path);
-        if (status < 0) showFailure(path, status);
-    } else if (entry->kind == X51KindFile && isArchive(path) && !isWithin(directory, LAYERS_PATH)) {
-        expandArchive(path);
-    } else {
-        openFile(path);
-    }
+    } else openWhatIsNoFolder(path, entry->kind);
 }
 
 // MARK: - The pointer
@@ -1516,7 +1498,7 @@ static void pressInView(View *view, int x, int y) {
 // Where the icon of a selected entry is from the pointer that carries it. Rows become icons, a
 // few beside each other.
 static Place carriedPlace(const View *view, const Entry *entry, int number, Place pointer) {
-    int height = tileHeight(labelOf(entry));
+    int height = tileHeight(entry->name);
     if (view->shape == ShowIcons) return (Place){ entry->x - pointer.x, entry->y - pointer.y, height };
     const int columns = 4 * 96 / tileWidth;
     return (Place){ number % columns * tileWidth - tileWidth / 2, number / columns * (systemSettings.iconNameWidth == 3 ? tileWidth : TILE_HEIGHT) - tileContentOffset(entry) - ICON_TOP - ICON_SIZE / 2, height };
@@ -1626,6 +1608,9 @@ static void endCarry(Window *window) {
 
 // MARK: - Things carried over a folder
 
+static int isFromDock;          // what is carried now
+static void takeOutOfDock(int index);
+
 // Where what is carried would go: into the folder it is over, unless that is itself carried, which
 // is what is returned; otherwise into the one the window or the column shows.
 static const Entry *folderUnder(const View *view, int x, int y, const char *payload, char target[PATH_SIZE], int *column) {
@@ -1636,7 +1621,7 @@ static const Entry *folderUnder(const View *view, int x, int y, const char *payl
     if (*column < 0) { entry = entryAt(view, x, y); directoryPath(view, directory); } else strlcpy(directory, view->trails[*column].path, sizeof directory);
     strlcpy(target, directory, PATH_SIZE);
     if (!entry || entry->kind != X51KindDirectory) return NULL;
-    if (entry->isBasket) strlcpy(path, basket, sizeof path); else joinPath(path, directory, entry->name);
+    joinPath(path, directory, entry->name);
     while ((payload = nextCarried(payload, &ignoredX, &ignoredY, carried))) if (strcmp(carried, path) == 0) return NULL;
     strlcpy(target, path, PATH_SIZE);
     return entry;
@@ -1650,9 +1635,9 @@ static int findPlaces(int x, int y, const char *payload, Place *places) {
     for (int index = 0; index < desktop->count && index < 256; index++) wasCarried[index] = desktop->entries[index].isCarried;
     for (const char *rest = payload; (rest = nextCarried(rest, &offsetX, &offsetY, path));) {
         directoryOf(path, directory);
-        Entry *entry = strcmp(directory, home) == 0 ? findEntry(desktop, strcmp(path, basket) == 0 ? BASKET_ENTRY : nameIn(path)) : NULL;
+        Entry *entry = strcmp(directory, home) == 0 ? findEntry(desktop, nameIn(path)) : NULL;
         if (entry) entry->isCarried = 1;
-        if (count < GHOST_LIMIT) places[count++] = (Place){ x + offsetX, y + offsetY, tileHeight(strcmp(path, basket) == 0 ? "Basket" : nameIn(path)) };
+        if (count < GHOST_LIMIT) places[count++] = (Place){ x + offsetX, y + offsetY, tileHeight(nameIn(path)) };
     }
     snapPlaces(places, count);
     for (int index = 0; index < desktop->count && index < 256; index++) desktop->entries[index].isCarried = wasCarried[index];
@@ -1693,18 +1678,438 @@ static void takeDropped(Window *window, int x, int y, const char *payload) {
     if (nextCarried(payload, &offsetX, &offsetY, path)) copies = isInLayer(path);
     beginTransfer(target, copies);
     for (const char *rest = payload; (rest = nextCarried(rest, &offsetX, &offsetY, path)); index++) {
+        if (isFromDock && view->isDesktop && !folder) { // out of the dock: what is not of the desktop only leaves that
+            char directory[PATH_SIZE];
+            directoryOf(path, directory);
+            if (dockedAt(path) >= 0) takeOutOfDock(dockedAt(path));
+            if (strcmp(directory, home) != 0) continue;
+        }
         addToTransfer(path, index < placeCount ? &places[index] : NULL);
         // The icon glides on from where it was let go.
-        Entry *entry = placeCount && isWithin(path, home) ? findEntry(desktop, strcmp(path, basket) == 0 ? BASKET_ENTRY : nameIn(path)) : NULL;
+        Entry *entry = placeCount && isWithin(path, home) ? findEntry(desktop, nameIn(path)) : NULL;
         if (entry) { entry->isCarried = 0; entry->shownX = x + offsetX; entry->shownY = y + offsetY; }
     }
     runTransfer(ChoiceAsk);
 }
 
+// MARK: - The dock for files
+//
+// It stands along an edge of the screen and ends in the corner, with the basket as the last. What is
+// dragged there stays there, and something from the desktop is no longer on that meanwhile. Dragged to
+// the desktop it is back. Its size, opacity and hiding are those of the dock for programs.
+
+#define DOCKED_LIMIT 12
+#define DOCK_PADDING 4          // at both ends
+#define DOCK_CORNER 24          // the one that is not under an edge of the screen
+#define DOCK_WINDOW_DEPTH 240   // enough for DOCK_LARGEST_ICON and the menu
+#define DOCK_SIDE_DEPTH 360     // at the left and right, where the menu is beside it
+#define DOCK_LIFT 5.0           // for the pointer
+#define DOCK_DRAG_THRESHOLD 6
+#define DOCK_SLIDE_MILLISECONDS 420
+#define DOCK_HIDING_DELAY 400
+#define DOCK_LINE_GAP 4         // between an icon and its name
+
+typedef struct { char path[PATH_SIZE]; Entry entry; double lift; } DockedFile;
+static DockedFile docked[DOCKED_LIMIT + 1];     // in the order they stand, and after them the basket
+static int dockedCount;                         // without that
+static Window *dock;
+static int dockEdge, screenWidth, screenHeight;
+static int dockIconSize, dockTile, dockStart, dockLength;       // along the edge
+static int toldEdge = -1, toldDepth;
+static Rectangle toldKept, dockDrawn;
+static int dockPointed = -1, dockPressed = -1, dockPressX, dockPressY;      // -1: none of them
+static int dockMenu = -1, dockMenuRow = -1;     // whose menu is open
+static int dropPlace = -1, dropGoesInside;      // where something carried would go: between two, or into one
+static int dockIsAway;                          // under the edge, or on its way there
+static double dockAway = 1, dockSlideFrom = 1;
+static uint32_t dockSlideStart;                 // 0: not yet drawn
+
+static int dockDepth(void) { return FILE_DOCK_DEPTH(dockIconSize); }
+static int dockIsUpright(void) { return dockEdge == DockAtLeft || dockEdge == DockAtRight; }
+static int dockEdgeLength(void) { return dockIsUpright() ? screenHeight : screenWidth; }
+static int dockWidth(void) { return dockIsUpright() ? DOCK_SIDE_DEPTH : screenWidth; }
+static int dockHeight(void) { return dockIsUpright() ? screenHeight : DOCK_WINDOW_DEPTH; }
+static Rectangle placedInDock(int along, int depth, int length, int thickness) {
+    if (dockEdge == DockAtLeft) return (Rectangle){ depth, along, thickness, length };
+    if (dockEdge == DockAtRight) return (Rectangle){ DOCK_SIDE_DEPTH - depth - thickness, along, thickness, length };
+    return (Rectangle){ along, dockEdge == DockAtTop ? depth : DOCK_WINDOW_DEPTH - depth - thickness, length, thickness };
+}
+static int tileStart(int index) { return dockStart + DOCK_PADDING + index * dockTile; }
+
+static int dockedAt(const char *path) {
+    for (int index = 0; index < dockedCount; index++) if (strcmp(docked[index].path, path) == 0) return index;
+    return -1;
+}
+
+static void saveDocked(void) {
+    char name[16], count[16];
+    for (int index = 0; index < DOCKED_LIMIT; index++) {
+        snprintf(name, sizeof name, "%d", index + 1);
+        if (index < dockedCount) saveSetting("FileDock", name, docked[index].path); else forgetSetting("FileDock", name);
+    }
+    snprintf(count, sizeof count, "%d", dockedCount);
+    saveSetting("FileDock", "count", count);
+}
+
+// Whether it was ever kept.
+static int loadDocked(void) {
+    char name[16], count[16];
+    if (loadSetting("FileDock", "count", count, sizeof count) <= 0) return 0;
+    for (int index = 0; index < limited(atoi(count), 0, DOCKED_LIMIT); index++) {
+        snprintf(name, sizeof name, "%d", index + 1);
+        if (loadSetting("FileDock", name, docked[dockedCount].path, PATH_SIZE) > 0) dockedCount++;
+    }
+    return 1;
+}
+
+// The basket was an icon of the desktop before there was this dock. What was linked to it comes along, from left to right.
+static void bringBasketsNeighbours(void) {
+    char text[32] = "", *end;
+    int height = systemSettings.iconNameWidth == 3 ? tileWidth : TILE_HEIGHT;
+    Entry old = { .x = areaWidth() - 16, .y = areaHeight(height) - 16, .height = height };
+    if (loadSetting("Files", "wastebasket", text, sizeof text) > 0) { old.x = (int)strtol(text, &end, 10); old.y = (int)strtol(end, NULL, 10); }
+    if (loadSetting("Files", "basketUnlinked", text, sizeof text) > 0) old.cuts = limited(atoi(text), 0, 3);
+    for (int index = 0; index < desktop->count; index++) desktop->entries[index].isSelected = areLinked(&desktop->entries[index], &old);
+    selectLinked(desktop);
+    while (dockedCount < DOCKED_LIMIT) {
+        Entry *next = NULL;
+        for (int index = 0; index < desktop->count; index++) {
+            Entry *entry = &desktop->entries[index];
+            if (entry->isSelected && (!next || entry->x < next->x || (entry->x == next->x && entry->y < next->y))) next = entry;
+        }
+        if (!next) break;
+        next->isSelected = 0;
+        joinPath(docked[dockedCount++].path, home, next->name);
+    }
+    clearSelection(desktop);
+    forgetSetting("Files", "wastebasket");
+    forgetSetting("Files", "basketUnlinked");
+    saveDocked();
+}
+
+// Takes the size the docks have, or the largest there is room for; the dock for programs leaves that free.
+static void fitDock(void) {
+    int count = dockedCount + 1, whole = dockEdgeLength(), programs = systemSettings.dockEdge, start = 8;
+    if (dockEdge == DockAtLeft) start = MAIN_MENU_BOTTOM;
+    if (dockEdge == DockAtTop) start = MAIN_MENU_RIGHT;
+    if ((dockEdge == DockAtBottom && programs == DockAtLeft) || (dockEdge == DockAtRight && programs == DockAtTop)) start = 8 + DOCK_DEPTH(systemSettings.dockIconSize);
+    if (dockEdge == programs) start = whole / 2;
+    int room = whole - start - 2 * DOCK_PADDING;
+    dockIconSize = systemSettings.dockIconSize;
+    while (count * dockDepth() > room && dockIconSize > DOCK_SMALLEST_ICON) dockIconSize--;
+    dockTile = count * dockDepth() > room ? room / count : dockDepth();
+    dockLength = count * dockTile + 2 * DOCK_PADDING;
+    dockStart = whole - dockLength;
+    redrawWindow(dock);
+    if (systemSettings.fileDockLength == dockLength) return;
+    char text[16];
+    systemSettings.fileDockLength = dockLength;
+    snprintf(text, sizeof text, "%d", dockLength);
+    changeSystemSetting("fileDockLength", text);
+}
+
+static void removeDocked(int index) {
+    memmove(docked + index, docked + index + 1, (size_t)(dockedCount - index) * sizeof docked[0]);
+    dockedCount--;
+    dockPointed = dockPressed = dockMenu = dockMenuRow = -1;    // they stand elsewhere now
+}
+static void takeOutOfDock(int index) { removeDocked(index); saveDocked(); }
+
+// What has that node in the folder, under whatever name.
+static int findNode(const char *directory, uint32_t node, Entry *found) {
+    DIR *opened = node ? opendir(directory) : NULL;
+    int isFound = 0;
+    for (struct dirent *listed; opened && !isFound && (listed = readdir(opened));) isFound = listed->d_name[0] != '.' && readEntry(directory, listed->d_name, found) && found->node == node;
+    if (opened) closedir(opened);
+    return isFound;
+}
+
+// What was renamed is still there; what is gone, or in another folder, is not.
+static void refreshDocked(void) {
+    int hasChanged = 0;
+    if (!dock) return;
+    for (int index = 0; index < dockedCount;) {
+        DockedFile *file = &docked[index];
+        char directory[PATH_SIZE];
+        Entry found;
+        directoryOf(file->path, directory);
+        if (!readEntry(directory, nameIn(file->path), &found)) {
+            hasChanged = 1;
+            if (!findNode(directory, file->entry.node, &found)) { removeDocked(index); continue; }
+            joinPath(file->path, directory, found.name);
+        }
+        found.icon = iconFor(directory, &found);
+        found.isCarried = file->entry.isCarried;
+        file->entry = found;
+        index++;
+    }
+    DockedFile *last = &docked[dockedCount];
+    strlcpy(last->path, basket, sizeof last->path);
+    last->entry = (Entry){ .name = "Basket", .kind = X51KindDirectory, .icon = findIcon(basketIsFull ? "FullBasket" : "Basket") };
+    if (hasChanged) saveDocked();
+    fitDock();
+}
+
+static int dockMenuTitles(const char *titles[2]) {
+    titles[0] = "Open";
+    titles[1] = dockMenu == dockedCount ? "Empty Basket" : "Remove from Dock";
+    return 2;
+}
+
+static Rectangle dockMenuFrame(void) {
+    const char *titles[2];
+    int count = dockMenuTitles(titles), width = dockMenuWidth(titles, count), height = count * DOCK_MENU_ROW, length = dockIsUpright() ? height : width;
+    int along = limited(tileStart(dockMenu) + (dockTile - length) / 2, 8, dockEdgeLength() - 8 - length);
+    return placedInDock(along, dockDepth() + 8, length, dockIsUpright() ? width : height);
+}
+
+// What links two of them, or where something would go between them.
+static void drawDockClasp(const Surface *surface, int index, int out, int isPlace) {
+    int across = isPlace ? CLASP_SHORT + 2 : CLASP_SHORT, along = isPlace ? dockDepth() * 2 / 3 : CLASP_LONG, start = tileStart(index) - across / 2;
+    Rectangle clasp = placedInDock(start < dockStart + 2 ? dockStart + 2 : start, (dockDepth() - along) / 2 - out, across, along);
+    fill(surface, clasp.x - 1, clasp.y - 1, clasp.width + 2, clasp.height + 2, COLOR_EDGE)->cornerRadius = 5;
+    drawGradient(surface, clasp.x, clasp.y, clasp.width, clasp.height, isPlace ? 0xFFFFD08A : 0xFFB4C4F0, isPlace ? COLOR_ACCENT_WARM : 0xFF6478B4)->cornerRadius = 4;
+}
+
+// Whether it goes on moving. All that is on the shelf lets that through, or it would take its place and leave a hole.
+static int drawDocked(const Surface *surface, int index, int out) {
+    DockedFile *file = &docked[index];
+    Entry shown = file->entry;
+    int isPointed = index == dockPointed || index == dockMenu, isTarget = dropPlace == index && dropGoesInside, isMoving;
+    Rectangle tile = placedInDock(tileStart(index), -out, dockTile, dockDepth());
+    isMoving = advance(&file->lift, isPointed && dockPressed != index ? DOCK_LIFT : 0);
+    struct X51DrawCommand *plate = fill(surface, tile.x + 3, tile.y + 3, tile.width - 6, tile.height - 6, isTarget ? COLOR_ACCENT_WARM : 0xFFFFFFFF);
+    plate->cornerRadius = 14;
+    plate->opacity = isTarget ? 110 : isPointed ? 42 : 14;
+    int size = dockIconSize + (int)(file->lift + 0.5), top = tile.y + (tile.height - dockIconSize - DOCK_LINE_GAP - smallFont.cellHeight) / 2;
+    if (size > shown.icon->width && shown.icon->fine) shown.icon = shown.icon->fine;
+    drawIcon(surface, &shown, tile.x + (tile.width - size) / 2, top + dockIconSize - size, size);
+    const Font *const fonts[] = { &smallFont, &middleFont, &fineFont, &tinyFont }, *font = fonts[0];      // the largest the whole name fits in
+    for (int next = 1; next < 4 && textWidth(font, shown.name) > dockTile - 10; next++) font = fonts[next];
+    const char *name = fittedText(font, shown.name, dockTile - 10);
+    int width = textWidth(font, name), left = tile.x + (tile.width - width) / 2, line = top + dockIconSize + DOCK_LINE_GAP;
+    struct X51DrawCommand *ground = fill(surface, left - 5, line, width + 9, font->cellHeight - 1, 0xFF060A12);
+    ground->cornerRadius = 6;
+    ground->opacity = 120;
+    drawText(font, surface, left, line - 1, name, shown.isCarried ? COLOR_INK_QUIET : COLOR_INK);
+    return isMoving;
+}
+
+static void drawFileDock(Window *window) {
+    const Surface *surface = &window->surface;
+    uint32_t now = x51Milliseconds();
+    if (!dockSlideStart) dockSlideStart = now ? now : 1;
+    int elapsed = (int)(now - dockSlideStart), length = systemSettings.hasMovement ? DOCK_SLIDE_MILLISECONDS : 0;
+    double progress = elapsed < 0 ? 0 : elapsed >= length ? 1 : elapsed / (double)length;
+    dockAway = dockSlideFrom + (dockIsAway - dockSlideFrom) * progress * progress * (3 - 2 * progress);
+    int isMoving = progress < 1, out = (int)(dockAway * (dockDepth() + 30));
+    Rectangle drawn = intersection(placedInDock(dockStart - 90, 0, dockLength + 90, dockIsUpright() ? DOCK_SIDE_DEPTH : dockDepth() + 84), (Rectangle){ 0, 0, window->width, window->height });
+    if (!window->needsEverything) window->changed = unionOf(drawn, dockDrawn);     // it may have been larger
+    dockDrawn = drawn;
+    fill(surface, window->changed.x, window->changed.y, window->changed.width, window->changed.height, 0);
+    drawDockShelf(surface, placedInDock(dockStart, -DOCK_CORNER - out, dockLength + DOCK_CORNER, dockDepth() + DOCK_CORNER), placedInDock(dockStart - 22, -28 - out, dockLength + 50, dockDepth() + 44), DOCK_CORNER);
+    for (int index = 0; index <= dockedCount; index++) isMoving |= drawDocked(surface, index, out);
+    for (int index = 1; index <= dockedCount; index++) drawDockClasp(surface, index, out, 0);
+    if (dropPlace >= 0 && !dropGoesInside) drawDockClasp(surface, dropPlace, out, 1);
+    if (dockMenu >= 0) { const char *titles[2]; int count = dockMenuTitles(titles); drawDockMenu(surface, dockMenuFrame(), titles, count, dockMenuRow); }
+    // The pointer is its own on all of it, and when it is under the edge on that part of the edge.
+    Rectangle kept = dockAway == 0 ? placedInDock(dockStart, 0, dockLength, dockDepth()) : systemSettings.dockHides ? placedInDock(dockStart, 0, dockLength, 2) : (Rectangle){ 0, 0, 0, 0 };
+    if (dockEdge != toldEdge || dockDepth() != toldDepth || memcmp(&kept, &toldKept, sizeof kept) != 0) {
+        if (window->isOpen) { settlePanel(window, dockEdge, dockDepth(), kept); toldEdge = dockEdge; toldDepth = dockDepth(); toldKept = kept; } else isMoving = 1;    // the server does not know it yet
+    }
+    window->isAnimating = isMoving;
+}
+
+static void considerHidingDock(void) {
+    int isLeaving = dockEdge != systemSettings.fileDockEdge;    // for another edge, where it comes in again
+    int wantsAway = isLeaving || (systemSettings.dockHides && dockPointed < 0 && dockPressed < 0 && dockMenu < 0 && dropPlace < 0 && !isFromDock);
+    if (wantsAway == dockIsAway) return;
+    dockIsAway = wantsAway;
+    dockSlideFrom = dockAway;
+    dockSlideStart = x51Milliseconds() + (wantsAway && !isLeaving ? DOCK_HIDING_DELAY : 0);
+    if (!dockSlideStart) dockSlideStart = 1;
+    redrawWindow(dock);
+}
+
+static void changeDockEdge(void) { // while it is out of sight
+    stopRepeating(changeDockEdge);
+    dockEdge = systemSettings.fileDockEdge;
+    dockPointed = dockPressed = dockMenu = dockMenuRow = dropPlace = -1;
+    dockDrawn = (Rectangle){ 0, 0, dockWidth(), dockHeight() };
+    if (dock->width != dockWidth() || dock->height != dockHeight()) resizeWindow(dock, dockWidth(), dockHeight());
+    fitDock();
+    considerHidingDock();
+}
+
+static void takeDockSettings(void) {
+    stopRepeating(changeDockEdge);
+    if (dockEdge != systemSettings.fileDockEdge) repeatEvery(systemSettings.hasMovement ? DOCK_SLIDE_MILLISECONDS + 80 : 1, changeDockEdge);
+    fitDock();
+    considerHidingDock();
+}
+
+static void openDocked(int index) {
+    const DockedFile *file = &docked[index];
+    for (View *view = allViews; view; view = view->next) if (!view->isDesktop && !view->layer[0] && strcmp(view->path, file->path) == 0) { raiseWindow(view->window); return; }
+    if (file->entry.kind == X51KindDirectory) openFolder(file->path); else openWhatIsNoFolder(file->path, file->entry.kind);
+}
+
+static void emptyBasket(MenuItem *item);
+
+static void closeDockMenu(Window *window) { // the server asks for it when something else is clicked
+    if (dockMenu < 0) return;
+    dockMenu = dockMenuRow = -1;
+    redrawWindow(window);
+    considerHidingDock();
+}
+
+static void chooseFromDockMenu(int index, int row) {
+    closeDockMenu(dock);
+    if (row == 0) openDocked(index);
+    else if (index == dockedCount) emptyBasket(NULL);
+    else { takeOutOfDock(index); rescanAll(); }
+}
+
+static void carryDocked(int index) {
+    static char payload[PATH_SIZE + 32];
+    DockedFile *file = &docked[index];
+    int left = -tileWidth / 2, top = -tileContentOffset(&file->entry) - ICON_TOP - ICON_SIZE / 2;     // the pointer has the middle of the icon
+    Surface picture = createSurface(tileWidth, tileHeight(file->entry.name), 4);
+    if (!picture.memory) return;
+    drawTile(&picture, desktop, &file->entry, 0, 0, 256);
+    finishDrawing();
+    snprintf(payload, sizeof payload, "%d %d %s\n", left, top, file->path);
+    isFromDock = beginCarry(dock, picture, -left, -top, payload) >= 0;
+    file->entry.isCarried = isFromDock;
+    redrawWindow(dock);
+}
+
+static void endDockCarry(Window *window) {
+    isFromDock = 0;
+    for (int index = 0; index < dockedCount; index++) docked[index].entry.isCarried = 0;
+    redrawWindow(window);
+    considerHidingDock();
+}
+
+// Which of them is there, or -1.
+static int dockedUnder(int x, int y) {
+    Rectangle all = placedInDock(dockStart, 0, dockLength, dockDepth());
+    if (!inside(all, x, y)) return -1;
+    return limited(((dockIsUpright() ? y : x) - dockStart - DOCK_PADDING) / dockTile, 0, dockedCount);
+}
+
+static void followDockPointer(Window *window, enum WindowMessageKind kind, int x, int y, uint32_t button) {
+    int isPresent = kind != WindowPointerLeft, index = isPresent ? dockedUnder(x, y) : -1;
+    if (dockMenu >= 0) {
+        int row = isPresent && inside(dockMenuFrame(), x, y) ? (y - dockMenuFrame().y) / DOCK_MENU_ROW : -1;
+        if (row != dockMenuRow) { dockMenuRow = row; redrawWindow(window); }
+        if (kind == WindowButtonDown && row < 0) closeDockMenu(window);
+        if (kind == WindowButtonUp && row >= 0) chooseFromDockMenu(dockMenu, row);
+        return;
+    }
+    if (index != dockPointed) { dockPointed = index; redrawWindow(window); }
+    if (kind == WindowButtonDown && button != 0 && index >= 0) {
+        dockMenu = index;
+        redrawWindow(window);
+    } else if (kind == WindowButtonDown) {
+        dockPressed = index;
+        dockPressX = x;
+        dockPressY = y;
+        redrawWindow(window);
+    } else if (kind == WindowPointerMoved && dockPressed >= 0 && dockPressed < dockedCount && abs(x - dockPressX) + abs(y - dockPressY) > DOCK_DRAG_THRESHOLD) { // the basket always stays
+        int held = dockPressed;
+        dockPressed = dockPointed = -1;
+        carryDocked(held);
+    } else if (kind == WindowButtonUp && dockPressed >= 0) {
+        int held = dockPressed;
+        dockPressed = -1;
+        redrawWindow(window);
+        if (held == index && button == 0) openDocked(index);
+    }
+    considerHidingDock();
+}
+
+// Not what never changes or has been thrown away.
+static int canBeDocked(const char *path) { return !isWithin(path, LAYERS_PATH) && !isWithin(path, basket); }
+
+// Where what is carried would go: into a folder or the basket if it is over the middle of that, otherwise between two; -1: nowhere.
+static int placeForCarried(int x, int y, const char *payload, int *goesInside) {
+    int index = dockedUnder(x, y), ignoredX, ignoredY, isItself = 0, canStay = 0;
+    char path[PATH_SIZE];
+    *goesInside = 0;
+    if (index < 0) return -1;
+    while ((payload = nextCarried(payload, &ignoredX, &ignoredY, path))) {
+        isItself |= strcmp(path, docked[index].path) == 0;
+        canStay |= canBeDocked(path);
+    }
+    int within = (dockIsUpright() ? y : x) - tileStart(index), margin = dockTile / 4;
+    if (docked[index].entry.kind == X51KindDirectory && !isItself && within >= margin && (index == dockedCount || within < dockTile - margin)) { *goesInside = 1; return index; }
+    return canStay ? limited(index + (within > dockTile / 2), 0, dockedCount) : -1;
+}
+
+static void showOverDock(Window *window, int x, int y, const char *payload) {
+    dropPlace = placeForCarried(x, y, payload, &dropGoesInside);
+    redrawWindow(window);
+    considerHidingDock();
+}
+
+static void forgetOverDock(Window *window) {
+    dropPlace = -1;
+    redrawWindow(window);
+    considerHidingDock();
+}
+
+static void takeIntoDock(Window *window, int x, int y, const char *payload) {
+    char path[PATH_SIZE], target[PATH_SIZE];
+    int goesInside, place = placeForCarried(x, y, payload, &goesInside), offsetX, offsetY;
+    forgetOverDock(window);
+    if (place < 0) return;
+    if (goesInside) {
+        strlcpy(target, docked[place].path, sizeof target);
+        beginTransfer(target, nextCarried(payload, &offsetX, &offsetY, path) && isInLayer(path));
+        while ((payload = nextCarried(payload, &offsetX, &offsetY, path))) addToTransfer(path, NULL);
+        runTransfer(ChoiceAsk);
+        return;
+    }
+    while ((payload = nextCarried(payload, &offsetX, &offsetY, path))) {
+        static DockedFile placed;
+        int before = dockedAt(path);
+        if (!canBeDocked(path)) continue;
+        if (before < 0 && dockedCount == DOCKED_LIMIT) { showNotice("The dock is full", "Drag something out of it to the desktop first."); break; }
+        memset(&placed, 0, sizeof placed);
+        if (before >= 0) { placed = docked[before]; removeDocked(before); place -= before < place; }
+        strlcpy(placed.path, path, sizeof placed.path);
+        memmove(docked + place + 1, docked + place, (size_t)(dockedCount + 1 - place) * sizeof docked[0]);
+        docked[place++] = placed;
+        dockedCount++;
+    }
+    saveDocked();
+    rescanAll();
+}
+
+static void openFileDock(void) {
+    dockEdge = systemSettings.fileDockEdge;
+    dockIsAway = systemSettings.dockHides;
+    dock = createWindow("Dock for files", dockWidth(), dockHeight(), WindowStylePanel | WindowStyleStays);
+    dock->isAuxiliary = 1;
+    dock->x = dockEdge == DockAtRight ? screenWidth - DOCK_SIDE_DEPTH : 0;
+    dock->y = dockEdge == DockAtBottom ? screenHeight - DOCK_WINDOW_DEPTH : 0;
+    dock->draw = drawFileDock;
+    dock->pointerEvent = followDockPointer;
+    dock->closeWanted = closeDockMenu;
+    dock->carriedOver = showOverDock;
+    dock->carriedAway = forgetOverDock;
+    dock->dropped = takeIntoDock;
+    dock->carryEnded = endDockCarry;
+    if (loadDocked()) return;
+    scan(desktop);
+    bringBasketsNeighbours();
+}
+
 // MARK: - Renaming
 
 static void beginRenaming(View *view, const Entry *entry) {
-    if (entry->isBasket || view->layer[0] || strcmp(view->path, LAYERS_PATH) == 0) return;
+    if (view->layer[0] || strcmp(view->path, LAYERS_PATH) == 0) return;
     view->isRenaming = 1;
     strlcpy(view->renamedName, entry->name, sizeof view->renamedName);
     strlcpy(view->typedName, entry->name, sizeof view->typedName);
@@ -2221,7 +2626,7 @@ static Look *frontLook(void) {
     return NULL;
 }
 
-static int countSelected(const View *view) { int count = 0; for (int index = 0; index < view->count; index++) count += view->entries[index].isSelected && !view->entries[index].isBasket; return count; }
+static int countSelected(const View *view) { int count = 0; for (int index = 0; index < view->count; index++) count += view->entries[index].isSelected; return count; }
 
 static void openNewWindow(MenuItem *item) {
     char path[PATH_SIZE];
@@ -2262,7 +2667,7 @@ static void renameSelected(MenuItem *item) {
 static void addSelected(const View *view) {
     char path[PATH_SIZE];
     for (int index = 0; index < view->count; index++) {
-        if (!view->entries[index].isSelected || view->entries[index].isBasket) continue;
+        if (!view->entries[index].isSelected) continue;
         entryPath(view, &view->entries[index], path);
         addToTransfer(path, NULL);
     }
@@ -2357,7 +2762,7 @@ static void copySelected(MenuItem *item) {
     if (look) copiedPaths[added++] = strdup(look->path);
     for (int index = 0; !look && index < view->count; index++) {
         char path[PATH_SIZE];
-        if (!view->entries[index].isSelected || view->entries[index].isBasket) continue;
+        if (!view->entries[index].isSelected) continue;
         entryPath(view, &view->entries[index], path);
         copiedPaths[added++] = strdup(path);
     }
@@ -2375,7 +2780,7 @@ static void pasteCopied(MenuItem *item) {
 
 static void selectAll(MenuItem *item) {
     View *view = frontView();
-    for (int index = 0; index < view->count; index++) view->entries[index].isSelected = !view->entries[index].isBasket;
+    for (int index = 0; index < view->count; index++) view->entries[index].isSelected = 1;
     redrawWindow(view->window);
 }
 
@@ -2414,7 +2819,7 @@ static void showOlderVersions(MenuItem *item) {
     const Entry *entry = NULL;
     char path[PATH_SIZE], shelf[PATH_SIZE + 16], layer[48];
     if (look) { splitLayer(look->original[0] ? look->original : look->path, path, layer); askForVersions(path); return; }
-    for (int index = 0; index < view->count && !entry; index++) if (view->entries[index].isSelected && !view->entries[index].isBasket) entry = &view->entries[index];
+    for (int index = 0; index < view->count && !entry; index++) if (view->entries[index].isSelected) entry = &view->entries[index];
     if (entry) joinPath(path, view->path, entry->name); else strlcpy(path, view->path, sizeof path);
     if (isWithin(path, VERSIONS_PATH)) { if (entry) openEntry(frontView(), entry); return; }
     if (entry && entry->kind != X51KindDirectory) { askForVersions(path); return; }
@@ -2452,7 +2857,7 @@ static void compressSelected(MenuItem *item) {
     if (!arguments) return;
     arguments[0] = "zip"; arguments[1] = "-b"; arguments[2] = "--";
     for (int index = 0; index < view->count; index++) {
-        if (!view->entries[index].isSelected || view->entries[index].isBasket) continue;
+        if (!view->entries[index].isSelected) continue;
         entryPath(view, &view->entries[index], path);
         if ((arguments[length] = strdup(path))) length++;
     }
@@ -2524,7 +2929,13 @@ static void hearFromOthers(int port) { // the program open, and Files started a 
     close(channel);
 }
 
-static void takeDisplay(int width, int height) { resizeWindow(desktop->window, width, height); }
+static void takeDisplay(int width, int height) {
+    resizeWindow(desktop->window, width, height);
+    screenWidth = width;
+    screenHeight = height;
+    fitDock();
+    if (dock->width != dockWidth() || dock->height != dockHeight()) resizeWindow(dock, dockWidth(), dockHeight());
+}
 
 static void takeSettings(void) {
     const Font *const fonts[] = { &tinyFont, &fineFont, &middleFont, &smallFont };
@@ -2538,6 +2949,7 @@ static void takeSettings(void) {
         if (view->isDesktop) placeAgain(view->window); else layOut(view);
         redrawWindow(view->window);
     }
+    if (dock) takeDockSettings();
 }
 
 static void openHome(Window *window) { openFolder(home); }
@@ -2576,6 +2988,9 @@ int main(int count, char **arguments) {
     desktop = createView(window);
     desktop->isDesktop = 1;
     strlcpy(desktop->path, home, sizeof desktop->path);
+    screenWidth = window->width;
+    screenHeight = window->height;
+    openFileDock();
     rescanAll();
     prepareMenu();
     if (port >= 0) watchDescriptor(port, hearFromOthers);
