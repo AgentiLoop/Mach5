@@ -43,7 +43,7 @@ static Cell otherLines[MOST_ROWS][MOST_COLUMNS];    // the screen of a program t
 static Cell shownCells[MOST_ROWS][MOST_COLUMNS];
 static int columnCount = 80, rowCount = 25;
 static int firstLine, cursorColumn, cursorRow, wrapsNext;
-static int scrolledBack;                // lines
+static int scrolledBack, backOffset;    // lines, and points of one more
 static Cell style;                      // its letter has only marks
 static int regionTop, regionEnd;        // the rows that scroll; regionEnd 0: down to the last
 
@@ -85,6 +85,7 @@ static void startNextLine(void) {
     firstLine++;
     eraseCells(rowCount - 1, 0, MOST_COLUMNS);
     if (scrolledBack && scrolledBack < KEPT_LINES - rowCount) scrolledBack++; // stay on what is being read
+    else if (scrolledBack) backOffset = 0;
 }
 
 static int limited(int value, int most) { return value < 0 ? 0 : value > most ? most : value; }
@@ -101,7 +102,7 @@ static void returnToPlace(const Place *place) { goTo(place->row, place->column);
 // The usual screen stays as it is while a program has the other.
 static void switchScreen(int toOther) {
     if (usesOther == toOther) return;
-    regionTop = regionEnd = scrolledBack = 0;
+    regionTop = regionEnd = scrolledBack = backOffset = 0;
     if (toOther) {
         leftPlace = (Place){ cursorColumn, cursorRow, style };
         usesOther = 1;
@@ -577,15 +578,20 @@ static int isSameCell(const Cell *left, const Cell *right) { return left->letter
 
 static void drawTerminal(Window *shown) {
     int firstRow = rowCount, lastRow = -1, hasCaret = (caretIsOn || !shown->isFocused) && !scrolledBack && !hidesCaret;
-    if (shown->needsEverything) {
+    static int shownOffset;
+    static Cell above[MOST_COLUMNS];    // the row of which only the lower part is in sight
+    const int offset = usesOther ? 0 : backOffset, isWhole = shown->needsEverything || offset || shownOffset;
+    shownOffset = offset;
+    if (isWhole) {
         fill(&shown->surface, 0, 0, shown->width, shown->height, PAPER);
         memset(shownCells, 0xFF, sizeof shownCells);        // nothing is shown there yet
     }
-    for (int row = 0; row < rowCount; row++) {
+    if (offset) memset(above, 0xFF, sizeof above);
+    for (int row = offset ? -1 : 0; row < rowCount; row++) {
         static uint8_t isNew[MOST_COLUMNS + 1];
         const Cell *line = lineAt(row - scrolledBack);
-        Cell *drawn = shownCells[row];
-        int y = TEXT_MARGIN + row * cellFont->cellHeight, hasNew = 0, start = 0;
+        Cell *drawn = row < 0 ? above : shownCells[row];
+        int y = TEXT_MARGIN + row * cellFont->cellHeight + offset, hasNew = 0, start = 0;
         uint32_t startPaper = 0;
         for (int column = 0; column < columnCount; column++) {
             Cell cell = line[column];
@@ -610,7 +616,12 @@ static void drawTerminal(Window *shown) {
             if (isNew[column] && (drawn[column].letter & LETTER_BITS) != SECOND_HALF) drawLetter(&shown->surface, TEXT_MARGIN + column * cellFont->cellWidth, y, &drawn[column], isWide);
         }
     }
-    if (!shown->needsEverything) shown->changed = (Rectangle){ 0, TEXT_MARGIN + firstRow * cellFont->cellHeight, shown->width, (lastRow - firstRow + 1) * cellFont->cellHeight };
+    if (offset) {
+        int end = TEXT_MARGIN + rowCount * cellFont->cellHeight;
+        fill(&shown->surface, 0, 0, shown->width, TEXT_MARGIN, PAPER);
+        fill(&shown->surface, 0, end, shown->width, shown->height - end, PAPER);
+    }
+    if (!isWhole) shown->changed = (Rectangle){ 0, TEXT_MARGIN + firstRow * cellFont->cellHeight, shown->width, (lastRow - firstRow + 1) * cellFont->cellHeight };
 }
 
 static void fitCells(Window *shown, int *width, int *height) {
@@ -637,7 +648,7 @@ static void takeNewSize(Window *shown) {
     regionTop = regionEnd = 0;
     cursorRow = limited(cursorRow, rowCount - 1);
     cursorColumn = limited(cursorColumn, columnCount - 1);
-    wrapsNext = scrolledBack = 0;
+    wrapsNext = scrolledBack = backOffset = 0;
     tellShellTheSize();
     noteChange();
 }
@@ -701,7 +712,7 @@ static void tellMouse(int code, int isRelease) {
 // A click on the command that is being typed puts the shell's caret there, by as many arrow keys as it takes: the shell
 // stops at the ends of what was typed. Rows belong to it if they are full, up to the caret's.
 static void moveShellCaret(int row, int column) {
-    if (usesOther || scrolledBack || !shellIsAtPrompt()) return;
+    if (usesOther || scrolledBack || backOffset || !shellIsAtPrompt()) return;
     for (int full = row < cursorRow ? row : cursorRow; full < (row < cursorRow ? cursorRow : row); full++) if (!(lineAt(full)[columnCount - 1].letter & LETTER_BITS)) return;
     int distance = (row - cursorRow) * columnCount + column - cursorColumn - (wrapsNext != 0);
     for (; distance > 0; distance--) answer("\x1b[C");
@@ -733,7 +744,7 @@ static void changeFocus(Window *shown) {
     redrawWindow(shown);
 }
 
-static void scrollBy(Window *shown, int lineCount) {
+static void scrollBy(Window *shown, int lineCount, int points) {
     if (mouseMode || usesOther) {       // the program scrolls; one that has no use for the mouse gets arrows
         for (int count = limited(lineCount < 0 ? -lineCount : lineCount, 10); count > 0; count--) {
             if (mouseMode) tellMouse(lineCount < 0 ? 64 : 65, 0);
@@ -742,7 +753,10 @@ static void scrollBy(Window *shown, int lineCount) {
         return;
     }
     int available = firstLine < KEPT_LINES - rowCount ? firstLine : KEPT_LINES - rowCount;
-    scrolledBack = limited(scrolledBack - lineCount, available);
+    if (points) lineCount = -rowsScrolled(&backOffset, -points, cellFont->cellHeight); else backOffset = 0;
+    int wanted = scrolledBack - lineCount;
+    scrolledBack = limited(wanted, available);
+    if (wanted < 0 || wanted >= available) backOffset = 0;
     redrawWindow(shown);
 }
 
@@ -768,7 +782,7 @@ static int codeForKey(uint32_t usage, uint32_t modifiers, char text[16]) {
 
 static void pressKey(Window *shown, uint32_t usage, uint32_t modifiers) {
     char text[16];
-    if ((usage == 0x4B || usage == 0x4E) && !usesOther) { scrollBy(shown, usage == 0x4B ? -(rowCount - 1) : rowCount - 1); return; }
+    if ((usage == 0x4B || usage == 0x4E) && !usesOther) { scrollBy(shown, usage == 0x4B ? -(rowCount - 1) : rowCount - 1, 0); return; }
     int count = codeForKey(usage, modifiers, text);
     if (!count) {
         int hasOption = (modifiers & X51_MODIFIER_OPTION) != 0;
@@ -783,7 +797,7 @@ static void pressKey(Window *shown, uint32_t usage, uint32_t modifiers) {
         }
         count += hasOption;
     }
-    scrolledBack = 0;
+    scrolledBack = backOffset = 0;
     write(controller, text, (size_t)count);
 }
 
@@ -870,7 +884,7 @@ int main(int count, char **arguments) {
     window->fitSize = fitCells;
     window->resized = takeNewSize;
     window->keyPressed = pressKey;
-    window->scrolled = scrollBy;
+    window->scrolledFinely = scrollBy;
     window->pointerEvent = usePointer;
     window->focusChanged = changeFocus;
     window->dropped = takeFiles;

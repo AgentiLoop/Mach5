@@ -35,7 +35,7 @@ typedef struct Document {
     int *lineStarts, lineCount, lineCapacity;   // as they are shown: long ones are wrapped
     int caret, anchor;          // the selection lies between them
     int wantedColumn;           // while going up and down; -1: the caret's
-    int topLine;
+    int topLine, topOffset;     // and how much of that line is out of sight
     int countedPosition, countedLines;  // line ends before a place, so as not to count them again
 
     Change *changes;
@@ -215,12 +215,18 @@ static void replaceBytes(Document *document, int start, int removedLength, const
     document->draftIsStale = 1;
 }
 
+static void scrollTo(Document *document, int line) {
+    int last = document->lineCount > rowsOf(document) ? document->lineCount - rowsOf(document) : 0;
+    document->topLine = limited(line, 0, last);
+    if (line < 0 || line >= last) document->topOffset = 0;
+    showAll(document);
+}
+
 static void showCaret(Document *document) {
     int line = lineOf(document, document->caret), rows = rowsOf(document);
-    if (line < document->topLine) document->topLine = line;
-    if (line >= document->topLine + rows) document->topLine = line - rows + 1;
-    document->topLine = limited(document->topLine, 0, document->lineCount > rows ? document->lineCount - rows : 0);
-    showAll(document);
+    if (line <= document->topLine) { document->topLine = line; document->topOffset = 0; }
+    if (line >= document->topLine + rows) { document->topLine = line - rows + 1; document->topOffset = 0; }
+    scrollTo(document, document->topLine);
 }
 
 static void finishChange(Document *document, int caret) {
@@ -427,7 +433,7 @@ static void setText(Document *document, char *text, int length) { // takes `text
     document->caret = limited(document->caret, 0, length);
     while (document->caret > 0 && document->caret < length && isInsideLetter(text[document->caret])) document->caret--;
     document->anchor = document->caret;
-    document->topLine = 0;
+    document->topLine = document->topOffset = 0;
     document->lineCount = 0;
     wrapEverything(document);
 }
@@ -650,7 +656,7 @@ static int knobHeight(const Document *document, int trackHeight) { return limite
 
 static void drawRow(const Document *document, int row, int top) {
     const Surface *surface = &document->window->surface;
-    int line = document->topLine + row, y = top + row * font->cellHeight, start = document->lineStarts[line], end = endOfLine(document, line), column = 0;
+    int line = document->topLine + row, y = top + row * font->cellHeight - document->topOffset, start = document->lineStarts[line], end = endOfLine(document, line), column = 0;
     int from = selectionStart(document), to = selectionEnd(document);
     if (from < to && from <= end && to > start) {
         int left = columnOf(document, from > start ? from : start), right = left;
@@ -689,22 +695,25 @@ static void drawDocument(Window *window) {
     int top = textTop(document), rows = rowsOf(document), caretRow = lineOf(document, document->caret) - document->topLine;
     int isCaretOnly = document->drawsCaretOnly && !window->needsEverything;
     Rectangle page = { 0, document->isFinding ? FIND_HEIGHT : 0, window->width, window->height - STATUS_HEIGHT - (document->isFinding ? FIND_HEIGHT : 0) };
+    Rectangle text = { 0, top, window->width, window->height - STATUS_HEIGHT - top };
     document->drawsCaretOnly = 0;
     if (isCaretOnly) {
-        page = (Rectangle){ 0, top + caretRow * font->cellHeight, window->width - KNOB_WIDTH - 2, font->cellHeight };
-        if (caretRow < 0 || caretRow >= rows) page.width = 0;
+        page = intersection((Rectangle){ 0, top + caretRow * font->cellHeight - document->topOffset, window->width - KNOB_WIDTH - 2, font->cellHeight }, text);
+        if (isEmpty(page)) page.width = 0;
         window->changed = page;
         if (!page.width) return;
     }
     setClip(page);
     fill(surface, page.x, page.y, page.width, page.height, PAGE);
-    for (int row = isCaretOnly ? caretRow : 0; row < rows && document->topLine + row < document->lineCount; row++) {
+    if (!isCaretOnly) setClip(text);
+    for (int row = isCaretOnly ? caretRow : 0; row <= rows + 1 && document->topLine + row < document->lineCount; row++) {
         drawRow(document, row, top);
         if (isCaretOnly) break;
     }
-    if (document->caretIsOn && window->isFocused && !document->isFinding && caretRow >= 0 && caretRow < rows) {
-        fill(surface, MARGIN + columnOf(document, document->caret) * font->cellWidth - 1, top + caretRow * font->cellHeight, 2, font->cellHeight, COLOR_ACCENT_WARM);
+    if (document->caretIsOn && window->isFocused && !document->isFinding && caretRow >= 0 && caretRow <= rows + 1) {
+        fill(surface, MARGIN + columnOf(document, document->caret) * font->cellWidth - 1, top + caretRow * font->cellHeight - document->topOffset, 2, font->cellHeight, COLOR_ACCENT_WARM);
     }
+    setClip(page);
     if (!isCaretOnly && document->lineCount > rows) {
         int track = page.height - 6, height = knobHeight(document, track);
         fill(surface, window->width - 9, page.y + 3 + (track - height) * document->topLine / (document->lineCount - rows), 7, height, document->isHoldingKnob ? 0xFF93A1B5 : 0xFF55647C)->cornerRadius = 3;
@@ -788,16 +797,11 @@ static void pressKey(Window *window, uint32_t usage, uint32_t modifiers) {
 // MARK: - The pointer
 
 static int positionUnder(const Document *document, int x, int y) {
-    int row = y < textTop(document) ? -1 : (y - textTop(document)) / font->cellHeight, line = document->topLine + (row > rowsOf(document) ? rowsOf(document) : row);
+    int row = y < textTop(document) ? -1 : (y - textTop(document) + document->topOffset) / font->cellHeight, line = document->topLine + (row > rowsOf(document) ? rowsOf(document) : row);
     if (line < 0) return 0;
     if (line >= document->lineCount) return document->length;
     int column = (x - MARGIN + font->cellWidth / 2) / font->cellWidth;
     return positionAt(document, line, column < 0 ? 0 : column);
-}
-
-static void scrollTo(Document *document, int line) {
-    document->topLine = limited(line, 0, document->lineCount > rowsOf(document) ? document->lineCount - rowsOf(document) : 0);
-    showAll(document);
 }
 
 static void followPointer(Window *window, enum WindowMessageKind kind, int x, int y, uint32_t button) {
@@ -845,7 +849,11 @@ static void followPointer(Window *window, enum WindowMessageKind kind, int x, in
     }
 }
 
-static void scrollText(Window *window, int lines) { Document *document = window->context; scrollTo(document, document->topLine + lines); }
+static void scrollText(Window *window, int lines, int points) {
+    Document *document = window->context;
+    if (points) lines = rowsScrolled(&document->topOffset, points, font->cellHeight); else document->topOffset = 0;
+    scrollTo(document, document->topLine + lines);
+}
 
 static void takeDropped(Window *window, int x, int y, const char *payload) {
     char path[PATH_SIZE];
@@ -862,7 +870,7 @@ static void prepareWindow(Document *document) {
     window->draw = drawDocument;
     window->keyPressed = pressKey;
     window->pointerEvent = followPointer;
-    window->scrolled = scrollText;
+    window->scrolledFinely = scrollText;
     window->resized = takeNewSize;
     window->focusChanged = changeFocus;
     window->closeWanted = closeDocument;

@@ -130,7 +130,7 @@ typedef struct Look {
     struct X51FileInformation information;
     char *text;
     int length;
-    int *lineStarts, lineCount, topLine;
+    int *lineStarts, lineCount, topLine, topOffset;     // and how much of that line is out of sight
     // One that goes through the older versions of a file. `path` is then the one in sight.
     char original[PATH_SIZE];   // the file; empty for any other window
     struct X51FileVersion *versions;    // oldest first
@@ -2230,12 +2230,15 @@ static void pressKey(Window *window, uint32_t usage, uint32_t modifiers) {
     }
 }
 
-static void scrollView(Window *window, int lines) {
+static void scrollView(Window *window, int lines, int points) {
     View *view = window->context;
     const Entry *ignored;
-    int number = trailAt(view, view->pointerX, view->pointerY, &ignored);
-    if (number >= 0) { scrollTrail(view, &view->trails[number], view->trails[number].scroll + lines * 30); redrawWindow(window); }
-    else if (!view->isDesktop) scrollTo(view, view->wantedScroll + lines * 30);
+    int number = trailAt(view, view->pointerX, view->pointerY, &ignored), way = points ? points : lines * 30;
+    if (number >= 0) { scrollTrail(view, &view->trails[number], view->trails[number].scroll + way); redrawWindow(window); }
+    else if (!view->isDesktop) {
+        scrollTo(view, view->wantedScroll + way);
+        if (points) view->scroll = view->wantedScroll;      // it goes with the fingers
+    }
 }
 static void resizeView(Window *window) { View *view = window->context; if (window->isOpen) layOut(view); }
 
@@ -2247,7 +2250,7 @@ static View *createView(Window *window) {
     window->context = view;
     window->pointerEvent = followPointer;
     window->keyPressed = pressKey;
-    window->scrolled = scrollView;
+    window->scrolledFinely = scrollView;
     window->carriedOver = showCarried;
     window->carriedAway = forgetCarried;
     window->dropped = takeDropped;
@@ -2310,6 +2313,12 @@ static int lookColumns(const Look *look) { return (look->window->width - 24) / s
 static int lookHeight(const Look *look) { return look->window->height - LOOK_HEADER - (look->original[0] ? STRIP_HEIGHT : 0); }
 static int lookRows(const Look *look) { return (lookHeight(look) - 12) / smallFont.cellHeight; }
 
+static void moveLook(Look *look, int line) {
+    int last = look->lineCount > lookRows(look) ? look->lineCount - lookRows(look) : 0;
+    look->topLine = limited(line, 0, last);
+    if (line < 0 || line >= last) look->topOffset = 0;
+}
+
 static void wrapLines(Window *window) {
     Look *look = window->context;
     int columns = lookColumns(look), capacity = 0, position = 0;
@@ -2331,7 +2340,7 @@ static void wrapLines(Window *window) {
         if (end < look->length && look->text[end] == '\n') position = end + 1;
         else position = end < look->length && breakAt > position ? breakAt : end;
     }
-    look->topLine = limited(look->topLine, 0, look->lineCount > lookRows(look) ? look->lineCount - lookRows(look) : 0);
+    moveLook(look, look->topLine);
 }
 
 static void drawLook(Window *window) {
@@ -2368,13 +2377,13 @@ static void drawLook(Window *window) {
         drawTimeline(surface, window->width, top, look->versionCount, look->chosen, detail);
     }
     setClip((Rectangle){ 12, LOOK_HEADER + 6, window->width - 18, lookHeight(look) - 8 });
-    for (int row = 0; row <= lookRows(look) && look->topLine + row < look->lineCount; row++) {
+    for (int row = 0; row <= lookRows(look) + 1 && look->topLine + row < look->lineCount; row++) {
         int line = look->topLine + row, end = line + 1 < look->lineCount ? look->lineStarts[line + 1] : look->length, column = 0;
         for (int position = look->lineStarts[line]; position < end && look->text[position] != '\n'; position++) {
             unsigned char character = (unsigned char)look->text[position];
             if (character == '\t') { column = (column | 7) + 1; continue; }
             if ((character & 0xC0) == 0x80) continue;
-            drawCell(&smallFont, surface, 12 + column++ * smallFont.cellWidth, LOOK_HEADER + 6 + row * smallFont.cellHeight, character > 126 ? '?' : character, COLOR_INK);
+            drawCell(&smallFont, surface, 12 + column++ * smallFont.cellWidth, LOOK_HEADER + 6 + row * smallFont.cellHeight - look->topOffset, character > 126 ? '?' : character, COLOR_INK);
         }
     }
     clearClip();
@@ -2390,16 +2399,17 @@ static void closeLook(Window *window) {
     closeWindow(window);
 }
 
-static void scrollLook(Window *window, int lines) {
+static void scrollLook(Window *window, int lines, int points) {
     Look *look = window->context;
-    look->topLine = limited(look->topLine + lines, 0, look->lineCount > lookRows(look) ? look->lineCount - lookRows(look) : 0);
+    if (points) lines = rowsScrolled(&look->topOffset, points, smallFont.cellHeight); else look->topOffset = 0;
+    moveLook(look, look->topLine + lines);
     redrawWindow(window);
 }
 
 static void pressLookKey(Window *window, uint32_t usage, uint32_t modifiers) {
     int page = lookRows(window->context) - 1;
     int lines = usage == 0x51 ? 1 : usage == 0x52 ? -1 : usage == 0x4E || usage == 0x2C ? page : usage == 0x4B ? -page : usage == 0x4A ? -0x100000 : usage == 0x4D ? 0x100000 : 0;
-    if (lines) scrollLook(window, lines);
+    if (lines) scrollLook(window, lines, 0);
 }
 
 static void bringBack(const char *path) { addToTransfer(path, NULL); }
@@ -2458,7 +2468,7 @@ static void openLook(const char *path) {
     window->draw = drawLook;
     window->resized = wrapLines;
     window->closeWanted = closeLook;
-    window->scrolled = scrollLook;
+    window->scrolledFinely = scrollLook;
     window->keyPressed = pressLookKey;
     if (isInLayer(path)) addButton(window, 560, 16, 104, 30, "Bring Back", pressBringBack);
     if (isInLayer(path)) window->smallestWidth = 676;
@@ -2550,7 +2560,7 @@ static int openVersions(const char *path) {
     window->draw = drawLook;
     window->resized = wrapLines;
     window->closeWanted = closeLook;
-    window->scrolled = scrollLook;
+    window->scrolledFinely = scrollLook;
     window->keyPressed = pressVersionKey;
     window->pointerEvent = pressTimeline;
     look->backButton = addButton(window, 560, 16, 104, 30, "Bring Back", bringChosenBack);

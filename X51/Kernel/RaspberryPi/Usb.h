@@ -49,5 +49,6 @@ void nameController(UsbReader *reader, uint32_t place);
 void leaveController(uint32_t place);
 uint32_t heldModifiers(void);       // on any keyboard, as in input events
 void repeatKeys(void);              // of all keyboards; often
+int coastScrolling(void);           // lets what a trackpad has flicked go on; often. Whether it still does
 
 #endif

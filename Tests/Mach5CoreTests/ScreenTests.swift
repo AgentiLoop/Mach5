@@ -939,6 +939,53 @@ final class ScreenTests: DesktopTestCase {
         XCTAssertEqual(text(), atEnd)
     }
 
+    /// A trackpad's points: less than a line is seen too, and what follows each other fast adds up.
+    func testATrackpadScrollsByLessThanALine() throws {
+        let computer = try startedComputer()
+        let terminal = try window("Terminal", computer)
+        computer.input.movePointer(x: terminal.x + 400, y: terminal.y + 60)
+        try computer.typeOnKeyboard("seq 300\n")
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        func text(_ down: Int = 0) -> [UInt8] { part(picture(computer), x: terminal.x + 8, y: terminal.y + 60 + down, width: 300, height: 250) }
+        func scroll(_ points: Int, times: Int = 1) throws {
+            for _ in 0..<times { computer.input.scroll(lines: 0, points: points) }
+            try computer.run(Mach5Computer.coreFrequency / 10)
+        }
+        let atEnd = text()
+        try scroll(-5)
+        XCTAssertTrue(text(5) == atEnd, "it has not moved by 5 points")
+        try scroll(-5, times: 4)
+        XCTAssertTrue(text(25) == atEnd, "it has not moved by 25 points")
+        try scroll(7, times: 3)
+        XCTAssertTrue(text(4) == atEnd, "it is not back by 21 points")
+        try scroll(5, times: 3)     // farther than the end
+        XCTAssertTrue(text() == atEnd, "it is not at the end again")
+    }
+
+    func testTextsAndFoldersGoWithTheFingers() throws {
+        let computer = try startedComputer()
+        try computer.typeOnKeyboard("seq 300 > long; open long /System/Programs\n")
+        try computer.run(Mach5Computer.coreFrequency)
+        for title in ["long", "Programs"] {
+            let shown = try XCTUnwrap(windows(computer).first { $0.title.hasPrefix(title) })
+            try click((shown.x + 200, shown.y + 16), computer)
+            computer.input.movePointer(x: shown.x + 150, y: shown.y + 150)
+            try computer.run(Mach5Computer.coreFrequency / 5)
+            func content(_ down: Int = 0) -> [UInt8] { part(picture(computer), x: shown.x + 24, y: shown.y + 130 + down, width: 90, height: 100) }
+            func scroll(_ points: Int) throws { computer.input.scroll(lines: 0, points: points); try computer.run(Mach5Computer.coreFrequency / 10) }
+            try scroll(150)
+            computer.input.movePointer(x: shown.right - 60, y: shown.y + 150)       // nothing is lit under it
+            try scroll(1)
+            let before = content(40)
+            try scroll(5)
+            XCTAssertTrue(content(35) == before, "\(title) has not moved by 5 points")
+            try scroll(20)
+            XCTAssertTrue(content(15) == before, "\(title) has not moved by 25 points")
+            try scroll(-25)
+            XCTAssertTrue(content(40) == before, "\(title) is not back")
+        }
+    }
+
     // Terminal's main menu: Info, Shell (New Terminal, Interrupt, Close), View (Clear, Large Text), Hide, Quit.
 
     func testMenusOpenAndTheirItemsWork() throws {

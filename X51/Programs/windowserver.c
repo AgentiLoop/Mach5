@@ -1524,6 +1524,15 @@ static void stepBrightness(int step) {
     tellEveryone(&(struct WindowMessage){ .kind = WindowSettingsChanged });
 }
 
+// Two that follow each other become one, the second: there is one picture for both. Whether they did.
+static int joinScrolls(const struct X51InputEvent *event, struct X51InputEvent *next) {
+    int points = (int16_t)event->code + (int16_t)next->code;
+    if (event->kind != X51InputScrolled || next->kind != X51InputScrolled || !event->code != !next->code || points != (int16_t)points || (event->code && !points)) return 0;
+    next->code = (uint32_t)points & 0xFFFF;
+    next->value += event->value;
+    return 1;
+}
+
 static int monitorsHaveChanged;
 
 static void handleInput(const struct X51InputEvent *event) {
@@ -2632,7 +2641,11 @@ int main(void) {
         if (readyCount > 0 && entries[0].ready) {
             struct X51InputEvent events[64];
             ssize_t byteCount = read(input, events, sizeof events);
-            for (ssize_t index = 0; index < byteCount / (ssize_t)sizeof events[0]; index++) handleInput(&events[index]);
+            ssize_t count = byteCount / (ssize_t)sizeof events[0];
+            for (ssize_t index = 0; index < count; index++) {
+                if (index + 1 < count && joinScrolls(&events[index], &events[index + 1])) continue;
+                handleInput(&events[index]);
+            }
         }
         if (readyCount > 0) for (int index = 0; index < CLIENT_LIMIT; index++) if (entries[2 + index].ready && clients[index].channel >= 0) readClient(&clients[index]);
         if (readyCount > 0 && entries[1].ready) acceptClient(port);

@@ -8,6 +8,7 @@
 #define DEEPEST_HUB 5u
 #define ANSWER_MILLISECONDS 1000u
 #define LOOK_MILLISECONDS 8u
+#define COAST_MILLISECONDS 4u       // while something scrolls by itself: several times a picture, or it goes unevenly
 
 static int hasNewInput;
 
@@ -266,12 +267,13 @@ static void runUsb(void) {
     for (uint32_t look = 0;; look++) {
         takeAllEvents();
         repeatKeys();
+        int isCoasting = coastScrolling();
         inputWasAdded();
         lookAtUsbControllers(look);
 #ifdef FAR_USB_LIMIT
         readySpeaker();
 #endif
-        sleepMilliseconds(LOOK_MILLISECONDS);
+        sleepMilliseconds(isCoasting ? COAST_MILLISECONDS : LOOK_MILLISECONDS);
     }
 }
 

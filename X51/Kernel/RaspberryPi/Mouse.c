@@ -24,7 +24,17 @@
 #define FINGER_LIMIT 5u             // as many as fit into one packet
 #define SLOWEST 32                  // points in 256 steps of the trackpad, of which a millimeter has 48
 #define FASTEST 96
-#define SCROLL_UNITS_PER_POINT 8    // constant travel, independent of how the trackpad divides its reports
+#define SCROLL_SLOWEST 48           // likewise, for two fingers that scroll
+#define SCROLL_FASTEST 192
+#define SCROLL_GAIN 9               // so many more for each step a millisecond
+#define SPEED_MILLISECONDS 60u      // that fingers are watched for how fast they go: several reports, as they come unevenly
+#define SPEED_SHORTEST 16u
+#define MOVE_LIMIT 16u
+#define COAST_PAUSE 50u             // fingers that rested so long before they left do not throw the page
+#define COAST_LEAST 9830            // points a millisecond, in 65536ths: slower than that it stays where it is let go
+#define COAST_FASTEST 1048576
+#define COAST_END 1638
+#define COAST_SLOWS 512             // each millisecond it loses this part of its speed
 #define POINTS_PER_LINE 16
 #define REST_AFTER_SCROLLING 100u   // milliseconds: fingers do not leave together
 #define SCROLL_START 8              // steps of the trackpad: so far two fingers go together before they scroll,
@@ -43,6 +53,7 @@
 #define SIZE_WITHOUT_DISPLAY_Y 800
 
 typedef struct { uint32_t bit, bitCount; int32_t smallest, largest; uint8_t report, isRelative; } Field;    // bitCount 0: there is none
+typedef struct { uint32_t time; int way; } Move;              // of both fingers together
 typedef struct { int number, x, y, startX, startY; } Finger;    // start: where it was when last asked what the fingers do
 typedef enum { FingersUndecided, FingersPoint, FingersScroll } FingerUse;
 typedef struct {
@@ -57,7 +68,9 @@ typedef struct {
     FingerUse use;
     int leader;                               // the number of the finger that points
     int restX, restY;                         // less than a pointer point, in 256ths
-    int restPoints, restLines;                // summed finger units, and points short of a line
+    int restPoints, restLines;                // less than a point that is scrolled, and points short of a line
+    Move moves[MOVE_LIMIT];                   // the last ones of two fingers that scroll
+    uint32_t moveCount;
 #ifdef APPLE_SILICON
     int pairsByCable, cableStatus;
     uint32_t cableTime;
@@ -66,6 +79,7 @@ typedef struct {
 
 static int pointerX = -1, pointerY; // of all mice; -1: not known yet
 static int pointerScale = 1;        // of the display's size they are for
+static struct { int speed, rest, restLines; uint32_t time; } coast;    // what goes on after a flick; in 65536ths of a point, the speed for a millisecond
 
 // MARK: - The description
 
@@ -172,6 +186,63 @@ static int pointsOf(int way, int pace, int *rest) {
     return points;
 }
 
+static void scrollPoints(int points, int *restLines) {
+    *restLines += points;
+    int lines = *restLines / POINTS_PER_LINE;
+    *restLines -= lines * POINTS_PER_LINE;
+    if (points) addInputEvent(X51InputScrolled, (uint32_t)points & 0xFFFF, (uint32_t)lines);
+}
+
+static void noteMove(Mouse *mouse, int way) {
+    if (mouse->moveCount == MOVE_LIMIT) memmove(mouse->moves, mouse->moves + 1, --mouse->moveCount * sizeof *mouse->moves);
+    mouse->moves[mouse->moveCount++] = (Move){ uptimeMilliseconds(), way };
+}
+
+// Of one finger, in 256ths of a step a millisecond.
+static int scrollSpeed(const Mouse *mouse) {
+    if (mouse->moveCount < 2) return 0;
+    uint32_t last = mouse->moves[mouse->moveCount - 1].time, elapsed = 0;
+    int way = 0;
+    for (uint32_t index = mouse->moveCount - 1; index > 0 && last - mouse->moves[index - 1].time <= SPEED_MILLISECONDS; index--) {
+        way += mouse->moves[index].way;
+        elapsed = last - mouse->moves[index - 1].time;
+    }
+    return way * 128 / (int)(elapsed > SPEED_SHORTEST ? elapsed : SPEED_SHORTEST);
+}
+
+static int scrollGain(int speed) {
+    int gain = SCROLL_SLOWEST + sizeOf(speed) * SCROLL_GAIN / 256;
+    return gain < SCROLL_FASTEST ? gain : SCROLL_FASTEST;
+}
+
+// The fingers have left: the page goes on as fast as it went, and slows down.
+static void startCoasting(const Mouse *mouse) {
+    if (!mouse->moveCount || uptimeMilliseconds() - mouse->moves[mouse->moveCount - 1].time > COAST_PAUSE) return;
+    int speed = scrollSpeed(mouse);
+    speed *= scrollGain(speed);
+    if (sizeOf(speed) < COAST_LEAST) return;
+    coast.speed = speed > COAST_FASTEST ? COAST_FASTEST : speed < -COAST_FASTEST ? -COAST_FASTEST : speed;
+    coast.rest = 0;
+    coast.restLines = mouse->restLines;
+    coast.time = uptimeMilliseconds();
+}
+
+int coastScrolling(void) {
+    if (!coast.speed) return 0;
+    uint32_t now = uptimeMilliseconds(), elapsed = now - coast.time;
+    int64_t way = coast.rest;
+    coast.time = now;
+    for (; elapsed && coast.speed; elapsed--) {
+        way += coast.speed;
+        coast.speed -= coast.speed / COAST_SLOWS;
+        if (sizeOf(coast.speed) < COAST_END) coast.speed = 0;
+    }
+    int points = (int)(way / 65536);
+    coast.rest = (int)(way - (int64_t)points * 65536);
+    scrollPoints(points, &coast.restLines);
+    return coast.speed != 0;
+}
+
 static void startFingers(Mouse *mouse) {
     for (uint32_t index = 0; index < mouse->fingerCount; index++) {
         mouse->fingers[index].startX = mouse->fingers[index].x;
@@ -218,6 +289,9 @@ static void takeFingers(Mouse *mouse, const uint8_t *report, uint32_t byteCount,
         fingers[count++] = finger;
     }
     int hasChanged = known != count || count != mouse->fingerCount;
+    if (known < count || isPressed || (count && uptimeMilliseconds() - mouse->scrollTime >= REST_AFTER_SCROLLING)) coast.speed = 0;      // whoever touches it holds the page
+    if (mouse->use == FingersScroll && mouse->fingerCount == 2 && count < 2 && known == count && !isPressed) startCoasting(mouse);
+    if (hasChanged) mouse->moveCount = 0;
     memcpy(mouse->fingers, fingers, count * sizeof *fingers);
     mouse->fingerCount = count;
     if (count == 0) mouse->restX = mouse->restY = mouse->restPoints = mouse->restLines = 0;
@@ -230,17 +304,14 @@ static void takeFingers(Mouse *mouse, const uint8_t *report, uint32_t byteCount,
 
     if (mouse->use == FingersPoint) mouse->restPoints = mouse->restLines = 0;
     else if (count == 2 && !isPressed) {
-        // Keep the sum until division, so a half-unit average is not lost on each report.
-        mouse->restPoints -= sumY;
+        // The faster, the farther. The sum is kept until division, so that nothing of a small step is lost.
+        noteMove(mouse, -sumY);
+        mouse->restPoints -= sumY * scrollGain(scrollSpeed(mouse));
         if (mouse->use == FingersUndecided) return;
-        int points = mouse->restPoints / (2 * SCROLL_UNITS_PER_POINT);
-        mouse->restPoints -= points * (2 * SCROLL_UNITS_PER_POINT);
+        int points = mouse->restPoints / (2 * 256);
+        mouse->restPoints -= points * (2 * 256);
         mouse->scrollTime = uptimeMilliseconds();
-        if (!points) return;
-        mouse->restLines += points;
-        int lines = mouse->restLines / POINTS_PER_LINE;
-        mouse->restLines -= lines * POINTS_PER_LINE;
-        addInputEvent(X51InputScrolled, (uint32_t)points & 0xFFFF, (uint32_t)lines);
+        scrollPoints(points, &mouse->restLines);
         return;
     } else if (count > 2) return;
     if (mouse->scrollTime && uptimeMilliseconds() - mouse->scrollTime < REST_AFTER_SCROLLING) return;
@@ -295,6 +366,7 @@ static void takeMovement(UsbReader *reader, const uint8_t *report, uint32_t byte
     if (hasField(mouse, &mouse->buttons, report, byteCount)) {
         uint32_t pressed = (uint32_t)fieldValue(&mouse->buttons, report), changed = pressed ^ mouse->pressed;
         mouse->pressed = pressed;
+        if (changed) coast.speed = 0;
         for (uint32_t button = 0; button < BUTTON_LIMIT; button++) {
             if (changed >> button & 1) addInputEvent(pressed >> button & 1 ? X51InputButtonDown : X51InputButtonUp, button | heldModifiers() << 8, place);
         }
@@ -304,6 +376,7 @@ static void takeMovement(UsbReader *reader, const uint8_t *report, uint32_t byte
         movePointerController(&mouse->controllerPlace, hasField(mouse, &mouse->x, report, byteCount) ? fieldValue(&mouse->x, report) : 0, hasField(mouse, &mouse->y, report, byteCount) ? fieldValue(&mouse->y, report) : 0, notches, mouse->pressed);
     }
     if (notches) {
+        coast.speed = 0;
         addInputEvent(X51InputScrolled, 0, (uint32_t)(-notches * LINES_PER_NOTCH));
     }
 }

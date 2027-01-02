@@ -39,6 +39,8 @@ int askUsbDevice(UsbDevice *device, uint32_t request, uint32_t value, uint32_t i
     return 0;
 }
 
+static void letPass(uint32_t milliseconds) { for (uint32_t end = now + milliseconds; (int32_t)(end - now) > 0; now += 4) coastScrolling(); }
+
 #define CHECK(what) do { if (!(what)) { printf("WRONG, line %d: %s (points %d, lines %d, pointer %d,%d)\n", __LINE__, #what, points, lines, placeX, placeY); return 1; } } while (0)
 
 static UsbReader reader;
@@ -88,11 +90,12 @@ int main(void) {
     CHECK(points > 100 && lines == points / POINTS_PER_LINE && placeX == x && placeY == y);
     int up = points;
     for (int step = 50; step >= 0; step--) touch2(0, -100, -1000 + step * 20, 900, -900 + step * 20);
-    CHECK(points >= -1 && points <= 1 && lines >= -1 && lines <= 1 && up > 0);
+    CHECK(abs(points) <= up / 30 && abs(lines) <= 1);               // as far back, but for the first reports, when the speed is not known yet
     touch(0, 0, NULL);
+    letPass(5000);
     begin();                                                    // slowly, too: less than a point a report adds up
     for (int step = 0; step <= 100; step++) touch2(0, -100, step, 900, step);
-    CHECK(points == 100 / SCROLL_UNITS_PER_POINT);
+    CHECK(points >= 100 * SCROLL_SLOWEST / 256 && points <= 100 * SCROLL_SLOWEST / 256 + 2);
     touch1(0, 300, 300); touch1(0, 340, 340);                   // one leaves later
     CHECK(placeX == x && placeY == y);
     now += 200;
@@ -122,21 +125,22 @@ int main(void) {
     touch(0, 2, (const int[][4]){ { 3, 40, 0, 2 }, { 7, 900, 60, 1 } });
     CHECK(placeX > x && !scrolls);
 
-    // The same travel, in either direction, split into small, large or uneven reports.
-    const int steps[] = { 1, 2, 3, 7, 32, 64, 511 };
+    // The same travel in the same time, in either direction, split into small or large reports.
+    const int steps[] = { 4, 8, 16, 32, 64 };
+    int whole = 0;
     for (int direction = -1; direction <= 1; direction += 2) {
         for (unsigned part = 0; part < sizeof steps / sizeof *steps; part++) {
             touch(0, 0, NULL);
             begin();
             x = placeX; y = placeY;
             touch2(0, 0, 0, 900, 0);
-            for (int distance = 0; distance < 1024;) {
-                distance += steps[part];
-                if (distance > 1024) distance = 1024;
-                now += (uint32_t)(distance % 23);                // delivery timing does not change the gain
+            for (int distance = steps[part]; distance <= 1024; distance += steps[part]) {
+                now += (uint32_t)steps[part] / 4 - 8;            // 4 steps a millisecond; touch2 adds the 8
                 touch2(0, 0, direction * distance, 900, direction * distance);
             }
-            CHECK(points == direction * 128 && lines == direction * 8);
+            if (!whole) whole = points;
+            CHECK(direction * points > 280 && direction * points < 340 && lines == points / POINTS_PER_LINE);
+            CHECK(abs(direction * points - abs(whole)) < 30);
             CHECK(placeX == x && placeY == y);
         }
     }
@@ -147,11 +151,11 @@ int main(void) {
         // Alternating fingers: each report has a half-unit average, which must accumulate.
         for (int step = 1; step <= 128; step++) {
             touch2(0, 0, direction * ((step + 1) / 2), 900, direction * (step / 2));
-            CHECK(points == direction * (step / 16));
+            CHECK(abs(points - direction * step * SCROLL_SLOWEST / 512) <= 1);
         }
-        CHECK(points == direction * 8 && lines == 0);
+        CHECK(abs(points - direction * 12) <= 1 && lines == 0);
         for (int step = 127; step >= 0; step--) touch2(0, 0, direction * ((step + 1) / 2), 900, direction * (step / 2));
-        CHECK(points == 0 && lines == 0);
+        CHECK(abs(points) <= 1 && lines == 0);
     }
     touch(0, 0, NULL);
     begin();
@@ -171,7 +175,41 @@ int main(void) {
     CHECK(points == 1 && lines == 0);
     touch(0, 0, NULL);
 
-    now += 200;
+    for (int direction = -1; direction <= 1; direction += 2) {     // a flick: it goes on, ever slower, until it stands
+        letPass(5000);
+        begin();
+        for (int step = 0; step <= 10; step++) touch2(0, 0, direction * step * 60, 900, direction * step * 60);
+        int dragged = points, before;
+        touch1(0, 0, direction * 600);                             // they do not leave together
+        touch(0, 0, NULL);
+        before = points; letPass(100);
+        int early = direction * (points - before);
+        before = points; letPass(100);
+        int later = direction * (points - before);
+        CHECK(early > 100 && later > 50 && later < early);
+        letPass(5000);
+        CHECK(direction * (points - dragged) > 1000 && direction * (points - dragged) < 3000 && abs(lines - points / POINTS_PER_LINE) <= 1);
+        before = points; letPass(1000);
+        CHECK(points == before);
+        // A finger put down holds it.
+        for (int step = 0; step <= 10; step++) touch2(0, 0, direction * step * 60, 900, direction * step * 60);
+        touch(0, 0, NULL);
+        letPass(100);
+        touch1(0, 0, 0);
+        before = points; letPass(1000);
+        CHECK(points == before);
+        touch(0, 0, NULL);
+        // Fingers that stop before they leave do not throw it, nor do slow ones.
+        for (int step = 0; step <= 10; step++) touch2(0, 0, direction * step * 60, 900, direction * step * 60);
+        now += 100;
+        before = points; touch(0, 0, NULL); letPass(1000);
+        CHECK(points == before);
+        for (int step = 0; step <= 30; step++) touch2(0, 0, direction * step * 4, 900, direction * step * 4);
+        before = points; touch(0, 0, NULL); letPass(1000);
+        CHECK(points == before);
+    }
+
+    letPass(5000);
     for (int thumbFirst = 0; thumbFirst < 2; thumbFirst++) {    // a thumb rests, and trembles, while a finger points
         begin();
         x = placeX; y = placeY;

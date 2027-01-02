@@ -92,6 +92,9 @@ void startApplication(const char *programName);
 Window *createWindow(const char *title, int width, int height, unsigned style);
 void closeWindow(Window *window);
 void redrawWindow(Window *window);
+// For scrolledFinely where there are rows: `offset` is how much of the first one is out of sight, and is changed.
+// How many rows it goes on.
+int rowsScrolled(int *offset, int points, int rowHeight);
 void raiseWindow(Window *window);
 void resizeWindow(Window *window, int width, int height);
 void retitleWindow(Window *window, const char *title);

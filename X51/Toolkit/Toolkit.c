@@ -105,6 +105,12 @@ void closeWindow(Window *window) {
 
 void redrawWindow(Window *window) { window->isStale = 1; }
 
+int rowsScrolled(int *offset, int points, int rowHeight) {
+    int place = *offset + points, rows = place / rowHeight - (place % rowHeight < 0);
+    *offset = place - rows * rowHeight;
+    return rows;
+}
+
 void raiseWindow(Window *window) { if (window->isOpen) sendMessage(&(struct WindowMessage){ .kind = WindowRaise, .window = window->number }); }
 
 void retitleWindow(Window *window, const char *title) {

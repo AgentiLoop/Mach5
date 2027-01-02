@@ -892,9 +892,9 @@ static void pointer(Window *shown, enum WindowMessageKind kind, int x, int y, ui
     uint32_t now = milliseconds();
     if (lastClick && now - lastClick < 400) { back(); lastClick = 0; } else lastClick = now;
 }
-static void scroll(Window *shown, int lines) {
+static void scroll(Window *shown, int lines, int points) {
     if (grid) {
-        gridScroll += lines * rounded(32 * gridScale());
+        gridScroll += points ? points : lines * rounded(32 * gridScale());
         if (gridScroll < 0) gridScroll = 0;
         if (gridScroll > gridScrollLimit()) gridScroll = gridScrollLimit();
         hovered = -1;
@@ -946,7 +946,7 @@ int main(int count, char **arguments) {
     window->x = window->y = 0;
     window->draw = draw; window->resized = changedSize; window->pointerEvent = pointer;
     window->focusChanged = changeFocus;
-    window->keyPressed = pressKey; window->scrolled = scroll;
+    window->keyPressed = pressKey; window->scrolledFinely = scroll;
     Menu *menu = createMainMenu("GameChanger", "Game Changer, with its original artwork and catalog, for X51.");
     addMenuItem(menu, "Atari 2600 Games", 'v', launchVCS);
     addMenuItem(menu, "Arcade Games", 'a', launchArcade);

@@ -809,6 +809,7 @@ static void runBluetooth(void) {
         for (uint32_t index = 0; index < DEVICE_LIMIT; index++) if (devices[index].isThere) { tendDevice(&devices[index]); connected += devices[index].isConnected != 0; }
         sendAll();
         repeatKeys();
+        coastScrolling();
         if (hasInput || inputIsWaiting()) { hasInput = 0; inputWasAdded(); }
         sleepOn(&bluetoothChannel, 0, readTimeBase() + ticksFromMilliseconds(connected || calling || commandCount ? 4 : 20));
     }
