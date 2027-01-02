@@ -907,6 +907,7 @@ static void activateProgram(const char *name) {
 
 #define KEEP_MILLISECONDS 300       // after something has happened; the computer runs on longer than that when it is told to stop
 static int keepsDesktopSoon;
+static int awaitsOwnSize;            // the second display has a smaller size for its first seconds (holdOwnSize); nothing is kept as it is then
 static uint32_t keepTime;
 static char *keptDesktop;           // what the file says
 
@@ -932,7 +933,7 @@ static char *describeDesktop(void) {
 // Written beside the old one and moved over it, so that there is always a whole one.
 static void keepDesktop(void) {
     char path[128], newPath[128];
-    if (action != ActionNone) { keepTime = x51Milliseconds() + KEEP_MILLISECONDS; return; }     // where it ends counts
+    if (action != ActionNone || awaitsOwnSize) { keepTime = x51Milliseconds() + KEEP_MILLISECONDS; return; }     // where it ends counts
     keepsDesktopSoon = 0;
     if (isStillStarting() || !systemSettings.remembersDesktop || !desktopPath(path, "") || !desktopPath(newPath, ".new")) return;
     char *text = describeDesktop();
@@ -1607,6 +1608,11 @@ static int openWindowFor(Client *client, const struct WindowMessage *message) {
     int position = windowCount++;
     for (; position > 0 && layerOf(windows[position - 1]) > layerOf(window); position--) windows[position] = windows[position - 1];
     windows[position] = window;
+    if (last && awaitsOwnSize) {
+        window->hasFrameBefore = 1;
+        window->frameBefore = (Rectangle){ last->x, last->y, last->width, last->height + titleHeight(window) };
+        window->frameAfter = frameOf(window);
+    }
     if (last) bringBack(window, last);
     if (window->isMinimized) tellMinimized(window);
     damageWindow(window);
@@ -2404,7 +2410,7 @@ static int beginTrial(const DisplayChoice *wanted, uint32_t milliseconds) {
 
 // The old size again, and every window that nobody has moved since where it was.
 static void endTrial(void) {
-    trial.isActive = 0;
+    trial.isActive = awaitsOwnSize = 0;
     for (int index = 0; index < windowCount; index++) {
         DeskWindow *window = windows[index];
         window->hasFrameBefore = window->hasFrameBefore && window->x == window->frameAfter.x && window->y == window->frameAfter.y;
@@ -2438,10 +2444,28 @@ static void answerDisplay(const Client *client) {
     for (int index = 0; index < 3; index++) write(client->channel, &messages[index], sizeof messages[index]);
 }
 
+// A Thunderbolt display in two halves went black at some starts when its picture became larger two seconds after the first one, and
+// did not when somebody chose that later. So it begins with the first display's size, as a trial that ends with its own one.
+#define OWN_SIZE_MILLISECONDS 10000
+#define HELD_DISPLAY 1
+static DisplayChoice firstSize;
+static void holdOwnSize(DisplayChoice *sizes) {
+    if (trial.isActive || (sizes[HELD_DISPLAY].width <= firstSize.width && sizes[HELD_DISPLAY].height <= firstSize.height)) return;
+    memcpy(trial.before, sizes, sizeof trial.before);
+    sizes[HELD_DISPLAY] = firstSize;
+    for (int index = 0; index < windowCount; index++) windows[index]->hasFrameBefore = 0;
+    trial.isActive = awaitsOwnSize = 1;
+    trial.deadline = x51Milliseconds() + OWN_SIZE_MILLISECONDS;
+}
+
 // After a monitor came or went, or one of those settings was changed.
 static void considerScreens(void) {
     if (!monitorsHaveChanged && systemSettings.displays == shownDisplays && systemSettings.mainDisplay == shownMain) return;
     if (monitorsHaveChanged) hasNoWide = 0;
+    if (monitorsHaveChanged && screenCount == 1 && canBeWide()) { // the second one has come just now
+        if (awaitsOwnSize) trial.deadline = x51Milliseconds() + OWN_SIZE_MILLISECONDS;
+        holdOwnSize(chosenSizes);
+    }
     monitorsHaveChanged = 0;
     if (canBeWide() || screenCount > 1) {
         if (changeDisplay(chosenSizes) == 0) tellDisplay();
@@ -2459,7 +2483,7 @@ static void requestDisplay(int display, int width, int height, int wantedScale, 
         wanted[display] = choice;
         if (!isSameChoice(choice, chosenSizes[display])) status = trialMilliseconds ? beginTrial(wanted, trialMilliseconds) : changeDisplay(wanted);
         if (status == 0 && !trialMilliseconds) {
-            trial.isActive = 0;
+            trial.isActive = awaitsOwnSize = 0;
             for (int number = 0; number < 2; number++) { // the other's too: without one of its own it would follow this one
                 char size[32];
                 snprintf(size, sizeof size, "%d %d %d", chosenSizes[number].width, chosenSizes[number].height, chosenSizes[number].scale);
@@ -2493,6 +2517,8 @@ static void prepareDisplay(void) {
         }
         sizes[number].scale = scaleOfSize(sizes[number].width, sizes[number].height, sizes[number].scale);
     }
+    firstSize = (DisplayChoice){ (int)display.width, (int)display.height, scaleOfSize((int)display.width, (int)display.height, 1) };
+    if (firstSize.scale && x51ControlDisplay(X51DisplaySecondState, 0) > 0) holdOwnSize(sizes);
     status = sizes[0].scale && sizes[1].scale ? changeDisplay(sizes) : -X51ErrorInvalid;
     if (status == -X51ErrorOutOfMemory && canBeWide()) { hasNoWide = 1; status = changeDisplay(sizes); }
     if (status < 0) stopWith("display", status);
