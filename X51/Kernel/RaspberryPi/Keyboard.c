@@ -9,7 +9,11 @@
 #define REPEAT_AFTER 400u           // milliseconds
 #define REPEAT_EVERY 33u
 
-typedef struct { uint8_t keys[KEY_COUNT], light, shownLight; } Keyboard;
+#define KEY_F1 0x3Au
+#define KEY_F2 0x3Bu
+#define FN_IS_HELD 2u               // in the byte behind the keys
+
+typedef struct { uint8_t keys[KEY_COUNT], light, shownLight, hasFn; } Keyboard;
 
 static uint32_t modifiers;          // as in input events; one state for all keyboards
 static uint32_t repeatedKey;        // 0: none
@@ -23,7 +27,11 @@ static int hasKey(const uint8_t *keys, uint8_t key) {
 static void takeKeys(UsbReader *reader, const uint8_t *report, uint32_t byteCount) {
     Keyboard *keyboard = reader->state;
     if (byteCount < 2 + KEY_COUNT) return;
-    const uint8_t *keys = report + 2;
+    uint8_t keys[KEY_COUNT];
+    memcpy(keys, report + 2, KEY_COUNT);
+    if (keyboard->hasFn && byteCount > 2 + KEY_COUNT && !(report[2 + KEY_COUNT] & FN_IS_HELD)) {
+        for (uint32_t index = 0; index < KEY_COUNT; index++) keys[index] = keys[index] == KEY_F1 ? X51_KEY_DARKER : keys[index] == KEY_F2 ? X51_KEY_BRIGHTER : keys[index];
+    }
     if (keys[0] && keys[0] < FIRST_KEY) return;
     uint32_t held = report[0] | report[0] >> 4;     // left and right are alike
     modifiers = (modifiers & X51_MODIFIER_CAPS_LOCK) | (held & 2 ? X51_MODIFIER_SHIFT : 0) | (held & 1 ? X51_MODIFIER_CONTROL : 0)
@@ -82,6 +90,7 @@ int openKeyboard(UsbReader *reader, uint32_t subclass, uint32_t protocol) {
 int openWirelessKeyboard(UsbReader *reader) {
     reader->state = kernelAllocate(reader->stateSize = sizeof(Keyboard));
     if (!reader->state) return -X51ErrorOutOfMemory;
+    ((Keyboard *)reader->state)->hasFn = 1;
     reader->take = takeKeys;
     reader->leave = leaveKeyboard;
     return 0;

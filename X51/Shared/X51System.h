@@ -304,6 +304,9 @@ struct X51InputEvent {
     uint32_t value;             // key: modifiers; pointer and button: x << 16 | y; scroll: lines
     uint32_t milliseconds;      // since the machine started
 };
+// Two keys USB has no usage for among those of keyboards: a display's brightness, F1 and F2 without Fn on a Mac's.
+#define X51_KEY_DARKER          0xE8
+#define X51_KEY_BRIGHTER        0xE9
 #define X51_MODIFIER_SHIFT      1
 #define X51_MODIFIER_CONTROL    2
 #define X51_MODIFIER_OPTION     4

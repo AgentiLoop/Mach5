@@ -175,6 +175,7 @@ void noteTime(uint32_t seconds) { if (seconds > wallClockSeconds()) setWallClock
 static void __attribute__((noreturn)) stayStopped(void) { for (;;) __asm__ volatile("msr daifset, #15; wfi"); }
 
 void switchPower(uint32_t action) {
+    brightenForStart();
     stopDrive();
     if (action != X51PowerRestart) {
         prepareToPanic();       // so that this can be read

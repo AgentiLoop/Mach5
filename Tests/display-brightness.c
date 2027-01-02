@@ -40,10 +40,11 @@ static int askUsbDevice(UsbDevice *device, uint32_t request, uint32_t value, uin
     if (ignores) ignores--; else memcpy(kept, data, 6);
     return 0;
 }
+static UsbReader reader;
+static void sleepMilliseconds(uint32_t milliseconds) { for (uint32_t end = now + milliseconds; now < end; now += 5) if (reader.tend) reader.tend(&reader); }
 #include "../X51/Kernel/AppleSilicon/Brightness.c"
 
 static uint32_t keptBrightness(void) { return kept[0] | (uint32_t)kept[1] << 8 | (uint32_t)kept[2] << 16; }
-static UsbReader reader;
 static int plugIn(UsbDevice *device, uint32_t interfaceNumber) { free(reader.state); reader = (UsbReader){ .device = device, .interfaceNumber = interfaceNumber }; return openBrightness(&reader); }
 static void letPass(uint32_t milliseconds) { for (uint32_t end = now + milliseconds; now < end; now += 8) reader.tend(&reader); }
 int main(void) {
@@ -78,6 +79,12 @@ int main(void) {
     letPass(300);
     assert(readBrightness() == 30 && keptBrightness() == 16480);
     for (uint32_t percent = 0; percent <= 100; percent++) { setBrightness(percent); letPass(200); assert(shown == (int)percent && settled == (int)percent); }
+    setBrightness(0); letPass(200); brightenForStart();
+    assert(keptBrightness() == 27200);            // not dark at the next start
+    setBrightness(80); letPass(200); sets = 0; brightenForStart();
+    assert(!sets && readBrightness() == 80);
+    setBrightness(10); letPass(200); refuses = 1000000; uint32_t before = now; brightenForStart();
+    assert(now - before <= 1000);               // and nobody waits for ever
     free(reader.state);
     puts("display brightness: right");
 }

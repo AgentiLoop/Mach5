@@ -287,6 +287,19 @@ static void prepareSounds(void) {
     loadBeep();
 }
 
+#define BRIGHTNESS_STEP 5
+#define LEAST_BRIGHTNESS_AT_START 50
+static void keepBrightness(int brightness) {
+    char text[16];
+    systemSettings.brightness = brightness;
+    snprintf(text, sizeof text, "%d", brightness);
+    saveSetting("System", "brightness", text);
+}
+// At the start it is never so dark that somebody takes the display for broken.
+static void startBrightness(void) {
+    int kept = systemSettings.brightness, first = kept < 0 ? 100 : kept < LEAST_BRIGHTNESS_AT_START ? LEAST_BRIGHTNESS_AT_START : kept;
+    if (x51ControlDisplay(X51DisplaySetBrightness, (uintptr_t)first) >= 0 && first != kept) keepBrightness(first);
+}
 static void takeBrightness(void) { if (systemSettings.brightness >= 0) x51ControlDisplay(X51DisplaySetBrightness, (uintptr_t)systemSettings.brightness); }
 
 // As loud as the volume says, whose square is closer to what the ear makes of it.
@@ -1499,12 +1512,24 @@ static void toggleMenus(void) {
     if (underPointer && underPointer->isHidden) pointAt(NULL);
 }
 
+static int isBrightnessKey(uint32_t key) { return key == X51_KEY_DARKER || key == X51_KEY_BRIGHTER; }
+static void tellEveryone(const struct WindowMessage *message);
+static void stepBrightness(int step) {
+    int brightness = systemSettings.brightness + step;
+    if (x51ControlDisplay(X51DisplayHasSecond, 0) <= 0) return;
+    brightness = brightness < 0 ? 0 : brightness > 100 ? 100 : brightness;
+    if (brightness == systemSettings.brightness || x51ControlDisplay(X51DisplaySetBrightness, (uintptr_t)brightness) < 0) return;
+    keepBrightness(brightness);
+    tellEveryone(&(struct WindowMessage){ .kind = WindowSettingsChanged });
+}
+
 static int monitorsHaveChanged;
 
 static void handleInput(const struct X51InputEvent *event) {
     static int menuKeyIsHeld;       // a key held down comes again and again
     switch (event->kind) {
     case X51InputKeyDown:
+        if (isBrightnessKey(event->code)) { stepBrightness(event->code == X51_KEY_BRIGHTER ? BRIGHTNESS_STEP : -BRIGHTNESS_STEP); break; }
         noteUse(focused);
         if (event->code == 0x29 && (event->value & ~(uint32_t)X51_MODIFIER_CAPS_LOCK) == X51_MODIFIER_COMMAND) {
             if (!menuKeyIsHeld) toggleMenus();
@@ -1513,6 +1538,7 @@ static void handleInput(const struct X51InputEvent *event) {
         else sendTo(focused, (struct WindowMessage){ .kind = WindowKeyDown, .value = event->code, .detail = event->value });
         break;
     case X51InputKeyUp:
+        if (isBrightnessKey(event->code)) break;
         if (event->code == 0x29 && menuKeyIsHeld) { menuKeyIsHeld = 0; break; }
         sendTo(focused, (struct WindowMessage){ .kind = WindowKeyUp, .value = event->code });
         break;
@@ -2540,7 +2566,7 @@ static void prepareDisplay(void) {
     if (status == 0) status = loadFont(&boldFont, "/System/Fonts/MeridianBold");
     if (status < 0) stopWith("display", status);
     loadSystemSettings();
-    takeBrightness();
+    startBrightness();
     DisplayChoice sizes[2] = { { (int)display.width, (int)display.height, 0 } };     // scale 0: of one kept without: the usual one
     for (int number = 0; number < 2; number++) {
         char size[32], *end;

@@ -202,6 +202,7 @@ void closeHelper(void);
 void startDrive(void);
 int driveIsReady(void);                 // waits until it is; 0: it will not be
 void stopDrive(void);
+void brightenForStart(void);            // Brightness.c
 uint32_t driveBlockCount(void);
 int readDrive(uint32_t firstBlock, uint32_t blockCount, void *memory);
 void letDriveBeWritten(uint32_t firstBlock, uint32_t blockCount);      // only there. Before that, nowhere

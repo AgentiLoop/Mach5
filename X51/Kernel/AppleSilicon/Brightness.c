@@ -15,6 +15,7 @@
 #define DARKEST                 400u            // in hundredths of a candela a square meter; it still shows a picture then
 #define BRIGHTEST               54000u
 
+#define LEAST_AT_START          50
 #define PAUSE_MILLISECONDS      50u
 #define MOST_ATTEMPTS           1200u           // a minute
 
@@ -91,4 +92,11 @@ int setBrightness(uint32_t percent) {
     if (percent > 100) return -X51ErrorInvalid;
     wanted = (int)percent;
     return 0;
+}
+
+// Before the Mac restarts: the display keeps what it has, and takes nothing for a while after its start. So it is not left dark.
+void brightenForStart(void) {
+    if (!isThere || readBrightness() >= LEAST_AT_START) return;
+    wanted = LEAST_AT_START;
+    for (uint32_t waited = 0; isThere && settled != wanted && waited < 1000; waited += 10) sleepMilliseconds(10);
 }
