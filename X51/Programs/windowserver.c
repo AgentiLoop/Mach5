@@ -907,6 +907,7 @@ static void activateProgram(const char *name) {
 
 #define KEEP_MILLISECONDS 300       // after something has happened; the computer runs on longer than that when it is told to stop
 static int keepsDesktopSoon;
+static int showsDetecting;           // the notice before the second display gets its own size
 static int awaitsOwnSize;            // the second display has a smaller size for its first seconds (holdOwnSize); nothing is kept as it is then
 static uint32_t keepTime;
 static char *keptDesktop;           // what the file says
@@ -1907,6 +1908,24 @@ static void drawPart(Rectangle part, int covering, int isOwed) {
     for (int index = covering + 1; index < windowCount; index++) drawDeskWindow(windows[index]);
 }
 
+// In the middle of each display, and what is behind it is seen through it.
+#define DETECTING_TEXT "Detecting Screen Res"
+static Rectangle detectingFrame(int number) {
+    int width = textWidth(&boldFont, DETECTING_TEXT) + 64, height = boldFont.cellHeight + 40;
+    return (Rectangle){ screens[number].x + (screens[number].width - width) / 2, screens[number].y + (screens[number].height - height) / 2, width, height };
+}
+static void showDetecting(int isShown) {
+    showsDetecting = isShown;
+    for (int number = 0; number < screenCount; number++) damage(detectingFrame(number));
+}
+static void drawDetecting(void) {
+    for (int number = 0; number < screenCount; number++) {
+        Rectangle frame = detectingFrame(number);
+        fill(&glass, frame.x, frame.y, frame.width, frame.height, 0x90060810)->cornerRadius = (uint32_t)frame.height / 2;
+        drawText(&boldFont, &glass, frame.x + 32, frame.y + 20, DETECTING_TEXT, 0xFFFFFFFF);
+    }
+}
+
 static Rectangle withShadow(Rectangle frame) { return (Rectangle){ frame.x - SHADOW_REACH, frame.y - SHADOW_REACH, frame.width + 2 * SHADOW_REACH, frame.height + 2 * SHADOW_REACH + SHADOW_DROP }; }
 
 // Where a bare window, as the dock's, has anything at all: most of it is clear.
@@ -1961,7 +1980,7 @@ static int cutOut(Rectangle *parts, int *count, int most, Rectangle above) {
 static int bringCovered(Rectangle whole, int covering, int isOwed) {
     static int file = -1, attempts;
     static uint32_t lastAttempt;
-    if (carry.isActive || glowCount || whole.width * whole.height < COVERED_LEAST) return 0;
+    if (carry.isActive || showsDetecting || glowCount || whole.width * whole.height < COVERED_LEAST) return 0;
     if (file < 0) { // its driver may come later
         if (attempts == 10 || (attempts && x51Milliseconds() - lastAttempt < 3000)) return 0;
         attempts++;
@@ -2019,7 +2038,7 @@ static int hasNoLayers;             // it could not show them once, at this size
 
 static int findParts(int index, Direct *direct) { // 0: it cannot
     const DeskWindow *window = windows[index];
-    if (!otherGlass.memory || glassIsStretched || hasNoLayers || carry.isActive || glowCount || window->phase != PhaseSteady || window->isHidden || window->isShaded || window->lagX || window->lagY || window->lagHeight
+    if (!otherGlass.memory || glassIsStretched || hasNoLayers || carry.isActive || showsDetecting || glowCount || window->phase != PhaseSteady || window->isHidden || window->isShaded || window->lagX || window->lagY || window->lagHeight
         || !window->contents.memory || window->contents.scale != glass.scale) return 0;
     Rectangle whole = intersection((Rectangle){ window->x, window->y + titleHeight(window), window->width, window->contents.height }, (Rectangle){ 0, 0, glass.width, glass.height });
     if (isEmpty(whole)) return 0;
@@ -2138,6 +2157,7 @@ static void putTogether(const Direct *direct) { // what is stale of the glass
         }
     }
     if (carry.isActive) placeSurface(X51DrawBlend, &carry.picture, &glass, pointerX - carry.hotX, pointerY - carry.hotY)->opacity = 225;
+    if (showsDetecting) drawDetecting();
     clearClip();
 }
 
@@ -2411,6 +2431,7 @@ static int beginTrial(const DisplayChoice *wanted, uint32_t milliseconds) {
 // The old size again, and every window that nobody has moved since where it was.
 static void endTrial(void) {
     trial.isActive = awaitsOwnSize = 0;
+    if (showsDetecting) showDetecting(0);
     for (int index = 0; index < windowCount; index++) {
         DeskWindow *window = windows[index];
         window->hasFrameBefore = window->hasFrameBefore && window->x == window->frameAfter.x && window->y == window->frameAfter.y;
@@ -2444,9 +2465,12 @@ static void answerDisplay(const Client *client) {
     for (int index = 0; index < 3; index++) write(client->channel, &messages[index], sizeof messages[index]);
 }
 
-// A Thunderbolt display in two halves went black at some starts when its picture became larger two seconds after the first one, and
-// did not when somebody chose that later. So it begins with the first display's size, as a trial that ends with its own one.
-#define OWN_SIZE_MILLISECONDS 10000
+// A Thunderbolt display in two halves went black at some starts when its picture became larger two seconds after the first one. So it
+// begins with the first display's size, as a trial that ends with its own one: when the desktop is there and the display answers.
+#define DETECTING_LOOKS 200             // milliseconds from one look to the next
+#define DETECTING_SHOWN 1500            // so long the notice can be read
+#define DETECTING_LIMIT 10000           // one that never says anything of itself gets its size then
+static uint32_t heldSince;
 #define HELD_DISPLAY 1
 static DisplayChoice firstSize;
 static void holdOwnSize(DisplayChoice *sizes) {
@@ -2455,7 +2479,18 @@ static void holdOwnSize(DisplayChoice *sizes) {
     sizes[HELD_DISPLAY] = firstSize;
     for (int index = 0; index < windowCount; index++) windows[index]->hasFrameBefore = 0;
     trial.isActive = awaitsOwnSize = 1;
-    trial.deadline = x51Milliseconds() + OWN_SIZE_MILLISECONDS;
+    heldSince = x51Milliseconds();
+    trial.deadline = heldSince + DETECTING_LOOKS;
+}
+static int heldDisplayAnswers(void) { return x51ControlDisplay(X51DisplaySecondState, 0) == X51SecondShows && x51ControlDisplay(X51DisplayGetBrightness, 0) >= 0; }
+static int ownSizeMayCome(void) {
+    uint32_t now = x51Milliseconds();
+    if (showsDetecting) return 1;
+    trial.deadline = now + DETECTING_LOOKS;
+    if (isStillStarting() || (!heldDisplayAnswers() && now - heldSince < DETECTING_LIMIT)) return 0;
+    showDetecting(1);
+    trial.deadline = now + DETECTING_SHOWN;
+    return 0;
 }
 
 // After a monitor came or went, or one of those settings was changed.
@@ -2463,7 +2498,7 @@ static void considerScreens(void) {
     if (!monitorsHaveChanged && systemSettings.displays == shownDisplays && systemSettings.mainDisplay == shownMain) return;
     if (monitorsHaveChanged) hasNoWide = 0;
     if (monitorsHaveChanged && screenCount == 1 && canBeWide()) { // the second one has come just now
-        if (awaitsOwnSize) trial.deadline = x51Milliseconds() + OWN_SIZE_MILLISECONDS;
+        if (awaitsOwnSize) heldSince = x51Milliseconds();
         holdOwnSize(chosenSizes);
     }
     monitorsHaveChanged = 0;
@@ -2484,6 +2519,7 @@ static void requestDisplay(int display, int width, int height, int wantedScale, 
         if (!isSameChoice(choice, chosenSizes[display])) status = trialMilliseconds ? beginTrial(wanted, trialMilliseconds) : changeDisplay(wanted);
         if (status == 0 && !trialMilliseconds) {
             trial.isActive = awaitsOwnSize = 0;
+            if (showsDetecting) showDetecting(0);
             for (int number = 0; number < 2; number++) { // the other's too: without one of its own it would follow this one
                 char size[32];
                 snprintf(size, sizeof size, "%d %d %d", chosenSizes[number].width, chosenSizes[number].height, chosenSizes[number].scale);
@@ -2573,7 +2609,7 @@ int main(void) {
         }
         if (readyCount > 0) for (int index = 0; index < CLIENT_LIMIT; index++) if (entries[2 + index].ready && clients[index].channel >= 0) readClient(&clients[index]);
         if (readyCount > 0 && entries[1].ready) acceptClient(port);
-        if (trial.isActive && (int)(x51Milliseconds() - trial.deadline) >= 0) { endTrial(); tellDisplay(); }
+        if (trial.isActive && (int)(x51Milliseconds() - trial.deadline) >= 0 && (!awaitsOwnSize || ownSizeMayCome())) { endTrial(); tellDisplay(); }
         considerScreens();
         int hidePointer = focused && isPresent(focused) && focused->client && focused->client->hidesPointer;
         if (hidePointer && isWhole(focused)) {      // it has one display, and hides the pointer only there
