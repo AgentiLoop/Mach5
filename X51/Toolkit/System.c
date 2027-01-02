@@ -31,6 +31,8 @@ void loadSystemSettings(void) {
     systemSettings.dockEdge = settingNumber("dockEdge", DockAtRight, DockAtBottom, DockAtTop);
     systemSettings.dockOpacity = settingNumber("dockOpacity", 100, 0, 100);
     systemSettings.fileDockEdge = settingNumber("fileDockEdge", DockAtBottom, DockAtBottom, DockAtTop);
+    systemSettings.dockStart = settingNumber("dockStart", 0, 0, WINDOW_LARGEST);
+    systemSettings.dockEnd = settingNumber("dockEnd", WINDOW_LARGEST, 0, WINDOW_LARGEST);      // not yet known: all of it
     systemSettings.fileDockLength = settingNumber("fileDockLength", 0, 0, WINDOW_LARGEST);
     systemSettings.displays = settingNumber("displays", DisplaysSecondAtRight, DisplaysMirrored, DisplaysSecondAtLeft);
     systemSettings.mainDisplay = settingNumber("mainDisplay", 0, 0, 1);

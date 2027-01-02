@@ -257,6 +257,7 @@ typedef struct {
     int dockEdge;               // of the screen, where it stands: DockAtBottom, ...
     int dockOpacity;            // of its shelf, 0 to 100; the icons are always solid
     int fileDockEdge;           // of the dock for files, which ends in the corner at the right or at the bottom; the rest is as the other dock has it
+    int dockStart, dockEnd;     // the part of its edge the dock for programs takes; it says so, and Files has no tiles there
     int fileDockLength;         // that it takes of its edge; Files says so, and the other dock leaves it free
     int displays;               // what a second display shows: DisplaysMirrored, ...
     int mainDisplay;            // which has the dock and the menus if that is something else: 0 the first, 1 the second

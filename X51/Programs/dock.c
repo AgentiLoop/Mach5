@@ -569,6 +569,17 @@ static void takePlace(void) { // side docks start at the top; horizontal docks s
     for (int index = 0; index <= powerPlace(); index++) { items[index].x = slotLeft(index); items[index].moveStart = 0; }
 }
 
+static void changeNumber(const char *name, int number);
+// Not while it is being dragged to another size, or on its way to another edge.
+static void tellPlace(void) {
+    int end = shelfLeft + shelfWidth;
+    if (isScaling || edge != systemSettings.dockEdge || (systemSettings.dockStart == shelfLeft && systemSettings.dockEnd == end)) return;
+    systemSettings.dockStart = shelfLeft;
+    systemSettings.dockEnd = end;
+    changeNumber("dockStart", shelfLeft);
+    changeNumber("dockEnd", end);
+}
+
 // Takes the wanted size, or the largest that there is room for.
 static int takenStart, takenEnd;    // the room it was fitted into
 static void takeIconSize(int wanted) {
@@ -578,6 +589,7 @@ static void takeIconSize(int wanted) {
     do shelfWidth = 2 * SHELF_PADDING + (powerPlace() + 1) * SLOT_WIDTH + DIVIDER_WIDTH;
     while (shelfWidth > roomEnd() - roomStart() && iconSize > DOCK_SMALLEST_ICON && iconSize--);
     takePlace();
+    tellPlace();
 }
 
 static void considerHiding(void) {
@@ -773,6 +785,7 @@ static void startOwnOrder(void) {
 
 static void takeSettings(void) {
     if (!isScaling && (systemSettings.dockIconSize != iconSize || takenStart != roomStart() || takenEnd != roomEnd())) takeIconSize(systemSettings.dockIconSize);
+    tellPlace();
     stopRepeating(changeEdge);
     if (edge != systemSettings.dockEdge) repeatEvery(systemSettings.hasMovement ? SLIDE_MILLISECONDS + 80 : 1, changeEdge);
     considerHiding();

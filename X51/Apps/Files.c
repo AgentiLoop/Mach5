@@ -355,17 +355,18 @@ static int gridTop(void) {
     return edge == DockAtTop ? 0 : (desktop->window->height - (edge == DockAtBottom ? 0 : DOCK_PADDING)) % gridStep;
 }
 
-// Whether a dock that is always there is over that place. The dock for programs grows with those that run: its whole edge counts.
+// Whether a dock that is always there is over that place.
 static int isUnderDock(Place place) {
-    int width = desktop->window->width, height = desktop->window->height;
-    const struct { int edge, depth, length; } docks[] = {
-        { systemSettings.dockEdge, DOCK_DEPTH(systemSettings.dockIconSize), width + height },
-        { systemSettings.fileDockEdge, FILE_DOCK_DEPTH(systemSettings.dockIconSize), systemSettings.fileDockLength - DOCK_PADDING } };
+    int width = desktop->window->width, height = desktop->window->height, filesEdge = systemSettings.fileDockEdge;
+    int filesEnd = filesEdge == DockAtLeft || filesEdge == DockAtRight ? height : width;
+    const struct { int edge, depth, start, end; } docks[] = {
+        { systemSettings.dockEdge, DOCK_DEPTH(systemSettings.dockIconSize), systemSettings.dockStart, systemSettings.dockEnd },
+        { filesEdge, FILE_DOCK_DEPTH(systemSettings.dockIconSize), filesEnd - systemSettings.fileDockLength + DOCK_PADDING, filesEnd } };
     for (int index = 0; index < 2 && !systemSettings.dockHides; index++) {
-        int edge = docks[index].edge, isUpright = edge == DockAtLeft || edge == DockAtRight, length = docks[index].length;
+        int edge = docks[index].edge, isUpright = edge == DockAtLeft || edge == DockAtRight;
         int fromEdge = edge == DockAtLeft ? place.x : edge == DockAtTop ? place.y : edge == DockAtRight ? width - place.x - tileWidth : height - place.y - place.height;
-        int fromEnd = isUpright ? height - place.y - place.height : width - place.x - tileWidth;
-        if (fromEdge < docks[index].depth && fromEnd < length) return 1;
+        int start = isUpright ? place.y : place.x, end = start + (isUpright ? place.height : tileWidth);
+        if (fromEdge < docks[index].depth && start < docks[index].end && end > docks[index].start) return 1;
     }
     return 0;
 }
@@ -3080,8 +3081,8 @@ static void takeSettings(void) {
     const Font *const fonts[] = { &tinyFont, &fineFont, &middleFont, &smallFont };
     const Font *font = fonts[systemSettings.iconTextSize + 1];
     const int widths[] = { 96, 144, 192, 68 + TILE_LINES * (font->cellHeight - 1) };     // the last as tiles were before there was the grid
-    static int cornersBefore[4];
-    const int corners[4] = { systemSettings.dockEdge, systemSettings.fileDockEdge, systemSettings.fileDockLength, systemSettings.dockHides };
+    static int cornersBefore[6];
+    const int corners[6] = { systemSettings.dockEdge, systemSettings.dockStart, systemSettings.dockEnd, systemSettings.fileDockEdge, systemSettings.fileDockLength, systemSettings.dockHides };
     int step = systemSettings.iconNameWidth == 3 ? FILE_DOCK_DEPTH(systemSettings.dockIconSize) : 0, width = step ? step : widths[systemSettings.iconNameWidth];
     int isOther = font != nameFont || width != tileWidth || step != gridStep, hasMoved = memcmp(corners, cornersBefore, sizeof corners) != 0;
     nameFont = font;

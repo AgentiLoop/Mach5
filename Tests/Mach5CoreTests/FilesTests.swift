@@ -571,6 +571,34 @@ final class FilesTests: DesktopTestCase {
         XCTAssertEqual([now[1][0] - now[0][0], now[1][1] - now[0][1]], [96, 0], "what was linked is apart")
     }
 
+    /// Where the dock for programs ends the grid goes on to the edge of the screen: a tile over the basket is as good as any other.
+    func testATileStandsBetweenTheDocksAtTheEdge() throws {
+        let computer = try clearedComputer("echo a > a; chmod 666 a", docks: nil)
+        func set(_ name: String, _ value: Int) throws { _ = try output(of: "attr /Home/.desktop/System \(name) \(value)", computer) }
+        func restart() throws {
+            let count = computer.restartCount
+            computer.console.type("sync; shutdown -r\n")
+            for _ in 0..<300 where computer.restartCount == count { try computer.run(Mach5Computer.coreFrequency / 100) }
+            try computer.run(Mach5Computer.coreFrequency * 3)
+        }
+        try set("iconNameWidth", 3)
+        try set("dockIconSize", 32)         // tiles of 80; the dock for programs ends far above the basket
+        try restart()
+        let end = try XCTUnwrap(Int(try output(of: "attr /Home/.desktop/System dockEnd", computer).split(separator: "\n").last ?? ""))
+        XCTAssertLessThan(end, 640)
+        let start = try place(of: "a", computer)
+        try drag((start.x + 40, start.y + 28), (1236, 660), computer)
+        var now = try place(of: "a", computer)
+        XCTAssertEqual([now.x, now.y], [1280 - 4 - 80, 800 - 2 * 80])
+        try restart()
+        now = try place(of: "a", computer)
+        XCTAssertEqual([now.x, now.y], [1196, 640])
+        // Where the dock is it still goes beside that.
+        try drag((1236, 668), (1200, 300), computer)
+        now = try place(of: "a", computer)
+        XCTAssertEqual(now.x, 1116)
+    }
+
     func testAFolderAsAList() throws {
         let computer = try clearedComputer("mkdir Work; cd Work; mkdir Box; echo 1 > a; echo 12345678 > b; echo 123 > \(Self.longNames[0]); cd ..; chmod -R 777 Work; chmod 777 Work Work/*")
         try doubleClick(icon(try place(of: "Work", computer)), computer)
