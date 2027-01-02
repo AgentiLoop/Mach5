@@ -22,15 +22,18 @@
 
 #define TILE_HEIGHT 100         // with a name of up to two lines; the third adds to it
 #define TILE_LINES 3            // a longer name is cut in its middle
-#define PLATE_WIDTH 68          // what is lit behind a selected icon
-#define ICON_SIZE 52
+#define GRID_LINES 2            // of a name in a tile of the grid
+#define PLATE_WIDTH (tileIcon + 16)     // what is lit behind a selected icon
+#define USUAL_ICON 52
 #define ICON_TOP 6
-#define LABEL_TOP 60
+#define LABEL_TOP (ICON_TOP + tileIcon + labelGap)
 #define LINE_SPACING (nameFont->cellHeight - 1)
 #define SNAP_REACH 24
 #define ICONS_TOP 184           // on the desktop, clear of the main menu in its corner
 #define MAIN_MENU_RIGHT 144     // the dock for files leaves its corner free, as that for programs does
 #define MAIN_MENU_BOTTOM 192
+#define DOCK_PADDING 4          // at both ends of the dock for files
+#define DOCK_LINE_GAP 4         // there, between an icon and its name
 #define AUTOMATIC_GAP 8         // icons nobody has placed stand apart, so that they are not joined
 
 #define HEADER_HEIGHT 38
@@ -48,6 +51,10 @@
 static Font tinyFont, fineFont, middleFont;
 static const Font *nameFont = &smallFont;   // for the names of files
 static int tileWidth = 192;                 // of an icon with its name
+static int tileIcon = USUAL_ICON, labelGap = 2;     // the icon itself, and what is between it and its name
+// Tiles are as large as those of the dock for files, and on the desktop they stand in a grid that goes on from
+// there; this is from one to the next. 0: they have another width, and stand anywhere.
+static int gridStep;
 
 typedef enum { SameAsNow, ChangedSince, GoneSince } Difference;
 
@@ -56,7 +63,7 @@ typedef struct {
     uint32_t kind, node, size, modifiedTime, permissions;
     int x, y;                   // its tile's corner, or its row's
     int width, height, lineCount;   // of the tile or row; how many lines the name has
-    int labelWidth;             // of the widest of them, under an icon
+    int labelWidth, lineSpacing;    // of the widest of them, under an icon; from one to the next
     int cuts;                   // of links that were undone: CutLeft, CutAbove
     double shownX, shownY;      // on the way there
     uint32_t appearStart;       // 0: fully there
@@ -266,12 +273,19 @@ static void lineOfName(const char *name, const int *starts, int line, char text[
     snprintf(text, NAME_SIZE, "%.*s", length, name + starts[line]);
 }
 
+// The letters of a name under an icon. In the grid they are as in the dock for files: the largest the whole name fits in.
+static const Font *fontUnderIcon(const char *name) {
+    const Font *const fonts[] = { &smallFont, &middleFont, &fineFont };
+    for (int index = 0; gridStep && index < 3; index++) if (textWidth(fonts[index], name) <= tileWidth - 10) return fonts[index];
+    return gridStep ? &fineFont : nameFont;
+}
+
 // The name as it is under an icon: with "..." for as much of its middle as is too long for the
 // lines there are. Where they begin, and how many there are, is as wrapName has it.
 static int wrapUnderIcon(const char *name, char shown[NAME_SIZE], int starts[LINE_LIMIT + 1]) {
     int length = (int)strlen(name), count;
     strlcpy(shown, name, NAME_SIZE);
-    for (int kept = length - 3; (count = wrapName(shown, tileWidth - 10, starts)) > TILE_LINES && kept > 1; kept--)
+    for (int kept = length - 3; (count = wrapName(shown, tileWidth - 10, starts)) > (gridStep ? GRID_LINES : TILE_LINES) && kept > 1; kept--)
         snprintf(shown, NAME_SIZE, "%.*s...%s", kept - kept / 2, name, name + length - kept / 2);
     return count;
 }
@@ -287,6 +301,9 @@ static int tileHeight(const char *name) {
 static void measureTile(Entry *entry) {
     char shown[NAME_SIZE], text[NAME_SIZE];
     int starts[LINE_LIMIT + 1];
+    const Font *rowFont = nameFont;
+    nameFont = fontUnderIcon(entry->name);
+    entry->lineSpacing = LINE_SPACING;
     entry->lineCount = wrapUnderIcon(entry->name, shown, starts);
     entry->labelWidth = 0;
     for (int line = 0; line < entry->lineCount; line++) {
@@ -294,11 +311,13 @@ static void measureTile(Entry *entry) {
         int width = textWidth(nameFont, text);
         if (width > entry->labelWidth) entry->labelWidth = width;
     }
+    nameFont = rowFont;
     entry->width = tileWidth;
     entry->height = tileHeight(entry->name);
 }
 
 static int tileContentOffset(const Entry *entry) {
+    if (gridStep) return (gridStep - tileIcon - labelGap - smallFont.cellHeight) / 2 - ICON_TOP;       // as in the dock
     char shown[NAME_SIZE];
     int starts[LINE_LIMIT + 1], count = wrapUnderIcon(entry->name, shown, starts);
     return (tileHeight(entry->name) - (LABEL_TOP - ICON_TOP + count * LINE_SPACING)) / 2 - ICON_TOP;
@@ -326,13 +345,59 @@ static int isFree(Place place, const Entry *placed, const Place *others, int oth
 
 static int isInArea(Place place) { return place.x >= 0 && place.y >= 0 && place.x <= areaWidth() && place.y <= areaHeight(place.height); }
 
+// The grid's corner: its tiles are in line with those of the dock for files, and end where that does.
+static int gridLeft(void) {
+    int edge = systemSettings.fileDockEdge;
+    return edge == DockAtLeft ? 0 : (desktop->window->width - (edge == DockAtRight ? 0 : DOCK_PADDING)) % gridStep;
+}
+static int gridTop(void) {
+    int edge = systemSettings.fileDockEdge;
+    return edge == DockAtTop ? 0 : (desktop->window->height - (edge == DockAtBottom ? 0 : DOCK_PADDING)) % gridStep;
+}
+
+// Whether a dock that is always there is over that place. The dock for programs grows with those that run: its whole edge counts.
+static int isUnderDock(Place place) {
+    int width = desktop->window->width, height = desktop->window->height;
+    const struct { int edge, depth, length; } docks[] = {
+        { systemSettings.dockEdge, DOCK_DEPTH(systemSettings.dockIconSize), width + height },
+        { systemSettings.fileDockEdge, FILE_DOCK_DEPTH(systemSettings.dockIconSize), systemSettings.fileDockLength - DOCK_PADDING } };
+    for (int index = 0; index < 2 && !systemSettings.dockHides; index++) {
+        int edge = docks[index].edge, isUpright = edge == DockAtLeft || edge == DockAtRight, length = docks[index].length;
+        int fromEdge = edge == DockAtLeft ? place.x : edge == DockAtTop ? place.y : edge == DockAtRight ? width - place.x - tileWidth : height - place.y - place.height;
+        int fromEnd = isUpright ? height - place.y - place.height : width - place.x - tileWidth;
+        if (fromEdge < docks[index].depth && fromEnd < length) return 1;
+    }
+    return 0;
+}
+
+// Moves all of them alike, so that each stands in a free tile of the grid, if there is such a place.
+static void moveToGrid(Place *places, int count) {
+    int bestX = 0, bestY = 0, bestDistance = 0x7FFFFFFF;
+    for (int y = gridTop(); count && y <= areaHeight(gridStep); y += gridStep) for (int x = gridLeft(); x <= areaWidth(); x += gridStep) {
+        int moveX = x - places[0].x, moveY = y - places[0].y, distance = moveX * moveX + moveY * moveY, fits = distance < bestDistance;
+        for (int index = 0; index < count && fits; index++) {
+            Place place = { places[index].x + moveX, places[index].y + moveY, places[index].height };
+            fits = isInArea(place) && !isUnderDock(place) && isFree(place, NULL, NULL, 0);
+        }
+        if (fits) { bestDistance = distance; bestX = moveX; bestY = moveY; }
+    }
+    for (int index = 0; index < count; index++) { places[index].x += bestX; places[index].y += bestY; }
+}
+
 // The free place nearest to `place`; it stays as it is if there is none.
 static Place nearestFree(Place place, const Entry *placed, const Place *others, int otherCount) {
     place.x = limited(place.x, 0, areaWidth());
     place.y = limited(place.y, 0, areaHeight(place.height));
-    if (isFree(place, placed, others, otherCount)) return place;
+    if (!gridStep && isFree(place, placed, others, otherCount)) return place;
     Place best = place, tried = place;
     int bestDistance = 0x7FFFFFFF;
+    if (gridStep) {
+        for (tried.y = gridTop(); tried.y <= areaHeight(place.height); tried.y += gridStep) for (tried.x = gridLeft(); tried.x <= areaWidth(); tried.x += gridStep) {
+            int distance = (tried.x - place.x) * (tried.x - place.x) + (tried.y - place.y) * (tried.y - place.y);
+            if (distance < bestDistance && !isUnderDock(tried) && isFree(tried, placed, others, otherCount)) { bestDistance = distance; best = tried; }
+        }
+        return best;
+    }
     for (tried.y = 0; tried.y <= areaHeight(place.height); tried.y += 10) for (tried.x = 0; tried.x <= areaWidth(); tried.x += 12) {
         int distance = (tried.x - place.x) * (tried.x - place.x) + (tried.y - place.y) * (tried.y - place.y);
         if (distance < bestDistance && isFree(tried, placed, others, otherCount)) { bestDistance = distance; best = tried; }
@@ -344,7 +409,8 @@ static Place nearestFree(Place place, const Entry *placed, const Place *others, 
 // icon it is near to. Then each goes where there is room.
 static void snapPlaces(Place *places, int count) {
     int bestX = 0, bestY = 0, bestDistance = 0x7FFFFFFF;
-    for (int moved = 0; moved < count; moved++) for (int index = 0; index < desktop->count; index++) {
+    if (gridStep) moveToGrid(places, count);
+    for (int moved = 0; moved < count && !gridStep; moved++) for (int index = 0; index < desktop->count; index++) {
         const Entry *entry = &desktop->entries[index];
         if (!isObstacle(entry, NULL)) continue;
         const int sides[4][2] = { { tileWidth, 0 }, { -tileWidth, 0 }, { 0, entry->height }, { 0, -places[moved].height } };
@@ -426,6 +492,18 @@ static void placeEntry(Entry *entry, int keeps) {
         if (keeps && isInArea(place) && (found.x != place.x || found.y != place.y)) savePlace(entry);
         return;
     }
+    if (gridStep) { // the first tile that is free, and not linked to those beside it: nobody put them together
+        Place found = nearestFree((Place){ 0, ICONS_TOP, entry->height }, entry, NULL, 0);
+        for (int x = gridLeft(), isPlaced = 0; x <= areaWidth() && !isPlaced; x += gridStep) for (int y = gridTop(); y <= areaHeight(gridStep) && !isPlaced; y += gridStep) {
+            Place tried = { x, y, gridStep };
+            if (y >= ICONS_TOP && !isUnderDock(tried) && isFree(tried, entry, NULL, 0)) { found = tried; isPlaced = 1; }
+        }
+        entry->x = found.x;
+        entry->y = found.y;
+        savePlace(entry);
+        for (int index = 0; index < desktop->count; index++) if (areJoined(entry, &desktop->entries[index])) setLinked(entry, &desktop->entries[index], 0);
+        return;
+    }
     int left = 20;      // clear of the docks
     if (systemSettings.dockEdge == DockAtLeft) left = 20 + systemSettings.dockIconSize * 3 / 2;
     if (systemSettings.fileDockEdge == DockAtLeft) left = 20 + FILE_DOCK_DEPTH(systemSettings.dockIconSize);
@@ -455,6 +533,54 @@ static void placeAgain(Window *window) {
     for (int index = 0; index < desktop->count; index++) desktop->entries[index].shownX -= 100000;
     placeNewEntries(desktop, 0);
     for (int index = 0; index < desktop->count; index++) desktop->entries[index].shownX += 100000;
+}
+
+static void setTiles(int step, int width) {
+    gridStep = step;
+    tileWidth = width;
+    tileIcon = step ? systemSettings.dockIconSize : USUAL_ICON;
+    labelGap = step ? DOCK_LINE_GAP : 2;
+}
+
+// Every icon goes from where it is into the grid, or into one of another size, and its place there is kept. What was linked
+// stays together, and what only comes to stand side by side is not linked.
+static void enterGrid(int step) {
+    int count = desktop->count, widthBefore = tileWidth;
+    Entry *before = malloc((size_t)(count + 1) * sizeof *before);
+    Place *places = malloc((size_t)(count + 1) * sizeof *places);
+    int *group = malloc((size_t)(count + 1) * sizeof *group);
+    char *wereLinked = calloc((size_t)count + 1, (size_t)count + 1), text[16];
+    if (!before || !places || !group || !wereLinked) { fprintf(stderr, "Files: out of memory\n"); exit(1); }
+    memcpy(before, desktop->entries, (size_t)count * sizeof *before);
+    for (int a = 0; a < count; a++) for (int b = 0; b < count; b++) wereLinked[a * count + b] = (char)areLinked(&before[a], &before[b]);
+    setTiles(step, step);
+    for (int index = 0; index < count; index++) {
+        measureTile(&desktop->entries[index]);
+        desktop->entries[index].x = desktop->entries[index].y = -4 * step;      // not in the way until it has its turn
+    }
+    for (int first = 0; first < count; first++) {
+        int size = 1;
+        if (desktop->entries[first].x >= 0) continue;
+        group[0] = first;
+        for (int known = 0; known < size; known++) for (int other = 0; other < count; other++) {
+            int isIn = !wereLinked[group[known] * count + other];
+            for (int index = 0; index < size && !isIn; index++) isIn = group[index] == other;
+            if (!isIn) group[size++] = other;
+        }
+        for (int index = 0; index < size; index++) {
+            const Entry *one = &before[group[index]], *start = &before[first];
+            places[index] = (Place){ start->x + (int)round((one->x - start->x) / (double)widthBefore) * step, start->y + (int)round((one->y - start->y) / (double)start->height) * step, step };
+        }
+        snapPlaces(places, size);
+        for (int index = 0; index < size; index++) { desktop->entries[group[index]].x = places[index].x; desktop->entries[group[index]].y = places[index].y; }
+    }
+    for (int a = 0; a < count; a++) {
+        savePlace(&desktop->entries[a]);
+        for (int b = a + 1; b < count; b++) if (areJoined(&desktop->entries[a], &desktop->entries[b])) setLinked(&desktop->entries[a], &desktop->entries[b], wereLinked[a * count + b]);
+    }
+    snprintf(text, sizeof text, "%d", step);
+    saveSetting("Files", "grid", text);
+    free(before); free(places); free(group); free(wereLinked);
 }
 
 // MARK: - Reading folders
@@ -939,7 +1065,7 @@ static void drawTypedName(const Surface *surface, const View *view, Rectangle fi
 
 static void drawIcon(const Surface *surface, const Entry *entry, int left, int top, int size) {
     if (size <= 0) return;
-    struct X51DrawCommand *picture = placeSurface(X51DrawScaleBlend, entry->icon, surface, left, top);
+    struct X51DrawCommand *picture = placeSurface(X51DrawScaleBlend, size > entry->icon->width && entry->icon->fine ? entry->icon->fine : entry->icon, surface, left, top);
     picture->destinationWidth = picture->destinationHeight = (int16_t)size;
     picture->opacity = entry->isCarried ? 80 : 255;
 }
@@ -949,9 +1075,12 @@ static int clickTypedName(View *view, int x, int y) {
     if (typedView != view || x < typedFrame.x || x >= typedFrame.x + typedFrame.width || y < typedFrame.y || y >= typedFrame.y + typedFrame.height) return 0;
     char beforeCaret[NAME_SIZE];
     int skipped, left = typedFrame.x + 5;
+    const Font *rowFont = nameFont;
+    if (view->shape == ShowIcons) nameFont = fontUnderIcon(view->renamedName);
     snprintf(beforeCaret, sizeof beforeCaret, "%.*s", view->caret, view->typedName);
     const char *text = firstTyped(view, typedFrame.width, textWidth(nameFont, beforeCaret), &skipped);
     for (; *text && x >= left + letterWidth(*text) / 2; text++) left += letterWidth(*text);
+    nameFont = rowFont;
     view->caret = (int)(text - view->typedName);
     view->typedShift = skipped;
     redrawWindow(view->window);
@@ -961,21 +1090,23 @@ static int clickTypedName(View *view, int x, int y) {
 static int isRenamed(const View *view, const Entry *entry) { return view->isRenaming && strcmp(view->renamedName, entry->name) == 0; }
 
 static void drawTile(const Surface *surface, const View *view, const Entry *entry, int left, int top, int scale) {
-    int size = ICON_SIZE * scale / 256, isTarget = view->hoverName[0] && view->hoverColumn < 0 && strcmp(view->hoverName, entry->name) == 0;
+    int size = tileIcon * scale / 256, isTarget = view->hoverName[0] && view->hoverColumn < 0 && strcmp(view->hoverName, entry->name) == 0;
     top += tileContentOffset(entry);
-    int centerX = left + tileWidth / 2, iconTop = top + ICON_TOP + (ICON_SIZE - size) / 2;
+    int centerX = left + tileWidth / 2, iconTop = top + ICON_TOP + (tileIcon - size) / 2;
     if (isTarget) {
-        fill(surface, centerX - PLATE_WIDTH / 2 - 1, top + 1, PLATE_WIDTH + 2, ICON_SIZE + 9, COLOR_ACCENT_WARM)->cornerRadius = 14;
-        fill(surface, centerX - PLATE_WIDTH / 2 + 1, top + 3, PLATE_WIDTH - 2, ICON_SIZE + 5, 0xFF3A3226)->cornerRadius = 12;
+        fill(surface, centerX - PLATE_WIDTH / 2 - 1, top + 1, PLATE_WIDTH + 2, tileIcon + 9, COLOR_ACCENT_WARM)->cornerRadius = 14;
+        fill(surface, centerX - PLATE_WIDTH / 2 + 1, top + 3, PLATE_WIDTH - 2, tileIcon + 5, 0xFF3A3226)->cornerRadius = 12;
     } else if (entry->isSelected) {
-        fill(surface, centerX - PLATE_WIDTH / 2, top + 2, PLATE_WIDTH, ICON_SIZE + 7, 0xFF3F6EA3)->cornerRadius = 13;
+        fill(surface, centerX - PLATE_WIDTH / 2, top + 2, PLATE_WIDTH, tileIcon + 7, 0xFF3F6EA3)->cornerRadius = 13;
     }
     drawIcon(surface, entry, centerX - size / 2, iconTop, size);
     if (entry->difference != SameAsNow) {
         fill(surface, centerX + 14, top + ICON_TOP - 2, 16, 16, COLOR_EDGE)->cornerRadius = 8;
         fill(surface, centerX + 16, top + ICON_TOP, 12, 12, entry->difference == GoneSince ? 0xFFE8685F : COLOR_ACCENT_WARM)->cornerRadius = 6;
     }
-    if (isRenamed(view, entry)) { drawTypedName(surface, view, (Rectangle){ left + 2, top + LABEL_TOP - 1, tileWidth - 4, LINE_SPACING + 4 }); return; }
+    const Font *rowFont = nameFont;
+    nameFont = fontUnderIcon(entry->name);
+    if (isRenamed(view, entry)) { drawTypedName(surface, view, (Rectangle){ left + 2, top + LABEL_TOP - 1, tileWidth - 4, LINE_SPACING + 4 }); nameFont = rowFont; return; }
     char shown[NAME_SIZE], text[NAME_SIZE];
     int starts[LINE_LIMIT + 1], count = wrapUnderIcon(entry->name, shown, starts);
     for (int line = 0; line < count; line++) {
@@ -985,6 +1116,7 @@ static void drawTile(const Surface *surface, const View *view, const Entry *entr
         else if (view->isDesktop) fill(surface, x - 5, y, width + 9, LINE_SPACING, 0x78060A12)->cornerRadius = 6;
         drawText(nameFont, surface, x, y - 1, text, entry->isCarried ? COLOR_INK_QUIET : COLOR_INK);
     }
+    nameFont = rowFont;
 }
 
 // An entry as a row of a list or of a column; `column` is its trail, or -1.
@@ -1078,7 +1210,7 @@ static uint32_t stateOf(const View *view, const Entry *entry, int scale) {
         if (other != entry && isAtRest(other) && areLinked(entry, other)) joints |= entry->y == other->y ? (other->x > entry->x ? 1 : 2) : other->y > entry->y ? 4 : 8;
     }
     state = state * 31 + (uint32_t)(entry->isSelected | entry->isCarried << 1 | (strcmp(view->hoverName, entry->name) == 0) << 2 | joints << 3);
-    state = (state * 31 + (uint32_t)(uintptr_t)entry->icon) * 31 + (uint32_t)(nameFont->cellHeight << 8 ^ tileWidth);
+    state = (state * 31 + (uint32_t)(uintptr_t)entry->icon) * 31 + (uint32_t)(nameFont->cellHeight << 8 ^ tileWidth ^ gridStep << 16);
     for (const char *letter = entry->name; *letter; letter++) state = state * 31 + (uint8_t)*letter;
     if (view->isRenaming && strcmp(view->renamedName, entry->name) == 0) {
         state = state * 31 + 7 + (uint32_t)view->caret;
@@ -1414,7 +1546,7 @@ static Entry *entryAt(const View *view, int x, int y) {
         inY -= tileContentOffset(entry);
         int aside = abs(inX - tileWidth / 2);
         if (aside <= PLATE_WIDTH / 2 && inY >= 2 && inY < LABEL_TOP) return entry;
-        if (aside <= entry->labelWidth / 2 + 6 && inY >= LABEL_TOP && inY < LABEL_TOP + entry->lineCount * LINE_SPACING) return entry;
+        if (aside <= entry->labelWidth / 2 + 6 && inY >= LABEL_TOP && inY < LABEL_TOP + entry->lineCount * entry->lineSpacing) return entry;
     }
     return NULL;
 }
@@ -1501,7 +1633,7 @@ static Place carriedPlace(const View *view, const Entry *entry, int number, Plac
     int height = tileHeight(entry->name);
     if (view->shape == ShowIcons) return (Place){ entry->x - pointer.x, entry->y - pointer.y, height };
     const int columns = 4 * 96 / tileWidth;
-    return (Place){ number % columns * tileWidth - tileWidth / 2, number / columns * (systemSettings.iconNameWidth == 3 ? tileWidth : TILE_HEIGHT) - tileContentOffset(entry) - ICON_TOP - ICON_SIZE / 2, height };
+    return (Place){ number % columns * tileWidth - tileWidth / 2, number / columns * (systemSettings.iconNameWidth == 3 ? tileWidth : TILE_HEIGHT) - tileContentOffset(entry) - ICON_TOP - tileIcon / 2, height };
 }
 
 // Selects everything that is linked to what is selected, over however many links; whether there was anything.
@@ -1699,7 +1831,6 @@ static void takeDropped(Window *window, int x, int y, const char *payload) {
 // the desktop it is back. Its size, opacity and hiding are those of the dock for programs.
 
 #define DOCKED_LIMIT 12
-#define DOCK_PADDING 4          // at both ends
 #define DOCK_CORNER 24          // the one that is not under an edge of the screen
 #define DOCK_WINDOW_DEPTH 240   // enough for DOCK_LARGEST_ICON and the menu
 #define DOCK_SIDE_DEPTH 360     // at the left and right, where the menu is beside it
@@ -1707,7 +1838,6 @@ static void takeDropped(Window *window, int x, int y, const char *payload) {
 #define DOCK_DRAG_THRESHOLD 6
 #define DOCK_SLIDE_MILLISECONDS 420
 #define DOCK_HIDING_DELAY 400
-#define DOCK_LINE_GAP 4         // between an icon and its name
 
 typedef struct { char path[PATH_SIZE]; Entry entry; double lift; } DockedFile;
 static DockedFile docked[DOCKED_LIMIT + 1];     // in the order they stand, and after them the basket
@@ -1882,7 +2012,6 @@ static int drawDocked(const Surface *surface, int index, int out) {
     plate->cornerRadius = 14;
     plate->opacity = isTarget ? 110 : isPointed ? 42 : 14;
     int size = dockIconSize + (int)(file->lift + 0.5), top = tile.y + (tile.height - dockIconSize - DOCK_LINE_GAP - smallFont.cellHeight) / 2;
-    if (size > shown.icon->width && shown.icon->fine) shown.icon = shown.icon->fine;
     drawIcon(surface, &shown, tile.x + (tile.width - size) / 2, top + dockIconSize - size, size);
     const Font *const fonts[] = { &smallFont, &middleFont, &fineFont, &tinyFont }, *font = fonts[0];      // the largest the whole name fits in
     for (int next = 1; next < 4 && textWidth(font, shown.name) > dockTile - 10; next++) font = fonts[next];
@@ -1973,7 +2102,7 @@ static void chooseFromDockMenu(int index, int row) {
 static void carryDocked(int index) {
     static char payload[PATH_SIZE + 32];
     DockedFile *file = &docked[index];
-    int left = -tileWidth / 2, top = -tileContentOffset(&file->entry) - ICON_TOP - ICON_SIZE / 2;     // the pointer has the middle of the icon
+    int left = -tileWidth / 2, top = -tileContentOffset(&file->entry) - ICON_TOP - tileIcon / 2;     // the pointer has the middle of the icon
     Surface picture = createSurface(tileWidth, tileHeight(file->entry.name), 4);
     if (!picture.memory) return;
     drawTile(&picture, desktop, &file->entry, 0, 0, 256);
@@ -2949,14 +3078,31 @@ static void takeDisplay(int width, int height) {
 
 static void takeSettings(void) {
     const Font *const fonts[] = { &tinyFont, &fineFont, &middleFont, &smallFont };
-    const int widths[] = { 96, 144, 192, LABEL_TOP + TILE_LINES * (fonts[systemSettings.iconTextSize + 1]->cellHeight - 1) + 8 };
     const Font *font = fonts[systemSettings.iconTextSize + 1];
-    int width = widths[systemSettings.iconNameWidth], isOther = font != nameFont || width != tileWidth;
+    const int widths[] = { 96, 144, 192, 68 + TILE_LINES * (font->cellHeight - 1) };     // the last as tiles were before there was the grid
+    static int cornersBefore[4];
+    const int corners[4] = { systemSettings.dockEdge, systemSettings.fileDockEdge, systemSettings.fileDockLength, systemSettings.dockHides };
+    int step = systemSettings.iconNameWidth == 3 ? FILE_DOCK_DEPTH(systemSettings.dockIconSize) : 0, width = step ? step : widths[systemSettings.iconNameWidth];
+    int isOther = font != nameFont || width != tileWidth || step != gridStep, hasMoved = memcmp(corners, cornersBefore, sizeof corners) != 0;
     nameFont = font;
-    tileWidth = width;
+    memcpy(cornersBefore, corners, sizeof corners);
+    if (!desktop) { // the icons are still where they were kept, in a grid of that size or in none; main comes here again once they are read
+        char kept[16];
+        int stepKept = loadSetting("Files", "grid", kept, sizeof kept) > 0 ? atoi(kept) : 0;
+        setTiles(step && step == stepKept ? step : 0, step && stepKept > 0 ? stepKept : widths[systemSettings.iconNameWidth]);
+        return;
+    }
+    if (step && step != gridStep) enterGrid(step);
+    else if (isOther || (step && hasMoved)) {
+        if (gridStep && !step) forgetSetting("Files", "grid");
+        setTiles(step, width);
+        for (int index = 0; index < desktop->count; index++) measureTile(&desktop->entries[index]);
+        placeAgain(desktop->window);
+    }
+    if (isOther || hasMoved) redrawWindow(desktop->window);
     for (View *view = allViews; view && isOther; view = view->next) {
-        for (int index = 0; view->isDesktop && index < view->count; index++) measureTile(&view->entries[index]);
-        if (view->isDesktop) placeAgain(view->window); else layOut(view);
+        if (view->isDesktop) continue;
+        layOut(view);
         redrawWindow(view->window);
     }
     if (dock) takeDockSettings();
@@ -3002,6 +3148,7 @@ int main(int count, char **arguments) {
     screenHeight = window->height;
     openFileDock();
     rescanAll();
+    takeSettings();
     prepareMenu();
     if (port >= 0) watchDescriptor(port, hearFromOthers);
     if (count > 1) openPath(wanted);

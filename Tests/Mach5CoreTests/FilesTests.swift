@@ -512,6 +512,65 @@ final class FilesTests: DesktopTestCase {
     }
 
     /// The same folder as a list: whole names, sizes and times, in the order the head is clicked for.
+    /// Tiles are as large as those of the dock for files, in line with them, and nothing stands between two or under a dock.
+    func testTilesStandInAGridLikeTheDocks() throws {
+        let computer = try clearedComputer("for n in a b c d; do echo $n > $n; chmod 666 $n; done; attr a position '300 310'; attr b position '492 310'; attr c position '700 500'; attr d position '20 600'", docks: nil)
+        for (name, wanted) in [("a", (300, 310)), ("b", (492, 310)), ("c", (700, 500))] { try drag(icon(try place(of: name, computer)), icon(wanted), computer) }
+        let names = ["a", "b", "c", "d", "Welcome.txt"]
+        func places() throws -> [[Int]] { try names.map { let p = try place(of: $0, computer); return [p.x, p.y] } }
+        func middle(_ place: [Int], _ tile: Int = 104) -> (x: Int, y: Int) { (place[0] + tile / 2, place[1] + 38) }
+        func assertInGrid(_ tile: Int, line: UInt = #line) throws {
+            let all = try places()
+            for (name, place) in zip(names, all) {
+                XCTAssertEqual([(1280 - 4 - place[0]) % tile, (800 - place[1]) % tile], [0, 0], "\(name) at \(place)", line: line)
+                XCTAssertLessThanOrEqual(place[0] + tile, 1280 - (tile - 48) * 84 / 56, "\(name) is under the dock for programs", line: line)
+            }
+            XCTAssertEqual(Set(all).count, all.count, "two in one tile", line: line)
+        }
+        func set(_ name: String, _ value: Int) throws {        // by Settings, which has one of them
+            _ = try output(of: "attr /Home/.desktop/System \(name) \(value)", computer)
+        }
+        func restart() throws {
+            let count = computer.restartCount
+            computer.console.type("sync; shutdown -r\n")
+            for _ in 0..<300 where computer.restartCount == count { try computer.run(Mach5Computer.coreFrequency / 100) }
+            try computer.run(Mach5Computer.coreFrequency * 3)
+        }
+        try set("dockOrder", 1)
+        try click(DockPlace(edge: 2, files: 0).icon(9), computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        if try !windows(computer).contains(where: { $0.title == "Settings" }) { try restart(); try click(DockPlace(edge: 2, files: 0).icon(9), computer); try computer.run(Mach5Computer.coreFrequency) }
+        let settings = try window("Settings", computer)
+        try showPage(.look, of: settings, computer)
+        try click((settings.x + 190 + 3 * 98 + 46, settings.y + 32 + 386), computer)     // Tile
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/System", computer).contains("iconNameWidth: 3"))
+        try click((settings.x + 18, settings.y + 16), computer)
+        try assertInGrid(104)
+        var now = try places()
+        XCTAssertEqual([now[1][0] - now[0][0], now[1][1] - now[0][1]], [104, 0], "what was linked is apart")
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/Files", computer).contains("grid: 104"))
+        // Let go anywhere, it goes to the nearest tile, and what is linked goes along.
+        try drag(middle(now[0]), (middle(now[0]).x + 130, middle(now[0]).y + 90), computer)
+        XCTAssertEqual(try places()[0...1], [[now[0][0] + 104, now[0][1] + 104], [now[1][0] + 104, now[1][1] + 104]])
+        try assertInGrid(104)
+        // Over the dock for programs it stops beside it, and above that for files it is in the next row, in line with the basket.
+        now = try places()
+        try drag(middle(now[2]), (1172 - 30, 640), computer)
+        XCTAssertEqual(try places()[2], [1068, 592])
+        try assertInGrid(104)
+        // The same after a restart, and with a larger dock: all have its size.
+        now = try places()
+        try restart()
+        XCTAssertEqual(try places(), now)
+        computer.input.movePointer(x: 640, y: 20)
+        try keepPicture("tiles", computer)
+        try set("dockIconSize", 48)
+        try restart()
+        try assertInGrid(96)
+        now = try places()
+        XCTAssertEqual([now[1][0] - now[0][0], now[1][1] - now[0][1]], [96, 0], "what was linked is apart")
+    }
+
     func testAFolderAsAList() throws {
         let computer = try clearedComputer("mkdir Work; cd Work; mkdir Box; echo 1 > a; echo 12345678 > b; echo 123 > \(Self.longNames[0]); cd ..; chmod -R 777 Work; chmod 777 Work Work/*")
         try doubleClick(icon(try place(of: "Work", computer)), computer)
