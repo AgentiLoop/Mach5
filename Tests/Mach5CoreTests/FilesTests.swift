@@ -512,7 +512,13 @@ final class FilesTests: DesktopTestCase {
     }
 
     /// The same folder as a list: whole names, sizes and times, in the order the head is clicked for.
-    /// Tiles are as large as those of the dock for files, in line with them, and nothing stands between two or under a dock.
+    /// Where the grid's columns and rows begin on a screen of 1280 x 800 with the dock for files at the bottom: the first at the edge, the last over the basket.
+    private func grid(_ tile: Int) -> (columns: [Int], rows: [Int]) {
+        func places(_ end: Int) -> [Int] { (0...end / tile).map { $0 * end / (end / tile) } }
+        return (places(1280 - 4 - tile), places(800 - tile))
+    }
+
+    /// Tiles are as large as those of the dock for files, and nothing stands between two or under a dock.
     func testTilesStandInAGridLikeTheDocks() throws {
         let computer = try clearedComputer("for n in a b c d; do echo $n > $n; chmod 666 $n; done; attr a position '300 310'; attr b position '492 310'; attr c position '700 500'; attr d position '20 600'", docks: nil)
         for (name, wanted) in [("a", (300, 310)), ("b", (492, 310)), ("c", (700, 500))] { try drag(icon(try place(of: name, computer)), icon(wanted), computer) }
@@ -522,7 +528,7 @@ final class FilesTests: DesktopTestCase {
         func assertInGrid(_ tile: Int, line: UInt = #line) throws {
             let all = try places()
             for (name, place) in zip(names, all) {
-                XCTAssertEqual([(1280 - 4 - place[0]) % tile, (800 - place[1]) % tile], [0, 0], "\(name) at \(place)", line: line)
+                XCTAssertTrue(grid(tile).columns.contains(place[0]) && grid(tile).rows.contains(place[1]), "\(name) at \(place)", line: line)
                 XCTAssertLessThanOrEqual(place[0] + tile, 1280 - (tile - 48) * 84 / 56, "\(name) is under the dock for programs", line: line)
             }
             XCTAssertEqual(Set(all).count, all.count, "two in one tile", line: line)
@@ -546,17 +552,30 @@ final class FilesTests: DesktopTestCase {
         XCTAssertTrue(try output(of: "attr /Home/.desktop/System", computer).contains("iconNameWidth: 3"))
         try click((settings.x + 18, settings.y + 16), computer)
         try assertInGrid(104)
+        /// The numbers of its column and row.
+        func tile(_ place: [Int], _ size: Int = 104) throws -> [Int] { [try XCTUnwrap(grid(size).columns.firstIndex(of: place[0])), try XCTUnwrap(grid(size).rows.firstIndex(of: place[1]))] }
         var now = try places()
-        XCTAssertEqual([now[1][0] - now[0][0], now[1][1] - now[0][1]], [104, 0], "what was linked is apart")
+        XCTAssertEqual([try tile(now[1])[0] - tile(now[0])[0], now[1][1] - now[0][1]], [1, 0], "what was linked is apart")
         XCTAssertTrue(try output(of: "attr /Home/.desktop/Files", computer).contains("grid: 104"))
         // Let go anywhere, it goes to the nearest tile, and what is linked goes along.
         try drag(middle(now[0]), (middle(now[0]).x + 130, middle(now[0]).y + 90), computer)
-        XCTAssertEqual(try places()[0...1], [[now[0][0] + 104, now[0][1] + 104], [now[1][0] + 104, now[1][1] + 104]])
+        XCTAssertEqual(try places()[0...1].map { try tile($0) }, try now[0...1].map { try tile($0).map { $0 + 1 } })
         try assertInGrid(104)
-        // Over the dock for programs it stops beside it, and above that for files it is in the next row, in line with the basket.
+        // Over the dock for programs it stops beside it, and above that for files it is in the next row.
         now = try places()
         try drag(middle(now[2]), (1172 - 30, 640), computer)
-        XCTAssertEqual(try places()[2], [1068, 592])
+        XCTAssertEqual(try places()[2], [1065, 580])
+        try assertInGrid(104)
+        // All the way to the left, both that are linked, and back from there; and to the top.
+        // The folders there are from the start stand at the left: what is let go on one of them goes into it.
+        now = try places()
+        let taken = try ["Arcade", "Dcast", "VCS"].map { try place(of: $0, computer).y } + now[3...].map { $0[1] }
+        let row = try XCTUnwrap(grid(104).rows.last { $0 > 200 && !taken.contains($0) }, "\(taken)")
+        try drag(middle(now[0]), (20, row + 38), computer)
+        XCTAssertEqual(try places()[0...1], [[0, row], [grid(104).columns[1], row]])
+        now = try places()
+        try drag(middle(now[3]), (700, 12), computer)
+        XCTAssertEqual(try places()[3][1], 0)
         try assertInGrid(104)
         // The same after a restart, and with a larger dock: all have its size.
         now = try places()
@@ -568,7 +587,7 @@ final class FilesTests: DesktopTestCase {
         try restart()
         try assertInGrid(96)
         now = try places()
-        XCTAssertEqual([now[1][0] - now[0][0], now[1][1] - now[0][1]], [96, 0], "what was linked is apart")
+        XCTAssertEqual([try tile(now[1], 96)[0] - tile(now[0], 96)[0], now[1][1] - now[0][1]], [1, 0], "what was linked is apart")
     }
 
     /// Where the dock for programs ends the grid goes on to the edge of the screen: a tile over the basket is as good as any other.
@@ -596,7 +615,7 @@ final class FilesTests: DesktopTestCase {
         // Where the dock is it still goes beside that.
         try drag((1236, 668), (1200, 300), computer)
         now = try place(of: "a", computer)
-        XCTAssertEqual(now.x, 1116)
+        XCTAssertEqual(now.x, 1110)
     }
 
     func testAFolderAsAList() throws {

@@ -52,8 +52,8 @@ static Font tinyFont, fineFont, middleFont;
 static const Font *nameFont = &smallFont;   // for the names of files
 static int tileWidth = 192;                 // of an icon with its name
 static int tileIcon = USUAL_ICON, labelGap = 2;     // the icon itself, and what is between it and its name
-// Tiles are as large as those of the dock for files, and on the desktop they stand in a grid that goes on from
-// there; this is from one to the next. 0: they have another width, and stand anywhere.
+// Tiles are as large as those of the dock for files, and on the desktop they stand in a grid from edge to edge.
+// This is how wide and high each is. 0: they have another width, and stand anywhere.
 static int gridStep;
 
 typedef enum { SameAsNow, ChangedSince, GoneSince } Difference;
@@ -345,15 +345,16 @@ static int isFree(Place place, const Entry *placed, const Place *others, int oth
 
 static int isInArea(Place place) { return place.x >= 0 && place.y >= 0 && place.x <= areaWidth() && place.y <= areaHeight(place.height); }
 
-// The grid's corner: its tiles are in line with those of the dock for files, and end where that does.
-static int gridLeft(void) {
-    int edge = systemSettings.fileDockEdge;
-    return edge == DockAtLeft ? 0 : (desktop->window->width - (edge == DockAtRight ? 0 : DOCK_PADDING)) % gridStep;
+// The grid goes from one edge of the screen to the other, and ends over the basket. What is left when as many tiles as fit
+// stand side by side is shared out between them, a few points each.
+static int gridEnd(int isAcross) { // where the last tile begins
+    int edge = systemSettings.fileDockEdge, isUpright = edge == DockAtLeft || edge == DockAtRight;
+    int end = (isAcross ? desktop->window->width : desktop->window->height) - gridStep - (isAcross != isUpright ? DOCK_PADDING : 0);
+    return end > 0 ? end : 0;
 }
-static int gridTop(void) {
-    int edge = systemSettings.fileDockEdge;
-    return edge == DockAtTop ? 0 : (desktop->window->height - (edge == DockAtBottom ? 0 : DOCK_PADDING)) % gridStep;
-}
+static int gridCount(int isAcross) { return gridEnd(isAcross) / gridStep + 1; }
+static int gridPlace(int isAcross, int number) { int count = gridCount(isAcross); return count > 1 ? number * gridEnd(isAcross) / (count - 1) : 0; }
+static double gridSpacing(int isAcross) { int count = gridCount(isAcross); return count > 1 ? gridEnd(isAcross) / (double)(count - 1) : gridStep; }
 
 // Whether a dock that is always there is over that place.
 static int isUnderDock(Place place) {
@@ -371,18 +372,24 @@ static int isUnderDock(Place place) {
     return 0;
 }
 
-// Moves all of them alike, so that each stands in a free tile of the grid, if there is such a place.
+// Moves all of them as many tiles, so that each stands in a free one, if there is such a place.
 static void moveToGrid(Place *places, int count) {
-    int bestX = 0, bestY = 0, bestDistance = 0x7FFFFFFF;
-    for (int y = gridTop(); count && y <= areaHeight(gridStep); y += gridStep) for (int x = gridLeft(); x <= areaWidth(); x += gridStep) {
-        int moveX = x - places[0].x, moveY = y - places[0].y, distance = moveX * moveX + moveY * moveY, fits = distance < bestDistance;
+    int bestColumn = -1, bestRow = 0, bestDistance = 0x7FFFFFFF;
+    const int columns = gridCount(1), rows = gridCount(0);
+    const Place first = places[0];
+    for (int row = 0; row < rows; row++) for (int column = 0; column < columns; column++) {
+        int moveX = gridPlace(1, column) - first.x, moveY = gridPlace(0, row) - first.y, distance = moveX * moveX + moveY * moveY, fits = distance < bestDistance;
         for (int index = 0; index < count && fits; index++) {
-            Place place = { places[index].x + moveX, places[index].y + moveY, places[index].height };
-            fits = isInArea(place) && !isUnderDock(place) && isFree(place, NULL, NULL, 0);
+            int across = column + (int)round((places[index].x - first.x) / gridSpacing(1)), down = row + (int)round((places[index].y - first.y) / gridSpacing(0));
+            Place place = { gridPlace(1, across), gridPlace(0, down), gridStep };
+            fits = across >= 0 && across < columns && down >= 0 && down < rows && !isUnderDock(place) && isFree(place, NULL, NULL, 0);
         }
-        if (fits) { bestDistance = distance; bestX = moveX; bestY = moveY; }
+        if (fits) { bestDistance = distance; bestColumn = column; bestRow = row; }
     }
-    for (int index = 0; index < count; index++) { places[index].x += bestX; places[index].y += bestY; }
+    for (int index = 0; index < count && bestColumn >= 0; index++) {
+        places[index].x = gridPlace(1, bestColumn + (int)round((places[index].x - first.x) / gridSpacing(1)));
+        places[index].y = gridPlace(0, bestRow + (int)round((places[index].y - first.y) / gridSpacing(0)));
+    }
 }
 
 // The free place nearest to `place`; it stays as it is if there is none.
@@ -393,7 +400,9 @@ static Place nearestFree(Place place, const Entry *placed, const Place *others, 
     Place best = place, tried = place;
     int bestDistance = 0x7FFFFFFF;
     if (gridStep) {
-        for (tried.y = gridTop(); tried.y <= areaHeight(place.height); tried.y += gridStep) for (tried.x = gridLeft(); tried.x <= areaWidth(); tried.x += gridStep) {
+        for (int row = 0; row < gridCount(0); row++) for (int column = 0; column < gridCount(1); column++) {
+            tried.x = gridPlace(1, column);
+            tried.y = gridPlace(0, row);
             int distance = (tried.x - place.x) * (tried.x - place.x) + (tried.y - place.y) * (tried.y - place.y);
             if (distance < bestDistance && !isUnderDock(tried) && isFree(tried, placed, others, otherCount)) { bestDistance = distance; best = tried; }
         }
@@ -410,7 +419,7 @@ static Place nearestFree(Place place, const Entry *placed, const Place *others, 
 // icon it is near to. Then each goes where there is room.
 static void snapPlaces(Place *places, int count) {
     int bestX = 0, bestY = 0, bestDistance = 0x7FFFFFFF;
-    if (gridStep) moveToGrid(places, count);
+    if (gridStep && count) moveToGrid(places, count);
     for (int moved = 0; moved < count && !gridStep; moved++) for (int index = 0; index < desktop->count; index++) {
         const Entry *entry = &desktop->entries[index];
         if (!isObstacle(entry, NULL)) continue;
@@ -433,8 +442,10 @@ static void snapPlaces(Place *places, int count) {
     }
 }
 
+// In the grid there may be a little between two that stand side by side, but less than there is room for a third in.
+static int areNext(int distance, int length) { return gridStep ? distance >= length && distance < 2 * length : distance == length; }
 static int areJoined(const Entry *a, const Entry *b) {
-    return (a->y == b->y && abs(a->x - b->x) == tileWidth) || (a->x == b->x && (a->y + a->height == b->y || b->y + b->height == a->y));
+    return (a->y == b->y && areNext(abs(a->x - b->x), tileWidth)) || (a->x == b->x && areNext(abs(a->y - b->y), a->y < b->y ? a->height : b->height));
 }
 
 // Icons that stand together are linked until somebody undoes that. It is kept with the one at the right, or below.
@@ -495,9 +506,9 @@ static void placeEntry(Entry *entry, int keeps) {
     }
     if (gridStep) { // the first tile that is free, and not linked to those beside it: nobody put them together
         Place found = nearestFree((Place){ 0, ICONS_TOP, entry->height }, entry, NULL, 0);
-        for (int x = gridLeft(), isPlaced = 0; x <= areaWidth() && !isPlaced; x += gridStep) for (int y = gridTop(); y <= areaHeight(gridStep) && !isPlaced; y += gridStep) {
-            Place tried = { x, y, gridStep };
-            if (y >= ICONS_TOP && !isUnderDock(tried) && isFree(tried, entry, NULL, 0)) { found = tried; isPlaced = 1; }
+        for (int column = 0, isPlaced = 0; column < gridCount(1) && !isPlaced; column++) for (int row = 0; row < gridCount(0) && !isPlaced; row++) {
+            Place tried = { gridPlace(1, column), gridPlace(0, row), gridStep };
+            if (tried.y >= ICONS_TOP && !isUnderDock(tried) && isFree(tried, entry, NULL, 0)) { found = tried; isPlaced = 1; }
         }
         entry->x = found.x;
         entry->y = found.y;
@@ -529,13 +540,6 @@ static void placeNewEntries(View *view, int keeps) {
     }
 }
 
-// The screen or the icons have another size: every icon goes where it belongs, from where it is.
-static void placeAgain(Window *window) {
-    for (int index = 0; index < desktop->count; index++) desktop->entries[index].shownX -= 100000;
-    placeNewEntries(desktop, 0);
-    for (int index = 0; index < desktop->count; index++) desktop->entries[index].shownX += 100000;
-}
-
 static void setTiles(int step, int width) {
     gridStep = step;
     tileWidth = width;
@@ -543,45 +547,58 @@ static void setTiles(int step, int width) {
     labelGap = step ? DOCK_LINE_GAP : 2;
 }
 
-// Every icon goes from where it is into the grid, or into one of another size, and its place there is kept. What was linked
-// stays together, and what only comes to stand side by side is not linked.
-static void enterGrid(int step) {
-    int count = desktop->count, widthBefore = tileWidth;
+// Every icon goes into the grid, with what is linked to it. From where it is, and its place there is kept: then what only comes to
+// stand side by side is not linked. Or, unless `keeps`, from the place that was kept, on a screen that may have had another size.
+static void enterGrid(int step, int keeps) {
+    typedef struct { int number, column, row; } Member;     // of a group; how many tiles from its first
+    int count = desktop->count;
     Entry *before = malloc((size_t)(count + 1) * sizeof *before);
     Place *places = malloc((size_t)(count + 1) * sizeof *places);
-    int *group = malloc((size_t)(count + 1) * sizeof *group);
+    Member *group = malloc((size_t)(count + 1) * sizeof *group);
     char *wereLinked = calloc((size_t)count + 1, (size_t)count + 1), text[16];
     if (!before || !places || !group || !wereLinked) { fprintf(stderr, "Files: out of memory\n"); exit(1); }
     memcpy(before, desktop->entries, (size_t)count * sizeof *before);
-    for (int a = 0; a < count; a++) for (int b = 0; b < count; b++) wereLinked[a * count + b] = (char)areLinked(&before[a], &before[b]);
+    for (int index = 0; index < count && !keeps; index++) {
+        Place place;
+        if (loadPlace(&before[index], &place)) { before[index].x = place.x; before[index].y = place.y; }
+    }
+    for (int a = 0; a < count; a++) for (int b = 0; b < count; b++) wereLinked[a * count + b] = (char)(a != b && areLinked(&before[a], &before[b]));
     setTiles(step, step);
     for (int index = 0; index < count; index++) {
         measureTile(&desktop->entries[index]);
         desktop->entries[index].x = desktop->entries[index].y = -4 * step;      // not in the way until it has its turn
     }
-    for (int first = 0; first < count; first++) {
+    // First those whose place is on the screen, so that the others go around them.
+    for (int isSecondTime = 0; isSecondTime < 2; isSecondTime++) for (int first = 0; first < count; first++) {
+        const Entry *start = &before[first];
         int size = 1;
-        if (desktop->entries[first].x >= 0) continue;
-        group[0] = first;
+        if (desktop->entries[first].x >= 0 || (!isSecondTime && !isInArea((Place){ start->x, start->y, step }))) continue;
+        group[0] = (Member){ first, 0, 0 };
         for (int known = 0; known < size; known++) for (int other = 0; other < count; other++) {
-            int isIn = !wereLinked[group[known] * count + other];
-            for (int index = 0; index < size && !isIn; index++) isIn = group[index] == other;
-            if (!isIn) group[size++] = other;
+            const Entry *from = &before[group[known].number], *to = &before[other];
+            int isIn = !wereLinked[group[known].number * count + other];
+            for (int index = 0; index < size && !isIn; index++) isIn = group[index].number == other;
+            if (!isIn) group[size++] = (Member){ other, group[known].column + (to->x > from->x) - (to->x < from->x), group[known].row + (to->y > from->y) - (to->y < from->y) };
         }
-        for (int index = 0; index < size; index++) {
-            const Entry *one = &before[group[index]], *start = &before[first];
-            places[index] = (Place){ start->x + (int)round((one->x - start->x) / (double)widthBefore) * step, start->y + (int)round((one->y - start->y) / (double)start->height) * step, step };
-        }
+        for (int index = 0; index < size; index++) places[index] = (Place){ start->x + (int)round(group[index].column * gridSpacing(1)), start->y + (int)round(group[index].row * gridSpacing(0)), step };
         snapPlaces(places, size);
-        for (int index = 0; index < size; index++) { desktop->entries[group[index]].x = places[index].x; desktop->entries[group[index]].y = places[index].y; }
+        for (int index = 0; index < size; index++) { desktop->entries[group[index].number].x = places[index].x; desktop->entries[group[index].number].y = places[index].y; }
     }
-    for (int a = 0; a < count; a++) {
+    for (int a = 0; a < count && keeps; a++) {
         savePlace(&desktop->entries[a]);
         for (int b = a + 1; b < count; b++) if (areJoined(&desktop->entries[a], &desktop->entries[b])) setLinked(&desktop->entries[a], &desktop->entries[b], wereLinked[a * count + b]);
     }
     snprintf(text, sizeof text, "%d", step);
-    saveSetting("Files", "grid", text);
+    if (keeps) saveSetting("Files", "grid", text);
     free(before); free(places); free(group); free(wereLinked);
+}
+
+// The screen or the icons have another size: every icon goes where it belongs, from where it is.
+static void placeAgain(Window *window) {
+    if (gridStep) { enterGrid(gridStep, 0); return; }
+    for (int index = 0; index < desktop->count; index++) desktop->entries[index].shownX -= 100000;
+    placeNewEntries(desktop, 0);
+    for (int index = 0; index < desktop->count; index++) desktop->entries[index].shownX += 100000;
 }
 
 // MARK: - Reading folders
@@ -1197,8 +1214,9 @@ static void drawBand(const Surface *surface, Rectangle band) {
 
 // The clasp that links two icons, in the middle of the side they share; a click undoes it.
 static Rectangle claspBetween(const Entry *a, const Entry *b) {
-    if (a->y == b->y) return (Rectangle){ (a->x > b->x ? a->x : b->x) - CLASP_SHORT / 2, a->y + ((a->height < b->height ? a->height : b->height) - CLASP_LONG) / 2, CLASP_SHORT, CLASP_LONG };
-    return (Rectangle){ a->x + (tileWidth - CLASP_LONG) / 2, (a->y > b->y ? a->y : b->y) - CLASP_SHORT / 2, CLASP_LONG, CLASP_SHORT };
+    const Entry *first = a->x < b->x || a->y < b->y ? a : b, *second = first == a ? b : a;
+    if (a->y == b->y) return (Rectangle){ (first->x + tileWidth + second->x - CLASP_SHORT) / 2, a->y + ((a->height < b->height ? a->height : b->height) - CLASP_LONG) / 2, CLASP_SHORT, CLASP_LONG };
+    return (Rectangle){ a->x + (tileWidth - CLASP_LONG) / 2, (first->y + first->height + second->y - CLASP_SHORT) / 2, CLASP_LONG, CLASP_SHORT };
 }
 
 static int isAtRest(const Entry *entry) { return entry->shownX == entry->x && entry->shownY == entry->y && !entry->isCarried; }
@@ -3087,13 +3105,13 @@ static void takeSettings(void) {
     int isOther = font != nameFont || width != tileWidth || step != gridStep, hasMoved = memcmp(corners, cornersBefore, sizeof corners) != 0;
     nameFont = font;
     memcpy(cornersBefore, corners, sizeof corners);
-    if (!desktop) { // the icons are still where they were kept, in a grid of that size or in none; main comes here again once they are read
+    if (!desktop) { // the icons are still where they were kept, in a grid of whatever size or in none; main comes here again once they are read
         char kept[16];
         int stepKept = loadSetting("Files", "grid", kept, sizeof kept) > 0 ? atoi(kept) : 0;
-        setTiles(step && step == stepKept ? step : 0, step && stepKept > 0 ? stepKept : widths[systemSettings.iconNameWidth]);
+        setTiles(step && stepKept > 0 ? stepKept : 0, step && stepKept > 0 ? stepKept : widths[systemSettings.iconNameWidth]);
         return;
     }
-    if (step && step != gridStep) enterGrid(step);
+    if (step && step != gridStep) enterGrid(step, 1);
     else if (isOther || (step && hasMoved)) {
         if (gridStep && !step) forgetSetting("Files", "grid");
         setTiles(step, width);
@@ -3150,6 +3168,7 @@ int main(int count, char **arguments) {
     openFileDock();
     rescanAll();
     takeSettings();
+    if (gridStep) placeAgain(window);
     prepareMenu();
     if (port >= 0) watchDescriptor(port, hearFromOthers);
     if (count > 1) openPath(wanted);
