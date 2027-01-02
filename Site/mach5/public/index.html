@@ -18,7 +18,7 @@
 </head>
 <body>
 <div class="page">
-<header><a class="brand" href="/"><img src="/icon.png" width="40" height="40" alt="">Mach5</a><nav aria-label="Main"><a href="#computer">The computer</a><a href="/technical">X51 technical</a><a href="#build">Build it</a><a href="https://x51.xcf.ai">X51</a><a href="https://github.com/AgentiLoop/Mach5">Source</a></nav></header>
+<header><a class="brand" href="/"><img src="/icon.png" width="40" height="40" alt="">Mach5</a><nav aria-label="Main"><a href="#new">New</a><a href="#computer">The computer</a><a href="/technical">X51 technical</a><a href="#build">Build it</a><a href="https://x51.xcf.ai">X51</a><a href="https://github.com/AgentiLoop/Mach5">Source</a></nav></header>
 <main>
 <div class="hero">
 <div>
@@ -30,10 +30,20 @@
 <img class="emblem" src="/emblem.webp" width="1024" height="1024" alt="The Mach5 icon: a mothership on its way round the globe" fetchpriority="high">
 </div>
 <figure><a href="/next-web.webp"><img src="/next-web.webp" width="1440" height="900" alt="X51 with its dock at the right edge, torn-off Page and Edit menus at the left, and StrataSphere, Clock, Monitor and Terminal joined in the middle" fetchpriority="high"></a><figcaption>StrataSphere, X51’s own browser, on the first website, which was made on a NeXT computer. Clock, Monitor and Terminal have snapped to it, and its Page and Edit menus are torn off at the left.</figcaption></figure>
+<section id="new"><h2>New in X51</h2>
+<p>X51 is in active development. This is what came in the last days of 2026 and the first of 2027.</p>
+<div class="grid">
+<article class="card"><h3>A real M1 Mac mini</h3><p>X51 left the virtual machine: its own driver for the M1’s GPU, all eight processor cores, its own room on the Mac’s drive, Wi-Fi, sound and wireless keyboards.</p></article>
+<article class="card"><h3>Two displays, one desktop</h3><p>HDMI and Thunderbolt side by side on the M1, each with its own size, up to 2560 × 1440 HiDPI on an LG UltraFine 5K. Still being worked on: at some starts that display stays black.</p></article>
+<article class="card"><h3>Dreamcast and PlayStation 2</h3><p>Emulators of X51’s own, drawn by Facet3D. On a Raspberry Pi 5, Crazy Taxi ran at 60 pictures a second in Dcast’s window. PS2 is at its beginning. Bring your own discs, and for PS2 your console’s ROMs.</p></article>
+<article class="card"><h3>A dock for files</h3><p>Files, folders and the basket have a dock of their own. The desktop can be a grid from edge to edge, in line with it.</p></article>
+<article class="card"><h3>Trackpads that glide</h3><p>Two fingers scroll farther the faster they go. After a flick the page goes on by itself until it slows down or a finger holds it.</p></article>
+<article class="card"><h3>Updates that are tried first</h3><p>A Pi 5 or a Mac mini gets a new system over the network and starts it once, on trial. If nobody keeps it, the one before it comes back.</p></article>
+</div></section>
 <section id="stratasphere-3d"><h2>ARM64, with the Mac’s GPU behind it</h2>
 <p>The ARM64 Mach5 runs on Apple’s Hypervisor framework. Facet sends X51’s 3D work to Metal on the host GPU. StrataSphere, X51’s own web browser, uses that path for WebGL; native apps and emulators can use Facet3D directly, without OpenGL in between.</p>
 <p>Crazy Taxi already runs in StrataSphere on the Mac VM and on a real Raspberry Pi 5 with 4GB of RAM. On the Pi, X51’s own VideoCore VII driver and shader compiler do the 3D work, using Mesa’s MIT-licensed hardware description—not Metal or Mesa as a runtime.</p>
-<p>The game is not at full speed on the Pi yet. Reaching 60 pictures a second there is a goal, not a measured result. Active 3D and self-hosting C11 compiler development is on ARM64; the PowerPC target is not being updated for 3D.</p>
+<p>This web version of the game is not at full speed on the Pi yet. Reaching 60 pictures a second there is a goal, not a measured result. Active 3D and self-hosting C11 compiler development is on ARM64; the PowerPC target is not being updated for 3D.</p>
 <figure><a href="/next-code.webp"><img src="/next-code.webp" width="1440" height="900" alt="X51 with C source in the Editor, a turning 3D cube and a Terminal joined side by side, and three torn-off Editor menus at the left" loading="lazy"></a><figcaption>Cube.c in the Editor, compiled by X51’s own cc in the Terminal, and running above it in 3D on ARM64.</figcaption></figure>
 <p class="small">StrataSphere’s SH-4 engine was checked against the simulator of <a href="https://github.com/consolesplayingconsoles/crazy-taxi-decomp">crazy-taxi-decomp</a> by <a href="https://github.com/fmontserrat">Francesc Montserrat</a>, made with his <a href="https://github.com/consolesplayingconsoles/dc-decomp-kickoff">dc-decomp-kickoff</a>. All credit for the game goes to the team that made it. Crazy Taxi and its publisher’s trademarks belong to their owners; this project is not affiliated with or endorsed by them.</p>
 </section>
