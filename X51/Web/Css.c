@@ -2030,8 +2030,8 @@ static void readFontFace(const char *from, const char *end) {
                 if (!address || font.addressCount == FONT_ADDRESS_LIMIT || (format ? strstr(format, "svg") || strstr(format, "embedded") : strstr(address, ".eot") || strstr(address, ".svg"))) continue;
                 if (strstr(address, ".eot")) continue;
                 const char *base = sheet.base ? sheet.base : sheet.document->address;
-                if (strncmp(address, "data:", 5) == 0 || !base) font.addresses[font.addressCount++] = copyToPool(&sheet.document->pool, address, strlen(address));
-                else if (resolveAddress(base, address, whole, sizeof whole)) font.addresses[font.addressCount++] = copyToPool(&sheet.document->pool, whole, strlen(whole));
+                if (strncmp(address, "data:", 5) == 0 || !base) font.addresses[font.addressCount++] = copyToPool(sheet.pool, address, strlen(address));
+                else if (resolveAddress(base, address, whole, sizeof whole)) font.addresses[font.addressCount++] = copyToPool(sheet.pool, whole, strlen(whole));
             }
         } else if (isSameWord(name, "unicode-range")) {
             for (const char *at = value; at && *at && font.rangeCount < 64;) {
@@ -2056,6 +2056,7 @@ static void readFontFace(const char *from, const char *end) {
     }
     *place = takeFromPool(&document->pool, sizeof font);
     font.family = copyToPool(&document->pool, font.family, strlen(font.family));
+    for (int index = 0; index < font.addressCount; index++) font.addresses[index] = copyToPool(&document->pool, font.addresses[index], strlen(font.addresses[index]));
     if (font.rangeCount) { font.ranges = takeFromPool(&document->pool, (size_t)font.rangeCount * sizeof *font.ranges); memcpy(font.ranges, ranges, (size_t)font.rangeCount * sizeof *font.ranges); }
     **place = font;
     document->fontChange++;
@@ -2722,10 +2723,22 @@ static void readSource(SheetSource *source) {
     sheet.document->readSheets++;
 }
 
+// A page and what is in its <iframe>s take turns, and reading sheets takes long: each keeps what was read of its own.
+static void useSheets(Document *document) {
+    Document *last = sheet.document;
+    if (last == document) return;
+    if (last && (last->sheetsAside = malloc(sizeof sheet))) *last->sheetsAside = sheet;
+    if (document->sheetsAside) sheet = *document->sheetsAside; else memset(&sheet, 0, sizeof sheet);
+    free(document->sheetsAside);
+    document->sheetsAside = NULL;
+}
+
 unsigned sheetReadings;
 static void readAllSheets(Document *document, double width, double height) {
     int position = 0;
     sheetReadings++;
+    free(document->sheetsAside);
+    document->sheetsAside = NULL;
     emptyPool(&document->sheetPool);
     memset(&sheet, 0, sizeof sheet);
     document->hasCheckRules = document->hasOtherSheets = document->readSheets = 0;
@@ -2792,11 +2805,13 @@ static void styleAll(Document *document) {
 }
 
 void styleDocument(Document *document, double width, double height) {
+    useSheets(document);
     if (!areSheetsFor(document, width, height) || document->hasOtherSheets) readAllSheets(document, width, height);
     styleAll(document);
 }
 
 void restyleFrom(Document *document, Node *changed, double width, double height) {
+    useSheets(document);
     if (!areSheetsFor(document, width, height) || !changed->parent || document->hasOtherSheets) { styleDocument(document, width, height); return; }
     restyleFor(&(NodeChange){ changed, NULL, ChangeAny });
 }
@@ -2809,12 +2824,14 @@ int borrowSheets(Document *document) {
     if (sheet.document == document || keptSheets.document) return 0;
     keptSheets = sheet;
     memset(&sheet, 0, sizeof sheet);
-    readAllSheets(document, keptSheets.width > 0 ? keptSheets.width : 800, keptSheets.height > 0 ? keptSheets.height : 600);
+    if (document->sheetsAside) sheet = *document->sheetsAside;
+    else readAllSheets(document, keptSheets.width > 0 ? keptSheets.width : 800, keptSheets.height > 0 ? keptSheets.height : 600);
     if (!keptSheets.document) keptSheets.document = document;      // there were none; it only must not be done twice
     return 1;
 }
 
 void returnSheets(void) {
+    if (sheet.document->sheetsAside) *sheet.document->sheetsAside = sheet;
     if (keptSheets.document == sheet.document) memset(&keptSheets, 0, sizeof keptSheets);
     sheet = keptSheets;
     memset(&keptSheets, 0, sizeof keptSheets);
@@ -2841,6 +2858,7 @@ Style *styleUnder(Node *node, const Style *around, Pool *pool) {
 
 // 0: nothing is another now, 1: only looks (document->looks), 2: it has to be laid out.
 int updateLooks(Document *document, double width, double height) {
+    useSheets(document);
     int isAny = document->wantsStyles || document->hasOtherSheets || document->hasMovedSheets || document->hasMovedControls;
     if (isAny) holdMotions(document);       // styles are compared as they are to be, not as they are seen on their way there
     if (document->hasMovedSheets) renewSheets(document);
@@ -2865,7 +2883,11 @@ int updateLooks(Document *document, double width, double height) {
 
 int updateStyles(Document *document, double width, double height) { int isOther = updateLooks(document, width, height); document->looksCount = 0; return isOther > 0; }
 
-void forgetStyles(const Document *document) { if (sheet.document == document) memset(&sheet, 0, sizeof sheet); }
+void forgetStyles(Document *document) {
+    if (sheet.document == document) memset(&sheet, 0, sizeof sheet);
+    free(document->sheetsAside);
+    document->sheetsAside = NULL;
+}
 
 // MARK: - Looking for elements
 

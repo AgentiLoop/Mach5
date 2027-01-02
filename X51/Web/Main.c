@@ -2683,19 +2683,19 @@ static void beginScripts(void) {
     if (!runsScripts || (!hasScripts(document) && !hasFrames)) { dropEarly(); return; }
     struct X51SystemInformation system;
     ScriptHost host = {
-        .machine = machineForScripts(), .memory = 48u << 20, .patience = 60000, .milliseconds = x51Milliseconds, .isUnwanted = isUnwanted, .layOut = pageNow, .view = giveView, .scroll = scrollTo, .leadTo = lead, .move = move,
+        .machine = machineForScripts(), .tidiesFrom = 12u << 20, .patience = 60000, .milliseconds = x51Milliseconds, .isUnwanted = isUnwanted, .layOut = pageNow, .view = giveView, .scroll = scrollTo, .leadTo = lead, .move = move,
         .visit = visitAs, .visitCount = countVisits, .fetchIn = addRequest, .stopFetchingIn = stopRequest, .pullFetchingIn = pullRequest, .fetchNowFrom = fetchNow, .endFetchingIn = endFetchingIn, .cookiesAt = giveCookiesAt, .takeCookieAt = takeScriptCookieAt, .readStoreAt = readStoreAt, .writeStoreAt = keepStoreAt, .say = sayAloud, .ask = askUser,
         .focus = focusOn, .focused = focusedNode, .send = sendFor, .note = notePage, .click = clickFor, .randomBytes = randomFor, .referrer = arrivingFrom, .playSound = playSound, .keep = keepOnShelf, .recall = takeFromShelf, .keptKey = keyForScripts(), .isSlow = together < TOGETHER, .files = early
     };
     if (hasCard() && presentationFacet() >= 0) host.video = videoForPage;
-    uint64_t most = x51SystemInformation(&system) >= 0 ? system.freeMemoryBytes / 4 * 3 : 0;       // games need hundreds of megabytes
-    if (most > host.memory) host.memory = most > 1024u << 20 ? 1024u << 20 : (size_t)most;
+    uint64_t most = x51SystemInformation(&system) >= 0 ? system.freeMemoryBytes / 16 * 3 : 0;      // games need hundreds of megabytes
+    if (most > host.tidiesFrom) host.tidiesFrom = most > 256u << 20 ? 256u << 20 : (size_t)most;
     frameHost = host;
     frameHost.layOutIn = pageIn; frameHost.viewIn = viewIn; frameHost.scrollIn = scrollIn;
     frameHost.leadToIn = leadIn; frameHost.moveIn = moveIn; frameHost.visitIn = visitIn; frameHost.visitCountIn = visitsIn;
     frameHost.focusIn = focusIn; frameHost.focusedIn = focusedIn; frameHost.sendIn = sendIn; frameHost.clickIn = clickIn;
     frameHost.files = NULL;
-    frameHost.memory = 48u << 20;
+    frameHost.tidiesFrom = 12u << 20;
     scripts = startScripts(document, history[visit].address, &host);
     if (!scripts) dropEarly();
     early = NULL;       // they have them now

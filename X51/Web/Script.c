@@ -879,7 +879,7 @@ ASK(postWindow) {
     }
     Scripts *target = windowScripts(scriptsOf(context), identity);
     if (!target || target->isStopped || target->isEnding) { js_free(context, bytes); return JS_UNDEFINED; }
-    if (length > target->host.memory || target->messageBytes > target->host.memory - length || length > SIZE_MAX - sizeof(WindowMessage)) {
+    if ((target->host.memory && (length > target->host.memory || target->messageBytes > target->host.memory - length)) || length > SIZE_MAX - sizeof(WindowMessage)) {
         js_free(context, bytes);
         return JS_ThrowRangeError(context, "There are too many window messages");
     }
@@ -1570,7 +1570,7 @@ static Scripts *startScriptsIn(Scripts *parent, Document *document, const char *
     scripts->runtime = JS_NewRuntime3(host->machine);
     if (!scripts->runtime) { free(scripts); return NULL; }
     JS_SetMemoryLimit(scripts->runtime, host->memory);
-    JS_SetGCThreshold(scripts->runtime, host->memory / 4);      // a page that makes much looks through it again and again otherwise, and finds next to nothing while it comes
+    JS_SetGCThreshold(scripts->runtime, host->tidiesFrom ? host->tidiesFrom : host->memory / 4);      // a page that makes much looks through it again and again otherwise, and finds next to nothing while it comes
     JS_SetMaxStackSize(scripts->runtime, STACK_BYTES);
     JSContext *context = scripts->context = JS_NewContext(scripts->runtime);
     if (!context) { JS_FreeRuntime(scripts->runtime); free(scripts); return NULL; }

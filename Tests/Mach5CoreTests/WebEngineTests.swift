@@ -2048,6 +2048,31 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertEqual(Double(zip(all, all.dropFirst()).filter { $0 <= 0 && $1 > 0 }.count), 441, accuracy: 15)
     }
 
+    /// DuckDuckGo hides a link that has no room, out of the line, and looks again when its size changes: as it had none while it was
+    /// hidden, that went on and on, until the page had all the memory there is.
+    func testWhatIsHiddenHasItsSize() throws {
+        let text = """
+            <!doctype html><title>Hidden</title><style>#a{display:inline-block;width:120px;height:30px}.out{visibility:hidden;position:absolute;right:0}</style><p><a id=a>Secret</a></p><script>
+            const one = document.getElementById("a"); let count = 0;
+            new ResizeObserver(() => { count++; one.classList.toggle("out"); }).observe(one);
+            setTimeout(() => { one.className = "out"; const box = one.getBoundingClientRect(); console.log("turns", count, "size", box.width, box.height, "end"); }, 300);
+            </script>
+            """
+        let server = try WebServer { [self] _, _, send in send(page(text)) }
+        let shown = try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)/", browsingComputer(), seconds: 40)
+        XCTAssertTrue(shown.contains("turns 1 size 120 30 end"), shown)
+        XCTAssertFalse(shown.contains("Secret"), "what is hidden is shown")
+    }
+
+    /// Scripts in an <iframe> have whatever memory there is, as those of the page do; they had 48 MB.
+    func testScriptsInAFrameHaveMoreMemory() throws {
+        let inner = "<script>const all = []; for (let i = 0; i < 100; i++) all.push(new Uint8Array(1 << 20).fill(1)); parent.postMessage('inner ' + all.length, '*');</script>"
+        let text = "<!doctype html><title>Much</title><iframe src=/inner></iframe><script>onmessage = event => console.log(event.data, 'end');</script>"
+        let server = try WebServer { [self] path, _, send in send(page(path == "/inner" ? inner : text)) }
+        let shown = try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)/", browsingComputer(), seconds: 60)
+        XCTAssertTrue(shown.contains("inner 100 end"), shown)
+    }
+
     /// `zoom` makes an element larger with all that is in it, and scripts still hear its own sizes. The numbers are WebKit's.
     /// The menus of mk64js.gokart.games were as large as a stamp without it.
     func testZoomMakesAllInAnElementLarger() throws {

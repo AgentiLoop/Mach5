@@ -194,6 +194,7 @@ typedef struct NodeLooks NodeLooks;
 typedef struct Document {
     Pool pool;                      // everything but the styles
     Pool stylePool, sheetPool;
+    struct Sheets *sheetsAside;     // what was read of its sheets, while those of another document are in use; or NULL
     struct Name *names[NAME_BUCKETS];
     Node *root, *head, *body;
     const char *title;              // "" when there is none
@@ -615,7 +616,7 @@ int updateLooks(Document *document, double width, double height);
 void noteState(Document *document, const char *state, const Node *old, const Node *now);     // ":hover" and the like: from what to what
 int isOnlyLooks(const Style *old, const Style *now);
 int readFrames(Document *document, Node *node, const char *name, const Style *style, MotionFrame *frames, int limit, Pool *pool);
-void forgetStyles(const Document *document);
+void forgetStyles(Document *document);
 
 // Moving.c:
 typedef struct { double left, top, right, bottom; } Patch;      // of the window, in points
@@ -869,7 +870,8 @@ typedef struct Scripts Scripts;
 // What scripts can have done outside of their document.
 typedef struct {
     const struct JSRuntimeOptions *machine;             // NULL: as it is on this computer
-    size_t memory;                                      // the most they may take
+    size_t memory;                                      // the most they may take; 0: whatever there is
+    size_t tidiesFrom;                                  // when they have so much, what nothing leads to any more is looked for; 0: a quarter of that
     uint32_t patience;                                  // milliseconds one may calculate for
     uint32_t (*milliseconds)(void);
     int (*isUnwanted)(void);                            // asked while one runs: whether it should end

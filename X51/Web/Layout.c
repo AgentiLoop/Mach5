@@ -88,7 +88,7 @@ static int isOutOfSight(const Node *node) {
     if (style->overflow && ((!style->height.isAuto && style->height.pixels <= 1 && style->height.percent == 0) || (!style->mostHeight.isAuto && style->mostHeight.pixels <= 1 && style->mostHeight.percent == 0))) return 1;
     if (!isPlaced(style)) return 0;
     for (int side = 0; side < 4; side++) if (!style->offsets[side].isAuto && (style->offsets[side].pixels <= -500 || style->offsets[side].percent <= -100) && !mayReachIn(node, side)) return 1;
-    return style->opacity == 0 || style->isHidden;
+    return style->opacity == 0 || (style->isHidden && !pagesHaveScripts);       // scripts ask how large it would be
 }
 
 int isGone(const Node *node) { return node->kind == NodeElement && (node->style->display == DisplayNone || isOutOfSight(node)); }
