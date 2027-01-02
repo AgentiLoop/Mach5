@@ -1864,6 +1864,7 @@ static int dockedCount;                         // without that
 static Window *dock;
 static int dockEdge, screenWidth, screenHeight;
 static int dockIconSize, dockTile, dockStart, dockLength;       // along the edge
+static int dockIsInGrid;                        // its tiles are in line with those of the desktop, and as far apart
 static int toldEdge = -1, toldDepth;
 static Rectangle toldKept, dockDrawn;
 static int dockPointed = -1, dockPressed = -1, dockPressX, dockPressY;      // -1: none of them
@@ -1883,7 +1884,8 @@ static Rectangle placedInDock(int along, int depth, int length, int thickness) {
     if (dockEdge == DockAtRight) return (Rectangle){ DOCK_SIDE_DEPTH - depth - thickness, along, thickness, length };
     return (Rectangle){ along, dockEdge == DockAtTop ? depth : DOCK_WINDOW_DEPTH - depth - thickness, length, thickness };
 }
-static int tileStart(int index) { return dockStart + DOCK_PADDING + index * dockTile; }
+static int dockGridPlace(int index) { return gridPlace(!dockIsUpright(), gridCount(!dockIsUpright()) - 1 - dockedCount + index); }     // the basket has the last
+static int tileStart(int index) { return dockIsInGrid ? dockGridPlace(index) : dockStart + DOCK_PADDING + index * dockTile; }
 
 static int dockedAt(const char *path) {
     for (int index = 0; index < dockedCount; index++) if (strcmp(docked[index].path, path) == 0) return index;
@@ -1947,7 +1949,8 @@ static void fitDock(void) {
     dockIconSize = systemSettings.dockIconSize;
     while (count * dockDepth() > room && dockIconSize > DOCK_SMALLEST_ICON) dockIconSize--;
     dockTile = count * dockDepth() > room ? room / count : dockDepth();
-    dockLength = count * dockTile + 2 * DOCK_PADDING;
+    dockIsInGrid = gridStep && dockTile == gridStep && dockEdge == systemSettings.fileDockEdge && count <= gridCount(!dockIsUpright()) && dockGridPlace(0) >= start + DOCK_PADDING;
+    dockLength = dockIsInGrid ? whole - dockGridPlace(0) + DOCK_PADDING : count * dockTile + 2 * DOCK_PADDING;
     dockStart = whole - dockLength;
     redrawWindow(dock);
     if (systemSettings.fileDockLength == dockLength) return;
@@ -2014,7 +2017,8 @@ static Rectangle dockMenuFrame(void) {
 
 // What links two of them, or where something would go between them.
 static void drawDockClasp(const Surface *surface, int index, int out, int isPlace) {
-    int across = isPlace ? CLASP_SHORT + 2 : CLASP_SHORT, along = isPlace ? dockDepth() * 2 / 3 : CLASP_LONG, start = tileStart(index) - across / 2;
+    int across = isPlace ? CLASP_SHORT + 2 : CLASP_SHORT, along = isPlace ? dockDepth() * 2 / 3 : CLASP_LONG;
+    int start = index ? (tileStart(index - 1) + dockTile + tileStart(index) - across) / 2 : tileStart(0) - across / 2;
     Rectangle clasp = placedInDock(start < dockStart + 2 ? dockStart + 2 : start, (dockDepth() - along) / 2 - out, across, along);
     fill(surface, clasp.x - 1, clasp.y - 1, clasp.width + 2, clasp.height + 2, COLOR_EDGE)->cornerRadius = 5;
     drawGradient(surface, clasp.x, clasp.y, clasp.width, clasp.height, isPlace ? 0xFFFFD08A : 0xFFB4C4F0, isPlace ? COLOR_ACCENT_WARM : 0xFF6478B4)->cornerRadius = 4;
@@ -2143,7 +2147,9 @@ static void endDockCarry(Window *window) {
 static int dockedUnder(int x, int y) {
     Rectangle all = placedInDock(dockStart, 0, dockLength, dockDepth());
     if (!inside(all, x, y)) return -1;
-    return limited(((dockIsUpright() ? y : x) - dockStart - DOCK_PADDING) / dockTile, 0, dockedCount);
+    int index = dockedCount;
+    while (index > 0 && (dockIsUpright() ? y : x) < tileStart(index)) index--;
+    return index;
 }
 
 static void followDockPointer(Window *window, enum WindowMessageKind kind, int x, int y, uint32_t button) {

@@ -618,6 +618,51 @@ final class FilesTests: DesktopTestCase {
         XCTAssertEqual(now.x, 1110)
     }
 
+    /// A tile of the desktop is exactly above, or beside, the one of the dock for files in its column or row, whatever the size.
+    func testTheDockForFilesIsInLineWithTheGrid() throws {
+        let computer = try startedComputer(docks: nil), names = ["A", "B", "C", "D", "E"]
+        func restart() throws {
+            let count = computer.restartCount
+            computer.console.type("sync; shutdown -r\n")
+            for _ in 0..<300 where computer.restartCount == count { try computer.run(Mach5Computer.coreFrequency / 100) }
+            try computer.run(Mach5Computer.coreFrequency * 3)
+        }
+        /// From where to where a folder's blue goes in that tile, across or down, from the tile's corner.
+        func blue(_ x: Int, _ y: Int, _ tile: Int, isAcross: Bool) -> [Int] {
+            let pixels = part(picture(computer), x: x, y: y, width: tile, height: tile)
+            let places = (0..<tile * tile).filter { let red = Int(pixels[$0 * 4 + 1]), green = Int(pixels[$0 * 4 + 2]), blue = Int(pixels[$0 * 4 + 3]); return blue > red + 50 && green > red + 30 && blue > 140 }
+                .map { isAcross ? $0 % tile : $0 / tile }
+            return [places.min() ?? -1, places.max() ?? -1]
+        }
+        func places(_ end: Int, _ tile: Int) -> [Int] { (0...end / tile).map { $0 * end / (end / tile) } }
+        _ = try output(of: "cd /Home; mkdir F \(names.joined(separator: " ")); chmod 777 F \(names.joined(separator: " ")); attr .desktop/System iconNameWidth 3; attr .desktop/System startPrograms Clock; attr .desktop/System remembersDesktop 0", computer)
+        for (index, name) in names.enumerated() { _ = try output(of: "attr /Home/.desktop/FileDock \(index + 1) /Home/\(name)", computer) }
+        _ = try output(of: "attr /Home/.desktop/FileDock count 5", computer)
+        for (programs, files, size) in [(2, 0, 56), (2, 0, 40), (1, 2, 56)] {
+            let tile = size + 48, isAcross = files == 0
+            let columns = places(1280 - tile - (isAcross ? 4 : 0), tile), rows = places(800 - tile - (isAcross ? 0 : 4), tile)
+            _ = try output(of: "cd /Home/.desktop; attr System dockEdge \(programs); attr System fileDockEdge \(files); attr System dockIconSize \(size)", computer)
+            try restart()               // tiles get their new size
+            let line = isAcross ? columns : rows, first = line.count - 6
+            for index in [0, 3] {       // next to the first in the dock, and to a later one
+                let x = isAcross ? columns[first + index] : columns[columns.count - 2], y = isAcross ? rows[rows.count - 2] : rows[first + index]
+                _ = try output(of: "attr /Home/F position '\(x) \(y)'", computer)
+                try restart()
+                let now = try place(of: "F", computer)
+                XCTAssertEqual([now.x, now.y], [x, y])
+                computer.input.movePointer(x: 640, y: 20)
+                try computer.run(Mach5Computer.coreFrequency / 2)
+                let above = blue(x, y, tile, isAcross: isAcross), docked = blue(isAcross ? x : 1280 - tile, isAcross ? 800 - tile : y, tile, isAcross: isAcross)
+                XCTAssertGreaterThan(above[1] - above[0], size / 3, "no folder there")
+                // Their middles: the soft edge looks a little different on the shelf.
+                XCTAssertEqual(above[0] + above[1], docked[0] + docked[1], "\(above), \(docked): edge \(files), size \(size), number \(index)")
+            }
+            // The pointer finds what it is over there.
+            try click(isAcross ? (columns[first + 3] + 8, 800 - 30) : (1280 - 30, rows[first + 3] + 8), computer)
+            XCTAssertEqual(try title(inFront: computer), "D")
+        }
+    }
+
     func testAFolderAsAList() throws {
         let computer = try clearedComputer("mkdir Work; cd Work; mkdir Box; echo 1 > a; echo 12345678 > b; echo 123 > \(Self.longNames[0]); cd ..; chmod -R 777 Work; chmod 777 Work Work/*")
         try doubleClick(icon(try place(of: "Work", computer)), computer)
